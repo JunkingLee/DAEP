@@ -629,21 +629,6 @@ INSERT INTO project_gates(project_id,gate_key,tenant_id,config,updated_by,update
 VALUES ('rls-probe-a','review','tenant-a','{}','rls-member-a',now()::text),
        ('rls-probe-b','review','tenant-b','{}','rls-member-b',now()::text)
 ON CONFLICT (project_id,gate_key) DO NOTHING;
-INSERT INTO project_risk_events(
- id,tenant_id,project_id,task_id,artifact_version_id,risk_key,artifact_type,quality_check_key,
- title,description,severity,status,occurrence_count,first_seen_at,last_seen_at,created_at,updated_at
-) VALUES
- ('rls-risk-a','tenant-a','rls-probe-a','rls-task-a','rls-artifact-version-a','risk-a','test_report','check-a',
-  'A risk','A','LOW','OPEN',1,now()::text,now()::text,now()::text,now()::text),
- ('rls-risk-b','tenant-b','rls-probe-b','rls-task-b','rls-artifact-version-b','risk-b','test_report','check-b',
-  'B risk','B','LOW','OPEN',1,now()::text,now()::text,now()::text,now()::text)
-ON CONFLICT (id) DO NOTHING;
-INSERT INTO project_risk_occurrences(
- id,tenant_id,project_id,task_id,risk_id,artifact_version_id,quality_check_key,severity,message,occurred_at
-) VALUES
- ('rls-risk-occurrence-a','tenant-a','rls-probe-a','rls-task-a','rls-risk-a','rls-artifact-version-a','check-a','LOW','A',now()::text),
- ('rls-risk-occurrence-b','tenant-b','rls-probe-b','rls-task-b','rls-risk-b','rls-artifact-version-b','check-b','LOW','B',now()::text)
-ON CONFLICT (id) DO NOTHING;
 INSERT INTO member_notification_preferences(
  member_id,tenant_id,collaboration_grant_events,collaboration_expiry_reminders,reminder_days_json,created_at,updated_at
 ) VALUES
@@ -668,6 +653,21 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO artifact_versions(id,artifact_id,task_id,work_package_id,version_number,actor_type,actor_member_id,tenant_id,review_status,created_at)
 VALUES ('rls-artifact-version-a','rls-artifact-a','rls-child-a','rls-work-package-a',1,'MEMBER','rls-member-a','tenant-a','PENDING',now()::text),
        ('rls-artifact-version-b','rls-artifact-b','rls-child-b','rls-work-package-b',1,'MEMBER','rls-member-b','tenant-b','PENDING',now()::text)
+ON CONFLICT (id) DO NOTHING;
+INSERT INTO project_risk_events(
+ id,tenant_id,project_id,task_id,artifact_version_id,risk_key,artifact_type,quality_check_key,
+ title,description,severity,status,occurrence_count,first_seen_at,last_seen_at,created_at,updated_at
+) VALUES
+ ('rls-risk-a','tenant-a','rls-probe-a','rls-task-a','rls-artifact-version-a','risk-a','test_report','check-a',
+  'A risk','A','LOW','OPEN',1,now()::text,now()::text,now()::text,now()::text),
+ ('rls-risk-b','tenant-b','rls-probe-b','rls-task-b','rls-artifact-version-b','risk-b','test_report','check-b',
+  'B risk','B','LOW','OPEN',1,now()::text,now()::text,now()::text,now()::text)
+ON CONFLICT (id) DO NOTHING;
+INSERT INTO project_risk_occurrences(
+ id,tenant_id,project_id,task_id,risk_id,artifact_version_id,quality_check_key,severity,message,occurred_at
+) VALUES
+ ('rls-risk-occurrence-a','tenant-a','rls-probe-a','rls-task-a','rls-risk-a','rls-artifact-version-a','check-a','LOW','A',now()::text),
+ ('rls-risk-occurrence-b','tenant-b','rls-probe-b','rls-task-b','rls-risk-b','rls-artifact-version-b','check-b','LOW','B',now()::text)
 ON CONFLICT (id) DO NOTHING;
 INSERT INTO project_approvals(id,project_id,tenant_id,requester_member_id,action,payload,status,created_at) VALUES ('rls-approval-a','rls-probe-a','tenant-a','rls-member-a','PROJECT_ROLE_CHANGE','{}','PENDING',now()::text),('rls-approval-b','rls-probe-b','tenant-b','rls-member-b','PROJECT_ROLE_CHANGE','{}','PENDING',now()::text) ON CONFLICT (id) DO NOTHING;
 INSERT INTO messages(id,recipient_member_id,tenant_id,task_id,message_type,title,content,priority,status,created_at,acked_at)
