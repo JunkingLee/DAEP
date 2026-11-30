@@ -61,6 +61,25 @@ BEGIN
 END
 $role_attribute_check$;
 
+DO $auth_function_acl_check$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE proname='daep_authenticate_member')
+     AND has_function_privilege('public', 'public.daep_authenticate_member(text,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'PUBLIC must not execute daep_authenticate_member';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE proname='daep_authenticate_agent_token')
+     AND has_function_privilege('public', 'public.daep_authenticate_agent_token(text,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'PUBLIC must not execute daep_authenticate_agent_token';
+  END IF;
+  IF NOT has_function_privilege('daep_runtime', 'public.daep_authenticate_member(text,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'Runtime role cannot execute member authentication helper';
+  END IF;
+  IF NOT has_function_privilege('daep_runtime', 'public.daep_authenticate_agent_token(text,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'Runtime role cannot execute Agent authentication helper';
+  END IF;
+END
+$auth_function_acl_check$;
+
 DO $grant_priv_check$
 BEGIN
   IF has_table_privilege('daep_authenticator', 'agent_task_grants', 'SELECT') THEN
