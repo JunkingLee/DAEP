@@ -54,6 +54,18 @@ def test_delegation_status_does_not_assume_pending_when_missing():
     assert "esc(x.status||'PENDING')" not in content
 
 
+def test_work_item_status_does_not_default_to_healthy_or_pending():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+
+    # Missing risk/status fields must not be presented as healthy or pending.
+    assert "esc(w.risk_state||'状态未知')" in content
+    assert "esc(w.risk_state||'ON_TRACK')" not in content
+    assert "esc(x.status||x.risk_state||'状态未知')" in content
+    assert "esc(x.status||x.risk_state||'待处理')" not in content
+
+
 def test_static_mount_does_not_intercept_api_routes():
     response = client.get("/readyz")
     assert response.status_code == 200
