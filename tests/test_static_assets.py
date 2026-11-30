@@ -46,6 +46,14 @@ def test_dashboard_does_not_render_hardcoded_demo_metrics():
     assert "raw!==null&&raw!==undefined&&Number.isFinite(Number(raw))" in content
 
 
+def test_delegation_status_does_not_assume_pending_when_missing():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+    assert "esc(x.status||'状态未知')" in content
+    assert "esc(x.status||'PENDING')" not in content
+
+
 def test_static_mount_does_not_intercept_api_routes():
     response = client.get("/readyz")
     assert response.status_code == 200
