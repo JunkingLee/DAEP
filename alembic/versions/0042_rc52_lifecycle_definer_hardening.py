@@ -26,6 +26,30 @@ def upgrade():
             END IF;
         END $$;
     """)
+    op.execute("ALTER ROLE daep_lifecycle_guard NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS")
+    op.execute("""
+        DO $
+        DECLARE membership record;
+        BEGIN
+            FOR membership IN
+                SELECT parent.rolname
+                FROM pg_auth_members m
+                JOIN pg_roles parent ON parent.oid = m.roleid
+                WHERE m.member = 'daep_lifecycle_guard'::regrole
+            LOOP
+                EXECUTE format('REVOKE %I FROM daep_lifecycle_guard', membership.rolname);
+            END LOOP;
+
+            FOR membership IN
+                SELECT child.rolname
+                FROM pg_auth_members m
+                JOIN pg_roles child ON child.oid = m.member
+                WHERE m.roleid = 'daep_lifecycle_guard'::regrole
+            LOOP
+                EXECUTE format('REVOKE daep_lifecycle_guard FROM %I', membership.rolname);
+            END LOOP;
+        END $;
+    """)
     op.execute("GRANT USAGE ON SCHEMA public TO daep_lifecycle_guard")
     # Prevent object shadowing in the fixed SECURITY DEFINER search_path.
     op.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC, daep_runtime, daep_privileged_login, daep_privileged")
