@@ -710,5 +710,48 @@ BEGIN
 END
 $$;
 
+DO $schema_owner_audit$
+DECLARE
+  schema_owner_oid oid;
+BEGIN
+  SELECT oid INTO schema_owner_oid
+  FROM pg_roles
+  WHERE rolname = 'daep_schema_owner';
+
+  IF schema_owner_oid IS NULL THEN
+    RAISE EXCEPTION 'Dedicated daep_schema_owner role is missing';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_roles
+    WHERE oid = schema_owner_oid
+      AND (rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb
+           OR rolcreaterole OR rolreplication OR rolbypassrls)
+  ) THEN
+    RAISE EXCEPTION 'Schema owner must be NOLOGIN, NOINHERIT and non-privileged';
+  END IF;
+
+  IF (SELECT nspowner FROM pg_namespace WHERE nspname = 'public') <> schema_owner_oid THEN
+    RAISE EXCEPTION 'public schema must be owned by daep_schema_owner';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relkind IN ('r','p','S')
+      AND c.relowner <> schema_owner_oid
+  ) THEN
+    RAISE EXCEPTION 'Public tables and sequences must be owned by daep_schema_owner';
+  END IF;
+
+  IF has_schema_privilege('daep_runtime', 'public', 'CREATE')
+     OR has_schema_privilege('daep_privileged_login', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'Application login roles must not create objects in public schema';
+  END IF;
+END
+$schema_owner_audit$;
+
 RESET SESSION AUTHORIZATION;
 COMMIT;
