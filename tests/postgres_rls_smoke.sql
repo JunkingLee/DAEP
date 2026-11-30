@@ -129,6 +129,39 @@ BEGIN
 END
 $rls_inventory_audit$;
 
+-- OIDC state is intentionally global (created before a tenant identity exists),
+-- but only the application database roles may read or consume it.
+DO $oidc_states_audit$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND c.relname = 'oidc_states'
+          AND c.relrowsecurity
+          AND c.relforcerowsecurity
+    ) THEN
+        RAISE EXCEPTION 'OIDC state storage must have ENABLE and FORCE RLS';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_policies
+        WHERE schemaname = 'public'
+          AND tablename = 'oidc_states'
+          AND policyname = 'daep_oidc_states_runtime'
+          AND cmd = 'ALL'
+          AND roles @> ARRAY['daep_runtime'::name, 'daep_privileged_login'::name]
+          AND COALESCE(qual, '') = 'true'
+          AND COALESCE(with_check, '') = 'true'
+    ) THEN
+        RAISE EXCEPTION 'OIDC state storage must use the explicit application-role policy';
+    END IF;
+END
+$oidc_states_audit$;
+
+
 DO $role_attribute_check$
 DECLARE
   role_record record;
