@@ -18,6 +18,34 @@ def test_dashboard_serves_agent_script_from_static_mount():
     assert "function init()" in script.text
 
 
+def test_dashboard_does_not_render_hardcoded_demo_metrics():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+
+    # Business metrics must come from live project data, never demo defaults.
+    for demo_value in (
+        "Apollo 项目",
+        "健康度 92",
+        "2026-06-30",
+        "+12%",
+        "+8%",
+        "+5%",
+        "[38,48,55,62,68,76,84]",
+        "p.completion_percent||76",
+        "['项目健康','92'",
+        "['治理事项','3'",
+        "['异常协调','6'",
+        "['待跟进','4'",
+        "['交付进度','76%'",
+    ):
+        assert demo_value not in content
+
+    assert "暂无历史趋势数据" in content
+    assert "projectHealthScore??'—'" in content
+    assert "raw!==null&&raw!==undefined&&Number.isFinite(Number(raw))" in content
+
+
 def test_static_mount_does_not_intercept_api_routes():
     response = client.get("/readyz")
     assert response.status_code == 200
