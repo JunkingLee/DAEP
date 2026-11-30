@@ -125,3 +125,34 @@ def test_chinese_readme_uses_localized_diagrams():
     references = re.findall(r"!\[[^\]]*\]\(([^)]+\.svg)\)", content)
     assert references, "README.zh-CN.md should include product SVG diagrams"
     assert all("-zh-CN.svg" in reference for reference in references), references
+
+def test_project_switch_discards_stale_project_responses():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+
+    # Every project-scoped loader snapshots its project ID and ignores late responses
+    # after the user has switched to another project.
+    for loader in (
+        "loadProjectMembers",
+        "loadRequirements",
+        "loadTasks",
+        "loadOverview",
+        "loadGovernance",
+        "loadCollaboration",
+        "loadPackages",
+        "loadExceptions",
+    ):
+        marker = f"async function {loader}()"
+        start = content.index(marker)
+        end = content.find("\nasync function ", start + len(marker))
+        if end < 0:
+            end = len(content)
+        body = content[start:end]
+        assert "const projectId=selectedProject" in body, loader
+        assert "if(projectId!==selectedProject)return" in body, loader
+
+    select_start = content.index("async function selectProject(")
+    select_end = content.find("\nasync function ", select_start + 1)
+    select_body = content[select_start:select_end]
+    assert "if(selectedProject!==id)return" in select_body
