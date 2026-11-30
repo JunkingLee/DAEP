@@ -296,3 +296,39 @@ def test_agent_and_workbench_mutations_ignore_stale_project_or_task_context():
         assert "taskSeq!==taskOpenRequestSeq" in body, name
         assert "activeTaskDetail?.id!==taskId" in body, name
 
+
+
+def test_auth_session_changes_invalidate_stale_requests_and_cross_tab_state():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+
+    # Every API request is bound to the token/session that initiated it.
+    assert "let authSessionSeq=0" in content
+    assert "const requestSeq=authSessionSeq,requestToken=token" in content
+    assert "requestSeq!==authSessionSeq||requestToken!==token" in content
+    assert "stale.name='StaleSessionError'" in content
+    assert "if(e?.name==='StaleSessionError')return" in content
+
+    # Login, restore, logout and credential rotation must advance the session
+    # generation so responses from the previous identity cannot be applied.
+    assert "const attemptSeq=++authSessionSeq" in content
+    assert "ownedSessionSeq=++authSessionSeq" in content
+    assert "const restoreSeq=++authSessionSeq" in content
+    assert "authSessionSeq++;token='';localStorage.removeItem(AUTH_STORAGE_KEY)" in content
+    assert "token=d.access_token;authSessionSeq++;localStorage.setItem(AUTH_STORAGE_KEY,token)" in content
+
+    # Other tabs may replace or remove the token; the current tab must discard
+    # all identity/project state and either restore the new session or return
+    # to the login screen.
+    assert "window.addEventListener('storage',event=>" in content
+    assert "event.key!==AUTH_STORAGE_KEY||event.newValue===token" in content
+    assert "if(token){$('auth').classList.add('hidden');$('boot').classList.remove('hidden');restoreSession()}" in content
+    assert "taskCollabDrafts={};taskCollabDraftTaskId='';closeModal()" in content
+
+    # Session bootstrap must stop between asynchronous stages if identity
+    # changes while project/inbox/admin data is loading.
+    activate_start = content.index("async function activateSession()")
+    activate_end = content.find("\\nasync function ", activate_start + 1)
+    activate = content[activate_start:activate_end]
+    assert activate.count("if(sessionSeq!==authSessionSeq)return") >= 4
