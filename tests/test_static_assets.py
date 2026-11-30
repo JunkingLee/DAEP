@@ -308,7 +308,7 @@ def test_auth_session_changes_invalidate_stale_requests_and_cross_tab_state():
     assert "const requestSeq=authSessionSeq,requestToken=token" in content
     assert "requestSeq!==authSessionSeq||requestToken!==token" in content
     assert "stale.name='StaleSessionError'" in content
-    assert "if(e?.name==='StaleSessionError')return" in content
+    assert "if(e?.name==='StaleSessionError'||e?.name==='AuthExpiredError')return" in content
 
     # Login, restore, logout and credential rotation must advance the session
     # generation so responses from the previous identity cannot be applied.
