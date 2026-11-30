@@ -96,6 +96,74 @@ BEGIN
 END
 $auth_function_acl_check$;
 
+DO $lifecycle_definer_audit$
+DECLARE
+  lifecycle_owner oid;
+BEGIN
+  SELECT oid INTO lifecycle_owner
+  FROM pg_roles
+  WHERE rolname = 'daep_lifecycle_guard';
+
+  IF lifecycle_owner IS NULL THEN
+    RAISE EXCEPTION 'Dedicated daep_lifecycle_guard role is missing';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_roles
+    WHERE oid = lifecycle_owner
+      AND (rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb
+           OR rolcreaterole OR rolreplication OR NOT rolbypassrls)
+  ) THEN
+    RAISE EXCEPTION 'Lifecycle guard must be NOLOGIN, NOINHERIT, non-privileged and BYPASSRLS';
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM pg_auth_members WHERE roleid = lifecycle_owner) THEN
+    RAISE EXCEPTION 'No role may inherit daep_lifecycle_guard';
+  END IF;
+
+  IF NOT has_table_privilege('daep_lifecycle_guard', 'public.project_members', 'SELECT')
+     OR has_table_privilege('daep_lifecycle_guard', 'public.projects', 'SELECT')
+     OR has_table_privilege('daep_lifecycle_guard', 'public.members', 'SELECT')
+     OR has_table_privilege('daep_lifecycle_guard', 'public.agents', 'SELECT')
+     OR has_table_privilege('daep_lifecycle_guard', 'public.agent_tokens', 'SELECT') THEN
+    RAISE EXCEPTION 'Lifecycle guard table privileges exceed project_members SELECT';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_proc p
+    WHERE p.oid IN (
+      to_regprocedure('public.daep_project_owner(text)'),
+      to_regprocedure('public.daep_project_manager_or_owner(text)'),
+      to_regprocedure('public.daep_enforce_project_lifecycle_owner()')
+    )
+    AND p.proowner <> lifecycle_owner
+  ) THEN
+    RAISE EXCEPTION 'Lifecycle SECURITY DEFINER function has an unexpected owner';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_proc p
+    CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl
+    WHERE p.oid IN (
+      to_regprocedure('public.daep_project_owner(text)'),
+      to_regprocedure('public.daep_project_manager_or_owner(text)'),
+      to_regprocedure('public.daep_enforce_project_lifecycle_owner()')
+    )
+      AND acl.grantee = 0
+      AND acl.privilege_type = 'EXECUTE'
+  ) THEN
+    RAISE EXCEPTION 'PUBLIC must not execute lifecycle SECURITY DEFINER functions';
+  END IF;
+
+  IF NOT has_function_privilege('daep_runtime', 'public.daep_project_owner(text)', 'EXECUTE')
+     OR NOT has_function_privilege('daep_privileged_login', 'public.daep_project_owner(text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'Application roles cannot execute the project-owner RLS predicate';
+  END IF;
+END
+$lifecycle_definer_audit$;
+
 DO $role_membership_audit$
 DECLARE
   unexpected_login text;
@@ -170,6 +238,7 @@ $$;
 GRANT USAGE ON SCHEMA public TO daep_rls_probe;
 -- The probe role exercises the same narrow credential lookup path as runtime.
 GRANT EXECUTE ON FUNCTION public.daep_authenticate_agent_token(text,text) TO daep_rls_probe;
+GRANT EXECUTE ON FUNCTION public.daep_project_owner(text) TO daep_rls_probe;
 GRANT SELECT, INSERT, UPDATE, DELETE ON projects, members, events, artifacts, outbox, messages, project_agents, task_delegations, task_work_packages, project_approvals, requirements, tasks, project_members, assignments, dependencies, agents, agent_tokens, agent_project_bindings, agent_task_assignments, artifact_versions, agent_task_grants, agent_task_execution_policies, agent_task_contributions, agent_collaboration_sessions, agent_collaboration_grants, agent_collaboration_messages, agent_collaboration_proposals, project_workflows, project_gates, project_risk_events, project_risk_occurrences, member_notification_preferences TO daep_rls_probe;
 
 INSERT INTO projects (id, name, description, created_by, created_at, tenant_id)
