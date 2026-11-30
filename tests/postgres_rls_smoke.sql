@@ -231,10 +231,15 @@ BEGIN
     AND (
       NOT EXISTS (SELECT 1 FROM unnest(COALESCE(p.proconfig, ARRAY[]::text[])) cfg WHERE cfg LIKE 'search_path=%')
       OR NOT EXISTS (SELECT 1 FROM unnest(COALESCE(p.proconfig, ARRAY[]::text[])) cfg WHERE cfg = 'row_security=off')
+      OR EXISTS (
+        SELECT 1
+        FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl
+        WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'
+      )
     )
   LIMIT 1;
   IF unsafe_function IS NOT NULL THEN
-    RAISE EXCEPTION 'SECURITY DEFINER function % lacks fixed search_path or row_security=off', unsafe_function;
+    RAISE EXCEPTION 'SECURITY DEFINER function % has unsafe search_path, row_security, or PUBLIC EXECUTE ACL', unsafe_function;
   END IF;
 
   IF EXISTS (
