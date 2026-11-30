@@ -8,13 +8,13 @@ def test_rc26_agent_topology_uses_project_scoped_registry_and_work_health():
     assert 'id="agentTopologyPanel"' in html
     assert 'id="agentTopology"' in html
     assert "function renderAgentTopology()" in html
-    assert "'/api/v1/projects/'+selectedProject+'/agents'" in html
+    assert "'/api/v1/projects/'+projectId+'/agents'" in html
     assert "projectAgents=agentData.items||[]" in html
     assert "function agentPresence(status)" in html
     assert "AVAILABLE:{label:'在线 · 空闲'" in html
     assert "BUSY:{label:'执行中'" in html
     assert "OFFLINE:{label:'离线'" in html
-    assert "projectHealthItems=h.items||[]" in html
+    assert "projectHealthItems=health.items||[]" in html
     assert "DAEP 不托管或唤醒 Agent Runtime" in html
 
 
@@ -30,7 +30,7 @@ def test_rc26_project_delegation_board_uses_project_scoped_history():
     assert 'id="delegationPanel"' in html
     assert 'id="delegationBoard"' in html
     assert "function renderDelegations()" in html
-    assert "'/api/v1/projects/'+selectedProject+'/delegations?limit=200'" in html
+    assert "'/api/v1/projects/'+projectId+'/delegations?limit=200'" in html
     assert "projectDelegations=d.items||[]" in html
     assert "PENDING" in html and "ACCEPTED" in html and "REJECTED" in html
 
@@ -70,7 +70,7 @@ def test_rc26_stage4_task_detail_has_manual_work_package_creation_review_and_can
 def test_rc26_stage5_coordination_workbench_exposes_exception_triage_and_reassignment():
     html = (ROOT / "web" / "index.html").read_text()
     assert 'id="coordinationPanel"' in html
-    assert "/api/v1/projects/'+selectedProject+'/coordination" in html
+    assert "/api/v1/projects/'+projectId+'/coordination" in html
     assert "renderCoordinationCenter" in html
     assert "未认领任务" in html
     assert "待审核任务" in html
