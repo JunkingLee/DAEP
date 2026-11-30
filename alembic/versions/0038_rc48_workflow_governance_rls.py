@@ -12,6 +12,11 @@ def upgrade():
     if op.get_bind().dialect.name != "postgresql":
         return
 
+    # Alembic creates version_num as VARCHAR(32) by default. RC48 and later
+    # revision identifiers exceed that limit, so widen it before Alembic writes
+    # this revision into the version table.
+    op.execute("ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64)")
+
     for table in ("project_workflows", "project_gates"):
         op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
         op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
