@@ -150,6 +150,23 @@ BEGIN
       to_regprocedure('public.daep_project_manager_or_owner(text)'),
       to_regprocedure('public.daep_enforce_project_lifecycle_owner()')
     )
+      AND (
+        NOT p.prosecdef
+        OR NOT EXISTS (SELECT 1 FROM unnest(COALESCE(p.proconfig, ARRAY[]::text[])) cfg WHERE cfg = 'search_path=pg_catalog, public')
+        OR NOT EXISTS (SELECT 1 FROM unnest(COALESCE(p.proconfig, ARRAY[]::text[])) cfg WHERE cfg = 'row_security=off')
+      )
+  ) THEN
+    RAISE EXCEPTION 'Lifecycle definer functions must be SECURITY DEFINER with fixed search_path and row_security=off';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_proc p
+    WHERE p.oid IN (
+      to_regprocedure('public.daep_project_owner(text)'),
+      to_regprocedure('public.daep_project_manager_or_owner(text)'),
+      to_regprocedure('public.daep_enforce_project_lifecycle_owner()')
+    )
     AND p.proowner <> lifecycle_owner
   ) THEN
     RAISE EXCEPTION 'Lifecycle SECURITY DEFINER function has an unexpected owner';
