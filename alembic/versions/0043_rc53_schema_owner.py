@@ -39,23 +39,31 @@ def upgrade():
 
     op.execute("ALTER SCHEMA public OWNER TO daep_schema_owner")
 
-    tables = op.get_bind().exec_driver_sql(
-        "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
-    ).fetchall()
-    for (name,) in tables:
-        op.execute(
-            'ALTER TABLE public."%s" OWNER TO daep_schema_owner'
-            % name.replace('"', '""')
-        )
+    # Use server-side catalog loops so this migration also supports
+    # Alembic's --sql offline generation (MockConnection has no result API).
+    op.execute("""
+        DO $
+        DECLARE item record;
+        BEGIN
+            FOR item IN
+                SELECT tablename FROM pg_tables WHERE schemaname = 'public'
+            LOOP
+                EXECUTE format(
+                    'ALTER TABLE public.%I OWNER TO daep_schema_owner',
+                    item.tablename
+                );
+            END LOOP;
 
-    sequences = op.get_bind().exec_driver_sql(
-        "SELECT sequencename FROM pg_sequences WHERE schemaname = 'public'"
-    ).fetchall()
-    for (name,) in sequences:
-        op.execute(
-            'ALTER SEQUENCE public."%s" OWNER TO daep_schema_owner'
-            % name.replace('"', '""')
-        )
+            FOR item IN
+                SELECT sequencename FROM pg_sequences WHERE schemaname = 'public'
+            LOOP
+                EXECUTE format(
+                    'ALTER SEQUENCE public.%I OWNER TO daep_schema_owner',
+                    item.sequencename
+                );
+            END LOOP;
+        END $;
+    """)
 
     op.execute("REVOKE CREATE ON SCHEMA public FROM CURRENT_USER")
     op.execute("REVOKE daep_schema_owner FROM CURRENT_USER")
