@@ -37,7 +37,9 @@ def test_rc26_manager_workbench_governance_controls():
         "function loadGovernance()",
         "function submitManagerDecision()",
         "完成门禁",
-        "项目收口状态",
+        "projectLifecycleActions",
+        "closeSelectedProject",
+        "reopenSelectedProject",
         "/api/v1/projects/'+projectId+'/governance",
         "/api/v1/projects/'+projectId+'/decisions",
     ):
