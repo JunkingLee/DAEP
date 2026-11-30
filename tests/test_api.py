@@ -4091,7 +4091,7 @@ def test_rc46_agent_task_grants_initial_schema_contract():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert '0037_rc47_notify_prefs (head)' in heads
+    assert '0044_rc54_function_default_acl (head)' in heads
     migration=(root/'alembic/versions/0036_rc46_agent_task_grants.py').read_text()
     assert 'ENABLE ROW LEVEL SECURITY' in migration
     assert 'FORCE ROW LEVEL SECURITY' in migration
