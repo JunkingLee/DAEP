@@ -32,6 +32,35 @@ BEGIN
 END
 $rls_shape_check$;
 
+DO $role_attribute_check$
+DECLARE
+  role_record record;
+BEGIN
+  FOR role_record IN
+    SELECT rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole,
+           rolreplication, rolbypassrls
+    FROM pg_roles
+    WHERE rolname IN ('daep_runtime','daep_privileged_login','daep_privileged','daep_authenticator')
+  LOOP
+    IF role_record.rolname = 'daep_authenticator' THEN
+      IF role_record.rolcanlogin OR NOT role_record.rolbypassrls OR role_record.rolsuper THEN
+        RAISE EXCEPTION 'Authenticator role must be NOLOGIN, NOSUPERUSER, BYPASSRLS';
+      END IF;
+    ELSE
+      IF role_record.rolcanlogin AND role_record.rolbypassrls THEN
+        RAISE EXCEPTION 'Login role % must never have BYPASSRLS', role_record.rolname;
+      END IF;
+      IF role_record.rolsuper OR role_record.rolcreatedb OR role_record.rolcreaterole OR role_record.rolreplication OR role_record.rolbypassrls THEN
+        RAISE EXCEPTION 'Application role % has excessive PostgreSQL attributes', role_record.rolname;
+      END IF;
+    END IF;
+  END LOOP;
+  IF NOT pg_has_role('daep_privileged_login', 'daep_privileged', 'member') THEN
+    RAISE EXCEPTION 'Privileged login must be a member of daep_privileged';
+  END IF;
+END
+$role_attribute_check$;
+
 DO $grant_priv_check$
 BEGIN
   IF has_table_privilege('daep_authenticator', 'agent_task_grants', 'SELECT') THEN
