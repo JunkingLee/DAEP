@@ -72,8 +72,9 @@ def test_task_collaboration_workspace_proposal_and_messages(daep_server):
                 await call('/api/v1/tasks/'+task.id+'/collaboration-messages','POST',{
                     grant_id:grant.id,message_type:'MESSAGE',content:'Agent collaboration message from browser E2E'
                 },agentToken);
-                return {taskId:task.id,proposalId:proposal.id,pendingProposalId:pendingProposal.id,sessionId:session.id,grantId:grant.id,agentId,agentToken};
+                return {projectId:project.id,taskId:task.id,proposalId:proposal.id,pendingProposalId:pendingProposal.id,sessionId:session.id,grantId:grant.id,agentId,agentToken};
             }""")
+            page.evaluate("(id) => selectProject(id)", setup["projectId"])
             page.evaluate("(id) => openTask(id)", setup["taskId"])
             modal = page.locator("#modalBody")
             expect(modal).to_contain_text("Task 协作空间")
