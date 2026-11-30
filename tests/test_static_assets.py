@@ -365,3 +365,52 @@ def test_expired_auth_is_cleared_but_forbidden_responses_keep_session():
     assert "if(!r.ok){const error=new Error(d.detail||d.message||r.statusText);error.status=r.status;throw error}" in api_source
     assert "e?.status===403?'当前账号没有执行此操作的权限'" in content
     assert "e?.name==='StaleSessionError'||e?.name==='AuthExpiredError'" in content
+
+
+
+def test_modal_mutations_lock_duplicate_submissions_and_restore_controls():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+
+    # Modal write actions share a lock, disable their own submit button, surface
+    # failures, and always restore controls even when the request raises.
+    assert "const activeUiActions=new Set()" in content
+    helper_start = content.index("async function runUiAction(")
+    helper_end = content.find("\\nfunction ", helper_start + 1)
+    helper = content[helper_start:helper_end]
+    assert "if(activeUiActions.has(key))return" in helper
+    assert "activeUiActions.add(key)" in helper
+    assert "button.disabled=true" in helper
+    assert "button.setAttribute('aria-busy','true')" in helper
+    assert "catch(e){showError(e)}finally" in helper
+    assert "activeUiActions.delete(key)" in helper
+    assert "button.disabled=wasDisabled" in helper
+    assert "button.removeAttribute('aria-busy')" in helper
+
+    # Critical account/project writes must go through the shared lock.
+    for name in ("createProject", "createTask", "saveWorkflowDesigner", "saveProfile", "savePassword"):
+        assert f"runUiAction('{name}',async()=>" in content, name
+
+    def function_body(name):
+        marker = f"async function {name}("
+        start = content.index(marker)
+        end = content.find("\\nasync function ", start + len(marker))
+        return content[start:] if end < 0 else content[start:end]
+
+    task = function_body("createTask")
+    assert "const selectionSeq=projectSelectionSeq,projectId=selectedProject" in task
+    assert "selectionSeq!==projectSelectionSeq||projectId!==selectedProject" in task
+    assert "closeModal();await loadTasks()" in task
+
+    workflow = function_body("saveWorkflowDesigner")
+    assert "const selectionSeq=projectSelectionSeq,projectId=selectedProject" in workflow
+    assert "projectId!==selectedProject" in workflow
+
+    profile = function_body("saveProfile")
+    assert "const sessionSeq=authSessionSeq" in profile
+    assert "if(sessionSeq!==authSessionSeq)return" in profile
+
+    password = function_body("savePassword")
+    assert "const sessionSeq=authSessionSeq" in password
+    assert "if(sessionSeq!==authSessionSeq)return" in password
