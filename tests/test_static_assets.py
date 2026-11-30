@@ -414,3 +414,15 @@ def test_modal_mutations_lock_duplicate_submissions_and_restore_controls():
     password = function_body("savePassword")
     assert "const sessionSeq=authSessionSeq" in password
     assert "if(sessionSeq!==authSessionSeq)return" in password
+
+
+def test_task_detail_error_handler_uses_its_own_request_generation():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+
+    start = content.index("async function openTask(")
+    end = content.find("\nasync function ", start + 1)
+    body = content[start:] if end < 0 else content[start:end]
+    assert "requestSeq===taskOpenRequestSeq&&selectionSeq===projectSelectionSeq&&projectId===selectedProject" in body
+    assert "taskSeq===taskOpenRequestSeq" not in body
