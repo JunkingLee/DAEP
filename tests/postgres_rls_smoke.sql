@@ -39,6 +39,7 @@ DECLARE
   unprotected_table text;
   unsafe_policy text;
   unrestricted_write_policy text;
+  overlapping_permissive_policy text;
 BEGIN
   SELECT format('%I.%I', n.nspname, c.relname)
     INTO unprotected_table
@@ -98,6 +99,32 @@ BEGIN
 
   IF unrestricted_write_policy IS NOT NULL THEN
     RAISE EXCEPTION 'RLS write policy lacks an effective USING/WITH CHECK restriction: %', unrestricted_write_policy;
+  END IF;
+
+  -- Permissive policies are OR-combined. The current DAEP schema uses one
+  -- tenant boundary policy per table; overlapping permissive policies would
+  -- silently widen access unless explicitly reviewed and tested.
+  SELECT format('%I.%I policies %I + %I', n.nspname, c.relname, p1.polname, p2.polname)
+    INTO overlapping_permissive_policy
+  FROM pg_policy p1
+  JOIN pg_policy p2
+    ON p1.polrelid = p2.polrelid
+   AND p1.oid < p2.oid
+   AND p1.polpermissive
+   AND p2.polpermissive
+   AND (
+     p1.polcmd = '*'
+     OR p2.polcmd = '*'
+     OR p1.polcmd = p2.polcmd
+   )
+  JOIN pg_class c ON c.oid = p1.polrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+  ORDER BY c.relname, p1.polname, p2.polname
+  LIMIT 1;
+
+  IF overlapping_permissive_policy IS NOT NULL THEN
+    RAISE EXCEPTION 'Overlapping permissive RLS policies require explicit review: %', overlapping_permissive_policy;
   END IF;
 END
 $rls_inventory_audit$;
