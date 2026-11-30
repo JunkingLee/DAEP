@@ -16,4 +16,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE daep_bootstrap IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO daep_runtime, daep_privileged_login;
 ALTER DEFAULT PRIVILEGES FOR ROLE daep_bootstrap IN SCHEMA public
   GRANT USAGE, SELECT ON SEQUENCES TO daep_runtime, daep_privileged_login;
+-- New functions must receive explicit EXECUTE grants from their migrations.
+ALTER DEFAULT PRIVILEGES FOR ROLE daep_bootstrap
+  REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 SQL
