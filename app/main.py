@@ -40,7 +40,7 @@ async def tenant_context(request, call_next):
             lookup_reset=_auth_lookup_ctx.set(True)
             try:
                 with conn() as c:
-                    row=(c.execute("SELECT tenant_id,role FROM daep_authenticate_member(?,?)",(digest,now())).fetchone() if DATABASE_URL.startswith(('postgresql://','postgres://')) else c.execute("SELECT tenant_id,role FROM members WHERE token=? AND token_status='ACTIVE' AND (token_expires_at IS NULL OR token_expires_at>?)",(digest,now())).fetchone())
+                    row=(c.execute("SELECT tenant_id,role FROM daep_authenticate_member(?,?)",(digest,now())).fetchone() if DATABASE_URL.startswith(('postgresql://','postgres://')) else c.execute("SELECT tenant_id,role FROM members WHERE token=? AND token_status='ACTIVE' AND password_status='ACTIVE' AND (token_expires_at IS NULL OR token_expires_at>?)",(digest,now())).fetchone())
             finally:
                 _auth_lookup_ctx.reset(lookup_reset)
             if row:
