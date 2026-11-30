@@ -142,6 +142,7 @@ def test_project_switch_discards_stale_project_responses():
         "loadCollaboration",
         "loadPackages",
         "loadExceptions",
+        "loadDelegationBoard",
     ):
         marker = f"async function {loader}()"
         start = content.index(marker)
@@ -149,13 +150,13 @@ def test_project_switch_discards_stale_project_responses():
         if end < 0:
             end = len(content)
         body = content[start:end]
-        assert "const projectId=selectedProject" in body, loader
-        assert "if(projectId!==selectedProject)return" in body, loader
+        assert "const projectId=selectedProject,selectionSeq=projectSelectionSeq" in body, loader
+        assert "if(selectionSeq!==projectSelectionSeq||projectId!==selectedProject)return" in body, loader
 
     select_start = content.index("async function selectProject(")
     select_end = content.find("\nasync function ", select_start + 1)
     select_body = content[select_start:select_end]
-    assert "if(selectedProject!==id)return" in select_body
+    assert "selectionSeq!==projectSelectionSeq||selectedProject!==id" in select_body
 
 
 def test_project_switch_clears_old_data_and_uses_selection_generation_guard():
