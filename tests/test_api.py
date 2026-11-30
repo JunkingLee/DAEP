@@ -925,7 +925,11 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     assert 'ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64)' in version_migration
     assert '0038_rc48_workflow_governance_rls' in version_migration
     owner_migration=(root/'alembic/versions/0043_rc53_schema_owner.py').read_text()
-    assert 'DO $daep_owner_transfer    agent_auth_migration=(root/'alembic/versions/0035_rc45_agent_auth_lookup.py').read_text()
+    assert "DO " + chr(36) + "daep_owner_transfer" + chr(36) in owner_migration
+    assert 'ALTER TABLE public.%I OWNER TO daep_schema_owner' in owner_migration
+    assert 'ALTER SEQUENCE public.%I OWNER TO daep_schema_owner' in owner_migration
+    assert 'exec_driver_sql' not in owner_migration
+    agent_auth_migration=(root/'alembic/versions/0035_rc45_agent_auth_lookup.py').read_text()
     assert 'daep_authenticate_agent_token' in agent_auth_migration
     assert 'SECURITY DEFINER' in agent_auth_migration
     assert 'daep_authenticator' in agent_auth_migration
