@@ -28,6 +28,42 @@ def upgrade():
             WITH CHECK (true)
         """)
 
+    # tenants is a global directory, not a tenant-owned row set. Runtime
+    # connections may resolve active tenants for pre-auth OIDC callbacks;
+    # administrative writes remain privileged-service-only.
+    op.execute("ALTER TABLE tenants ENABLE ROW LEVEL SECURITY")
+    op.execute("ALTER TABLE tenants FORCE ROW LEVEL SECURITY")
+    for policy in (
+        "daep_tenants_select",
+        "daep_tenants_insert",
+        "daep_tenants_update",
+        "daep_tenants_delete",
+    ):
+        op.execute(f"DROP POLICY IF EXISTS {policy} ON tenants")
+    op.execute("""
+        CREATE POLICY daep_tenants_select ON tenants
+        FOR SELECT TO daep_runtime, daep_privileged_login
+        USING (current_user = 'daep_privileged_login' OR status = 'ACTIVE')
+    """)
+    op.execute("""
+        CREATE POLICY daep_tenants_insert ON tenants
+        FOR INSERT TO daep_privileged_login
+        WITH CHECK (true)
+    """)
+    op.execute("""
+        CREATE POLICY daep_tenants_update ON tenants
+        FOR UPDATE TO daep_privileged_login
+        USING (true) WITH CHECK (true)
+    """)
+    op.execute("""
+        CREATE POLICY daep_tenants_delete ON tenants
+        FOR DELETE TO daep_privileged_login
+        USING (true)
+    """)
+    op.execute("GRANT SELECT ON tenants TO daep_runtime, daep_privileged_login")
+    op.execute("GRANT INSERT, UPDATE, DELETE ON tenants TO daep_privileged_login")
+
+
 
 def downgrade():
     # Keep bootstrap metadata isolated on downgrade.
