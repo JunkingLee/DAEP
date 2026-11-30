@@ -920,7 +920,10 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert '0037_rc47_notify_prefs (head)' in heads
+    assert '0044_rc54_function_default_acl (head)' in heads
+    version_migration=(root/'alembic/versions/0038_rc48_workflow_governance_rls.py').read_text()
+    assert 'ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64)' in version_migration
+    assert '0038_rc48_workflow_governance_rls' in version_migration
     agent_auth_migration=(root/'alembic/versions/0035_rc45_agent_auth_lookup.py').read_text()
     assert 'daep_authenticate_agent_token' in agent_auth_migration
     assert 'SECURITY DEFINER' in agent_auth_migration
