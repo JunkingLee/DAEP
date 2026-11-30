@@ -14,15 +14,19 @@ def upgrade():
 
     # schema_meta stores one-time bootstrap/migration markers and is accessed
     # only while init() runs under the internal-service connection.
-    op.execute("ALTER TABLE schema_meta ENABLE ROW LEVEL SECURITY")
-    op.execute("ALTER TABLE schema_meta FORCE ROW LEVEL SECURITY")
-    op.execute("DROP POLICY IF EXISTS daep_schema_meta_privileged ON schema_meta")
-    op.execute("""
-        CREATE POLICY daep_schema_meta_privileged ON schema_meta
-        TO daep_privileged_login
-        USING (true)
-        WITH CHECK (true)
-    """)
+    for table, policy in (
+        ("schema_meta", "daep_schema_meta_privileged"),
+        ("schema_migrations", "daep_schema_migrations_privileged"),
+    ):
+        op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+        op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
+        op.execute(f"DROP POLICY IF EXISTS {policy} ON {table}")
+        op.execute(f"""
+            CREATE POLICY {policy} ON {table}
+            TO daep_privileged_login
+            USING (true)
+            WITH CHECK (true)
+        """)
 
 
 def downgrade():
