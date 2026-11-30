@@ -720,6 +720,18 @@ def test_websocket_auth_uses_hashed_member_token():
         greeting=ws.receive_json()
         assert greeting['type']=='connected'
 
+
+def test_websocket_rejects_member_with_disabled_password_status():
+    from starlette.websockets import WebSocketDisconnect
+    _,member_id,member_token,_=setup_project_task()
+    disabled=client.post(f'/api/v1/members/{member_id}/disable',headers=ADMIN)
+    assert disabled.status_code==200, disabled.text
+    try:
+        with client.websocket_connect(f'/ws/v1?token={member_token}'):
+            assert False, 'Disabled Member must not establish a notification websocket'
+    except WebSocketDisconnect as exc:
+        assert exc.code==1008
+
 def test_tenant_creation_and_token_lifecycle():
     t=client.post('/api/v1/tenants',headers=ADMIN,json={'name':'Tenant B'}); assert t.status_code==200
     tid=t.json()['id']
