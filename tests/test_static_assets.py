@@ -210,3 +210,45 @@ def test_task_collaboration_drafts_are_scoped_to_task_and_project():
     assert "selectionSeq!==projectSelectionSeq||projectId!==selectedProject||requestSeq!==taskOpenRequestSeq" in content
     assert "requestSeq===taskOpenRequestSeq&&selectionSeq===projectSelectionSeq&&projectId===selectedProject" in content
     assert "activeTaskDetail?.id!==taskId||taskCollabDraftTaskId!==taskId" in content
+
+
+def test_mutation_refreshes_are_bound_to_originating_project_and_task():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+
+    def function_body(name):
+        marker = f"async function {name}("
+        start = content.index(marker)
+        end = content.find("\\nasync function ", start + len(marker))
+        return content[start:] if end < 0 else content[start:end]
+
+    project_mutations = (
+        "closeSelectedProject",
+        "reopenSelectedProject",
+        "submitManagerDecision",
+        "saveProjectGate",
+    )
+    for name in project_mutations:
+        body = function_body(name)
+        assert "const selectionSeq=projectSelectionSeq,projectId=selectedProject" in body, name
+        assert "projectId!==selectedProject" in body, name
+
+    task_mutations = (
+        "transitionTaskWorkflow",
+        "reviewTaskFromDetail",
+        "reviewWorkPackage",
+        "updateTaskCollaborationSession",
+        "decideTaskProposal",
+    )
+    for name in task_mutations:
+        body = function_body(name)
+        assert "selectionSeq=projectSelectionSeq,taskSeq=taskOpenRequestSeq" in body, name
+        assert "taskSeq!==taskOpenRequestSeq" in body, name
+        assert "projectId!==selectedProject" in body, name
+
+    # Refreshes and notifications must only run while the originating context
+    # is still active; task review actions must also retain the same detail.
+    assert "if(selectionSeq!==projectSelectionSeq||taskSeq!==taskOpenRequestSeq||projectId!==selectedProject)return;await loadOverview()" in function_body("transitionTaskWorkflow")
+    assert "activeTaskDetail?.id!==taskId" in function_body("reviewTaskFromDetail")
+    assert "activeTaskDetail?.id!==taskId" in function_body("reviewWorkPackage")
