@@ -335,3 +335,33 @@ def test_auth_session_changes_invalidate_stale_requests_and_cross_tab_state():
     assert "$('app').classList.add('hidden')" in activate
     assert "$('app').classList.remove('hidden')" in activate
     assert "await loadProjects();if(sessionSeq!==authSessionSeq)return;await loadInbox()" in activate
+
+
+def test_expired_auth_is_cleared_but_forbidden_responses_keep_session():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+
+    api_start = content.index("async function api(")
+    api_end = content.find("\\nfunction ", api_start + 1)
+    api_source = content[api_start:api_end]
+    assert "if(r.status===401&&requestToken&&!path.startsWith('/api/v1/auth/login'))" in api_source
+    assert "invalidateAuthSession('登录凭证已失效，请重新登录',requestSeq,requestToken)" in api_source
+    assert "error.status=r.status" in api_source
+
+    # Expiry handling is bound to the exact session that received the 401.
+    invalidation_start = content.index("function invalidateAuthSession(")
+    invalidation_end = content.find("\\nasync function api(", invalidation_start + 1)
+    invalidation = content[invalidation_start:invalidation_end]
+    assert "expectedSeq!==authSessionSeq||expectedToken!==token||!expectedToken" in invalidation
+    assert "authSessionSeq++;token='';localStorage.removeItem(AUTH_STORAGE_KEY)" in invalidation
+    assert "projects=[];users=[];memberCandidates=[]" in invalidation
+    assert "requirements=[];projectTasks=[];projectMembers=[]" in invalidation
+    assert "taskCollabDrafts={};taskCollabDraftTaskId='';inboxStatus='PENDING'" in invalidation
+    assert "$('app').classList.add('hidden')" in invalidation
+    assert "$('auth').classList.remove('hidden')" in invalidation
+
+    # A 403 is a permission error, not an authentication failure.
+    assert "if(!r.ok){const error=new Error(d.detail||d.message||r.statusText);error.status=r.status;throw error}" in api_source
+    assert "e?.status===403?'当前账号没有执行此操作的权限'" in content
+    assert "e?.name==='StaleSessionError'||e?.name==='AuthExpiredError'" in content
