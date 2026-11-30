@@ -252,3 +252,40 @@ def test_mutation_refreshes_are_bound_to_originating_project_and_task():
     assert "if(selectionSeq!==projectSelectionSeq||taskSeq!==taskOpenRequestSeq||projectId!==selectedProject)return;await loadOverview()" in function_body("transitionTaskWorkflow")
     assert "activeTaskDetail?.id!==taskId" in function_body("reviewTaskFromDetail")
     assert "activeTaskDetail?.id!==taskId" in function_body("reviewWorkPackage")
+
+
+def test_agent_and_workbench_mutations_ignore_stale_project_or_task_context():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+
+    def function_body(name):
+        marker = f"async function {name}("
+        start = content.index(marker)
+        end = content.find("\nasync function ", start + len(marker))
+        return content[start:] if end < 0 else content[start:end]
+
+    task_actions = (
+        "revokeTaskCollaborationGrant",
+        "testerSetProgress",
+        "testerBlockTask",
+        "testerAddArtifact",
+    )
+    for name in task_actions:
+        body = function_body(name)
+        assert "selectionSeq=projectSelectionSeq,taskSeq=taskOpenRequestSeq,projectId=selectedProject" in body, name
+        assert "taskSeq!==taskOpenRequestSeq" in body, name
+        assert "projectId!==selectedProject" in body, name
+
+    project_actions = (
+        "reassignCoordinationPackage",
+        "scanProjectHealth",
+        "scanStalledWorkPackages",
+    )
+    for name in project_actions:
+        body = function_body(name)
+        assert "selectionSeq=projectSelectionSeq,projectId=selectedProject" in body, name
+        assert "projectId!==selectedProject" in body, name
+
+    assert "await openTask(taskId)" in function_body("revokeTaskCollaborationGrant")
+    assert "await openTask(id)" in function_body("testerAddArtifact")
