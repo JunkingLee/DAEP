@@ -27,6 +27,8 @@ def upgrade():
         END $$;
     """)
     op.execute("GRANT USAGE ON SCHEMA public TO daep_lifecycle_guard")
+    # Prevent object shadowing in the fixed SECURITY DEFINER search_path.
+    op.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC, daep_runtime, daep_privileged_login, daep_privileged")
     op.execute("GRANT CREATE ON SCHEMA public TO daep_lifecycle_guard")
     op.execute("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM daep_lifecycle_guard")
     op.execute("GRANT SELECT ON TABLE public.project_members TO daep_lifecycle_guard")
