@@ -28,7 +28,7 @@ def upgrade():
     """)
     op.execute("ALTER ROLE daep_lifecycle_guard NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS")
     op.execute("""
-        DO $
+        DO $$
         DECLARE membership record;
         BEGIN
             FOR membership IN
@@ -48,7 +48,7 @@ def upgrade():
             LOOP
                 EXECUTE format('REVOKE daep_lifecycle_guard FROM %I', membership.rolname);
             END LOOP;
-        END $;
+        END $$;
     """)
     op.execute("GRANT USAGE ON SCHEMA public TO daep_lifecycle_guard")
     # Prevent object shadowing in the fixed SECURITY DEFINER search_path.
