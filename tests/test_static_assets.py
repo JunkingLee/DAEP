@@ -194,3 +194,19 @@ def test_project_switch_clears_old_data_and_uses_selection_generation_guard():
         body = content[start:end]
         assert "const projectId=selectedProject,selectionSeq=projectSelectionSeq" in body, loader
         assert "if(selectionSeq!==projectSelectionSeq||projectId!==selectedProject)return" in body, loader
+
+
+def test_task_collaboration_drafts_are_scoped_to_task_and_project():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+
+    assert "taskCollabDrafts={}" in content
+    assert "taskCollabDraftTaskId=''" in content
+    assert "taskCollabDrafts[taskCollabDraftTaskId]=previousDraftInput.value" in content
+    assert "const collaborationDraft=taskCollabDrafts[id]||''" in content
+    assert "taskCollabDraftTaskId=id" in content
+    assert "taskCollabDrafts[taskId]='';if(input)input.value='';taskCollabDraftTaskId='';await openTask(taskId)" in content
+    assert "selectionSeq!==projectSelectionSeq||projectId!==selectedProject||requestSeq!==taskOpenRequestSeq" in content
+    assert "requestSeq===taskOpenRequestSeq&&selectionSeq===projectSelectionSeq&&projectId===selectedProject" in content
+    assert "activeTaskDetail?.id!==taskId||taskCollabDraftTaskId!==taskId" in content
