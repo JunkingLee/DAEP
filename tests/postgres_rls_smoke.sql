@@ -710,6 +710,34 @@ BEGIN
 END
 $$;
 
+DO $function_default_acl_audit$
+DECLARE
+  bootstrap_oid oid;
+BEGIN
+  SELECT oid INTO bootstrap_oid FROM pg_roles WHERE rolname = 'daep_bootstrap';
+  IF bootstrap_oid IS NOT NULL AND (
+    NOT EXISTS (
+      SELECT 1 FROM pg_default_acl d
+      WHERE d.defaclrole = bootstrap_oid
+        AND d.defaclnamespace = 0
+        AND d.defaclobjtype = 'f'
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM pg_default_acl d
+      CROSS JOIN LATERAL aclexplode(d.defaclacl) acl
+      WHERE d.defaclrole = bootstrap_oid
+        AND d.defaclnamespace = 0
+        AND d.defaclobjtype = 'f'
+        AND acl.grantee = 0
+        AND acl.privilege_type = 'EXECUTE'
+    )
+  ) THEN
+    RAISE EXCEPTION 'Future functions created by daep_bootstrap must not grant EXECUTE to PUBLIC by default';
+  END IF;
+END
+$function_default_acl_audit$;
+
 DO $schema_owner_audit$
 DECLARE
   schema_owner_oid oid;
