@@ -226,7 +226,7 @@ def test_rc32_password_change_returns_rotated_access_token_to_web_client():
     assert "access_token=issue_member_token(a['id'])" in block
     assert "'access_token':access_token" in block
     ui = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "if(d.access_token){token=d.access_token;localStorage.setItem(AUTH_STORAGE_KEY,token)}" in ui
+    assert "if(d.access_token){token=d.access_token;authSessionSeq++;localStorage.setItem(AUTH_STORAGE_KEY,token)}" in ui
 
 
 
