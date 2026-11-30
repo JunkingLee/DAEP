@@ -934,11 +934,11 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     assert 'ALTER TABLE oidc_states FORCE ROW LEVEL SECURITY' in oidc_migration
     assert 'TO daep_runtime, daep_privileged_login' in oidc_migration
     metadata_migration=(root/'alembic/versions/0046_rc56_schema_meta_rls.py').read_text()
-    assert 'ALTER TABLE schema_meta ENABLE ROW LEVEL SECURITY' in metadata_migration
-    assert 'ALTER TABLE schema_meta FORCE ROW LEVEL SECURITY' in metadata_migration
-    assert 'TO daep_privileged_login' in metadata_migration
+    assert '("schema_meta", "daep_schema_meta_privileged")' in metadata_migration
     assert '("schema_migrations", "daep_schema_migrations_privileged")' in metadata_migration
     assert 'ALTER TABLE {table} ENABLE ROW LEVEL SECURITY' in metadata_migration
+    assert 'ALTER TABLE {table} FORCE ROW LEVEL SECURITY' in metadata_migration
+    assert 'TO daep_privileged_login' in metadata_migration
     assert 'CREATE POLICY daep_tenants_select ON tenants' in metadata_migration
     assert "current_user = 'daep_privileged_login' OR status = 'ACTIVE'" in metadata_migration
     assert 'CREATE POLICY daep_tenants_insert ON tenants' in metadata_migration
