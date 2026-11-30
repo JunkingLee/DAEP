@@ -220,7 +220,7 @@ def test_mutation_refreshes_are_bound_to_originating_project_and_task():
     def function_body(name):
         marker = f"async function {name}("
         start = content.index(marker)
-        end = content.find("\\nasync function ", start + len(marker))
+        end = content.find("\nasync function ", start + len(marker))
         return content[start:] if end < 0 else content[start:end]
 
     project_mutations = (
