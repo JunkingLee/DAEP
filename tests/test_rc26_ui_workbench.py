@@ -34,12 +34,12 @@ def test_rc26_tester_workbench_exposes_test_execution_controls():
 
 def test_rc26_manager_workbench_governance_controls():
     for marker in (
-        "function loadManagerGovernance()",
-        "function recordManagerDecision()",
+        "function loadGovernance()",
+        "function submitManagerDecision()",
         "完成门禁",
         "项目收口状态",
-        "/api/v1/projects/'+selectedProject+'/governance",
-        "/api/v1/projects/'+selectedProject+'/decisions",
+        "/api/v1/projects/'+projectId+'/governance",
+        "/api/v1/projects/'+projectId+'/decisions",
     ):
         assert marker in HTML
     assert "managerWorkbenchPanel" not in HTML
@@ -53,8 +53,8 @@ def test_rc26_workflow_gate_designer_is_embedded_in_governance():
         "function loadWorkflowDesigner()",
         "function saveWorkflowDesigner()",
         "function saveProjectGate()",
-        "/api/v1/projects/'+selectedProject+'/workflow",
-        "/api/v1/projects/'+selectedProject+'/gates/",
+        "/api/v1/projects/'+projectId+'/workflow",
+        "/api/v1/projects/'+projectId+'/gates/",
         "系统强制",
     ):
         assert marker in HTML
