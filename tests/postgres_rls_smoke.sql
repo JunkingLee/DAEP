@@ -36,15 +36,24 @@ DO $role_attribute_check$
 DECLARE
   role_record record;
 BEGIN
+  IF (SELECT count(*) FROM pg_roles
+      WHERE rolname IN ('daep_runtime','daep_privileged_login','daep_privileged','daep_authenticator')) <> 4 THEN
+    RAISE EXCEPTION 'All four dedicated DAEP PostgreSQL roles must exist';
+  END IF;
+
   FOR role_record IN
-    SELECT rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole,
+    SELECT rolname, rolcanlogin, rolinherit, rolsuper, rolcreatedb, rolcreaterole,
            rolreplication, rolbypassrls
     FROM pg_roles
     WHERE rolname IN ('daep_runtime','daep_privileged_login','daep_privileged','daep_authenticator')
   LOOP
+    IF role_record.rolinherit THEN
+      RAISE EXCEPTION 'Dedicated role % must be NOINHERIT; privilege use must remain explicit', role_record.rolname;
+    END IF;
     IF role_record.rolname = 'daep_authenticator' THEN
-      IF role_record.rolcanlogin OR NOT role_record.rolbypassrls OR role_record.rolsuper THEN
-        RAISE EXCEPTION 'Authenticator role must be NOLOGIN, NOSUPERUSER, BYPASSRLS';
+      IF role_record.rolcanlogin OR NOT role_record.rolbypassrls OR role_record.rolsuper
+         OR role_record.rolcreatedb OR role_record.rolcreaterole OR role_record.rolreplication THEN
+        RAISE EXCEPTION 'Authenticator role must be NOLOGIN, NOSUPERUSER, non-privileged, BYPASSRLS';
       END IF;
     ELSE
       IF role_record.rolcanlogin AND role_record.rolbypassrls THEN
