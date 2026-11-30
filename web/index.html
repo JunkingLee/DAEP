@@ -432,23 +432,8 @@ function renderAgentAssignments(items,canManage,taskId){
  }).join('');
  return '<h3 style="margin-top:20px">Agent 执行分配</h3><div class="list">'+(rows||'<div class="empty">当前任务没有 Agent 分配记录</div>')+'</div>'+reassign+'<p class="muted small">同一任务只允许一个活动 Agent 执行。释放旧分配后可在此选择其他 Agent；失联判断以服务端时间为准。</p>';
 }
-async function assignTaskToAgent(taskId){
- if(!isManager()){toast('只有项目管理员可以分配 Agent');return}
- const select=$('agent-reassign-'+taskId),agentId=select?.value;
- if(!agentId){toast('请选择 Agent');return}
- try{await api('/api/v1/tasks/'+taskId+'/agent-assignments',{method:'POST',body:JSON.stringify({agent_id:agentId})});await openTask(taskId);toast('Agent 已分配，等待 Agent 领取任务')}catch(e){showError(e)}
-}
-async function recoverAgentAssignment(assignmentId,taskId){
- if(!isManager()){toast('只有项目管理员可以恢复 Agent 任务');return}
- const reason=prompt('请填写失联恢复 / 释放原因','Agent 长时间未发送心跳，管理员确认接管');
- if(reason===null)return;
- const raw=prompt('失联阈值（分钟，5–10080）','30');
- if(raw===null)return;
- const minutes=Number(raw);
- if(!Number.isInteger(minutes)||minutes<5||minutes>10080){toast('失联阈值必须为 5–10080 的整数分钟');return}
- try{await api('/api/v1/agent-assignments/'+assignmentId+'/recover',{method:'POST',body:JSON.stringify({reason,stale_after_minutes:minutes})});await loadTasks();await openTask(taskId);toast('Agent 任务分配已释放，可重新分配')}catch(e){showError(e)}
-}
-
+async function assignTaskToAgent(taskId){const selectionSeq=projectSelectionSeq,taskSeq=taskOpenRequestSeq,projectId=selectedProject;if(!projectId||activeTaskDetail?.id!==taskId)return;if(!isManager()){toast('只有项目管理员可以分配 Agent');return}const select=$('agent-reassign-'+taskId),agentId=select?.value;if(!agentId){toast('请选择 Agent');return}try{await api('/api/v1/tasks/'+taskId+'/agent-assignments',{method:'POST',body:JSON.stringify({agent_id:agentId})});if(selectionSeq!==projectSelectionSeq||taskSeq!==taskOpenRequestSeq||projectId!==selectedProject||activeTaskDetail?.id!==taskId)return;await openTask(taskId);toast('Agent 已分配，等待 Agent 领取任务')}catch(e){if(selectionSeq===projectSelectionSeq&&taskSeq===taskOpenRequestSeq&&projectId===selectedProject)showError(e)}}
+async function recoverAgentAssignment(assignmentId,taskId){const selectionSeq=projectSelectionSeq,taskSeq=taskOpenRequestSeq,projectId=selectedProject;if(!projectId||activeTaskDetail?.id!==taskId)return;if(!isManager()){toast('只有项目管理员可以恢复 Agent 任务');return}const reason=prompt('请填写失联恢复 / 释放原因','Agent 长时间未发送心跳，管理员确认接管');if(reason===null||selectionSeq!==projectSelectionSeq||taskSeq!==taskOpenRequestSeq||projectId!==selectedProject||activeTaskDetail?.id!==taskId)return;const raw=prompt('失联阈值（分钟，5–10080）','30');if(raw===null||selectionSeq!==projectSelectionSeq||taskSeq!==taskOpenRequestSeq||projectId!==selectedProject||activeTaskDetail?.id!==taskId)return;const minutes=Number(raw);if(!Number.isInteger(minutes)||minutes<5||minutes>10080){toast('失联阈值必须为 5–10080 的整数分钟');return}try{await api('/api/v1/agent-assignments/'+assignmentId+'/recover',{method:'POST',body:JSON.stringify({reason,stale_after_minutes:minutes})});if(selectionSeq!==projectSelectionSeq||taskSeq!==taskOpenRequestSeq||projectId!==selectedProject||activeTaskDetail?.id!==taskId)return;await loadTasks();if(selectionSeq!==projectSelectionSeq||taskSeq!==taskOpenRequestSeq||projectId!==selectedProject||activeTaskDetail?.id!==taskId)return;await openTask(taskId);toast('Agent 任务分配已释放，可重新分配')}catch(e){if(selectionSeq===projectSelectionSeq&&taskSeq===taskOpenRequestSeq&&projectId===selectedProject)showError(e)}}
 function canOperateTask(t){return isManager()||(t.assignees||[]).some(a=>a.id===me?.id)}
 function timelineLabel(item){const labels={'task.created':'任务创建','task.status_changed':'任务状态变更','task.reviewed':'任务审核','task.work_package.created':'工作包创建','task.work_package.reviewed':'工作包审核','artifact.submitted':'提交交付物','task.progress.updated':'进度更新','task.blocked':'任务阻塞','task.workflow.transitioned':'流程阶段变更','task.agent_assigned':'Agent 任务分配','task.agent_assignment_accepted':'Agent 已领取任务','task.agent_assignment_revoked':'Agent 任务分配撤销','task.agent_assignment_recovered':'Agent 失联任务恢复','artifact.version.reviewed':'交付物版本审核'};return labels[item.event_type]||item.event_type||item.message_type||item.kind}
 
