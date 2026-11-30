@@ -939,6 +939,11 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     assert 'TO daep_privileged_login' in metadata_migration
     assert '("schema_migrations", "daep_schema_migrations_privileged")' in metadata_migration
     assert 'ALTER TABLE {table} ENABLE ROW LEVEL SECURITY' in metadata_migration
+    assert 'CREATE POLICY daep_tenants_select ON tenants' in metadata_migration
+    assert "current_user = 'daep_privileged_login' OR status = 'ACTIVE'" in metadata_migration
+    assert 'CREATE POLICY daep_tenants_insert ON tenants' in metadata_migration
+    assert 'CREATE POLICY daep_tenants_update ON tenants' in metadata_migration
+    assert 'CREATE POLICY daep_tenants_delete ON tenants' in metadata_migration
     agent_auth_migration=(root/'alembic/versions/0035_rc45_agent_auth_lookup.py').read_text()
     assert 'daep_authenticate_agent_token' in agent_auth_migration
     assert 'SECURITY DEFINER' in agent_auth_migration
