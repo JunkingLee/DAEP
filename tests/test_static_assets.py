@@ -329,6 +329,9 @@ def test_auth_session_changes_invalidate_stale_requests_and_cross_tab_state():
     # Session bootstrap must stop between asynchronous stages if identity
     # changes while project/inbox/admin data is loading.
     activate_start = content.index("async function activateSession()")
-    activate_end = content.find("\\nasync function ", activate_start + 1)
+    activate_end = content.find("\nasync function ", activate_start + 1)
     activate = content[activate_start:activate_end]
     assert activate.count("if(sessionSeq!==authSessionSeq)return") >= 4
+    assert "$('app').classList.add('hidden')" in activate
+    assert "$('app').classList.remove('hidden')" in activate
+    assert "await loadProjects();if(sessionSeq!==authSessionSeq)return;await loadInbox()" in activate
