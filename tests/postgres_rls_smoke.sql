@@ -441,6 +441,7 @@ BEGIN
   SELECT member_role.rolname INTO unexpected_login
   FROM pg_roles AS member_role
   WHERE member_role.rolcanlogin
+    AND NOT member_role.rolsuper
     AND member_role.rolname <> 'daep_privileged_login'
     AND pg_has_role(member_role.rolname, 'daep_privileged', 'member')
   LIMIT 1;
