@@ -169,6 +169,7 @@ def test_project_switch_clears_old_data_and_uses_selection_generation_guard():
     assert "const selectionSeq=++projectSelectionSeq" in content
     assert "selectionSeq!==projectSelectionSeq||selectedProject!==id" in content
     assert "项目数据加载失败，请检查网络后重试" in content
+    assert "projectSelectionSeq++;resetProjectView();$('projectSelect').disabled=false" in content
 
     # All project-scoped async loaders must reject stale responses even when
     # the user switches A -> B -> A and the project ID matches again.
