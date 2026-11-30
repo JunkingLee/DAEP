@@ -117,8 +117,8 @@ BEGIN
     RAISE EXCEPTION 'Lifecycle guard must be NOLOGIN, NOINHERIT, non-privileged and BYPASSRLS';
   END IF;
 
-  IF EXISTS (SELECT 1 FROM pg_auth_members WHERE roleid = lifecycle_owner) THEN
-    RAISE EXCEPTION 'No role may inherit daep_lifecycle_guard';
+  IF EXISTS (SELECT 1 FROM pg_auth_members WHERE roleid = lifecycle_owner OR member = lifecycle_owner) THEN
+    RAISE EXCEPTION 'daep_lifecycle_guard must have no role memberships in either direction';
   END IF;
 
   IF EXISTS (
