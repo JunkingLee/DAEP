@@ -72,8 +72,8 @@ def test_rc26_project_work_package_board_uses_final_health_surface():
     html = (ROOT / "web" / "index.html").read_text()
     for feature in (
         'id="workPackageBoard"',
-        "function renderWorkPackages()",
-        "projectHealthItems=h.items||[]",
+        "async function loadPackages()",
+        "projectHealthItems=health.items||[]",
         "function scanProjectHealth()",
         "/work-packages/scan-health",
     ):
