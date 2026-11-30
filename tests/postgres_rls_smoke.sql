@@ -193,6 +193,37 @@ BEGIN
 END
 $schema_meta_audit$;
 
+DO $schema_migrations_audit$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND c.relname = 'schema_migrations'
+          AND c.relrowsecurity
+          AND c.relforcerowsecurity
+    ) THEN
+        RAISE EXCEPTION 'schema_migrations must have ENABLE and FORCE RLS';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_policies
+        WHERE schemaname = 'public'
+          AND tablename = 'schema_migrations'
+          AND policyname = 'daep_schema_migrations_privileged'
+          AND cmd = 'ALL'
+          AND roles @> ARRAY['daep_privileged_login'::name]
+          AND COALESCE(qual, '') = 'true'
+          AND COALESCE(with_check, '') = 'true'
+    ) THEN
+        RAISE EXCEPTION 'schema_migrations must be restricted to the privileged service role';
+    END IF;
+END
+$schema_migrations_audit$;
+
+
 
 
 DO $role_attribute_check$
