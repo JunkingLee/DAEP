@@ -377,7 +377,7 @@ def test_modal_mutations_lock_duplicate_submissions_and_restore_controls():
     # failures, and always restore controls even when the request raises.
     assert "const activeUiActions=new Set()" in content
     helper_start = content.index("async function runUiAction(")
-    helper_end = content.find("\\nfunction ", helper_start + 1)
+    helper_end = content.find("\nfunction ", helper_start + 1)
     helper = content[helper_start:helper_end]
     assert "if(activeUiActions.has(key))return" in helper
     assert "activeUiActions.add(key)" in helper
@@ -395,7 +395,7 @@ def test_modal_mutations_lock_duplicate_submissions_and_restore_controls():
     def function_body(name):
         marker = f"async function {name}("
         start = content.index(marker)
-        end = content.find("\\nasync function ", start + len(marker))
+        end = content.find("\nasync function ", start + len(marker))
         return content[start:] if end < 0 else content[start:end]
 
     task = function_body("createTask")
