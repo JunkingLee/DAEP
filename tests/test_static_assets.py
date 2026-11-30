@@ -343,7 +343,7 @@ def test_expired_auth_is_cleared_but_forbidden_responses_keep_session():
     content = dashboard.text
 
     api_start = content.index("async function api(")
-    api_end = content.find("\\nfunction ", api_start + 1)
+    api_end = content.find("\nfunction ", api_start + 1)
     api_source = content[api_start:api_end]
     assert "if(r.status===401&&requestToken&&!path.startsWith('/api/v1/auth/login'))" in api_source
     assert "invalidateAuthSession('登录凭证已失效，请重新登录',requestSeq,requestToken)" in api_source
@@ -351,7 +351,7 @@ def test_expired_auth_is_cleared_but_forbidden_responses_keep_session():
 
     # Expiry handling is bound to the exact session that received the 401.
     invalidation_start = content.index("function invalidateAuthSession(")
-    invalidation_end = content.find("\\nasync function api(", invalidation_start + 1)
+    invalidation_end = content.find("\nasync function api(", invalidation_start + 1)
     invalidation = content[invalidation_start:invalidation_end]
     assert "expectedSeq!==authSessionSeq||expectedToken!==token||!expectedToken" in invalidation
     assert "authSessionSeq++;token='';localStorage.removeItem(AUTH_STORAGE_KEY)" in invalidation
