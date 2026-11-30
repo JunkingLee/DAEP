@@ -166,6 +166,7 @@ def test_project_switch_clears_old_data_and_uses_selection_generation_guard():
 
     assert "projectSelectionSeq=0" in content
     assert "function resetProjectView()" in content
+    assert "closeModal();renderRoleShell()" in content
     assert "projectMembers=[];selectedProjectRole='';selectedWorkFunction='';requirements=[];projectTasks=[]" in content
     assert "const selectionSeq=++projectSelectionSeq" in content
     assert "selectionSeq!==projectSelectionSeq||selectedProject!==id" in content
