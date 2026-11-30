@@ -82,6 +82,8 @@ jobs:
           PGPASSWORD: postgres
         run: |
           psql "host=127.0.0.1 port=5432 user=postgres dbname=daep_ci" -v ON_ERROR_STOP=1 -c "CREATE ROLE daep_bootstrap NOLOGIN"
+          psql "host=127.0.0.1 port=5432 user=postgres dbname=daep_ci" -v ON_ERROR_STOP=1 -c "CREATE ROLE daep_runtime NOLOGIN"
+          psql "host=127.0.0.1 port=5432 user=postgres dbname=daep_ci" -v ON_ERROR_STOP=1 -c "CREATE ROLE daep_privileged_login NOLOGIN"
           python -c "import app.main; app.main.bootstrap()"
       - name: Upgrade schema
         env:
