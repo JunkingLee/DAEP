@@ -223,6 +223,51 @@ BEGIN
 END
 $schema_migrations_audit$;
 
+-- tenants is a global directory: runtime may read active rows, while writes
+-- and inactive-row visibility are reserved for the privileged service role.
+DO $tenants_directory_audit$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relname = 'tenants'
+          AND c.relrowsecurity AND c.relforcerowsecurity
+    ) THEN
+        RAISE EXCEPTION 'tenants must have ENABLE and FORCE RLS';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_policies
+        WHERE schemaname = 'public' AND tablename = 'tenants'
+          AND policyname = 'daep_tenants_select' AND cmd = 'SELECT'
+          AND roles @> ARRAY['daep_runtime'::name, 'daep_privileged_login'::name]
+          AND position('current_user' in lower(qual)) > 0
+          AND position('active' in lower(qual)) > 0
+    ) THEN
+        RAISE EXCEPTION 'tenants read policy must expose active rows to runtime and all rows to privileged service';
+    END IF;
+
+    IF (
+        SELECT count(*) FROM pg_policies
+        WHERE schemaname = 'public' AND tablename = 'tenants'
+          AND policyname IN ('daep_tenants_insert','daep_tenants_update','daep_tenants_delete')
+          AND 'daep_privileged_login' = ANY(roles::text[])
+    ) <> 3 THEN
+        RAISE EXCEPTION 'tenants write policies must be restricted to privileged service';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM pg_policies
+        WHERE schemaname = 'public' AND tablename = 'tenants'
+          AND cmd IN ('INSERT','UPDATE','DELETE')
+          AND 'daep_runtime' = ANY(roles::text[])
+    ) THEN
+        RAISE EXCEPTION 'runtime role must not write the global tenants directory';
+    END IF;
+END
+$tenants_directory_audit$;
+
+
 
 
 
