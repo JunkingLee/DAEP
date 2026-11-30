@@ -42,7 +42,7 @@ def upgrade():
     # Use server-side catalog loops so this migration also supports
     # Alembic's --sql offline generation (MockConnection has no result API).
     op.execute("""
-        DO $
+        DO $daep_owner_transfer$
         DECLARE item record;
         BEGIN
             FOR item IN
@@ -62,7 +62,7 @@ def upgrade():
                     item.sequencename
                 );
             END LOOP;
-        END $;
+        END $daep_owner_transfer$;
     """)
 
     op.execute("REVOKE CREATE ON SCHEMA public FROM CURRENT_USER")
