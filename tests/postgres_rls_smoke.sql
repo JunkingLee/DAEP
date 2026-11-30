@@ -80,6 +80,61 @@ BEGIN
 END
 $auth_function_acl_check$;
 
+DO $role_membership_audit$
+DECLARE
+  unexpected_login text;
+BEGIN
+  SELECT member_role.rolname INTO unexpected_login
+  FROM pg_roles AS member_role
+  WHERE member_role.rolcanlogin
+    AND member_role.rolname <> 'daep_privileged_login'
+    AND pg_has_role(member_role.rolname, 'daep_privileged', 'member')
+  LIMIT 1;
+  IF unexpected_login IS NOT NULL THEN
+    RAISE EXCEPTION 'Unexpected login role % inherits daep_privileged membership', unexpected_login;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_auth_members
+    WHERE roleid = (SELECT oid FROM pg_roles WHERE rolname='daep_authenticator')
+  ) THEN
+    RAISE EXCEPTION 'No role may inherit daep_authenticator';
+  END IF;
+END
+$role_membership_audit$;
+
+DO $security_definer_audit$
+DECLARE
+  unsafe_function text;
+BEGIN
+  SELECT format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid))
+    INTO unsafe_function
+  FROM pg_proc p
+  JOIN pg_namespace n ON n.oid=p.pronamespace
+  WHERE p.prosecdef
+    AND n.nspname NOT IN ('pg_catalog','information_schema')
+    AND (
+      NOT EXISTS (SELECT 1 FROM unnest(COALESCE(p.proconfig, ARRAY[]::text[])) cfg WHERE cfg LIKE 'search_path=%')
+      OR NOT EXISTS (SELECT 1 FROM unnest(COALESCE(p.proconfig, ARRAY[]::text[])) cfg WHERE cfg = 'row_security=off')
+    )
+  LIMIT 1;
+  IF unsafe_function IS NOT NULL THEN
+    RAISE EXCEPTION 'SECURITY DEFINER function % lacks fixed search_path or row_security=off', unsafe_function;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_proc p
+    WHERE p.oid IN (
+      to_regprocedure('public.daep_authenticate_member(text,text)'),
+      to_regprocedure('public.daep_authenticate_agent_token(text,text)')
+    )
+    AND p.proowner <> (SELECT oid FROM pg_roles WHERE rolname='daep_authenticator')
+  ) THEN
+    RAISE EXCEPTION 'Authentication SECURITY DEFINER helper has unexpected owner';
+  END IF;
+END
+$security_definer_audit$;
+
 DO $grant_priv_check$
 BEGIN
   IF has_table_privilege('daep_authenticator', 'agent_task_grants', 'SELECT') THEN
