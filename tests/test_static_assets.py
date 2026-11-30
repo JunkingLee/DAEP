@@ -289,3 +289,10 @@ def test_agent_and_workbench_mutations_ignore_stale_project_or_task_context():
 
     assert "await openTask(taskId)" in function_body("revokeTaskCollaborationGrant")
     assert "await openTask(id)" in function_body("testerAddArtifact")
+
+    for name in ("assignTaskToAgent", "recoverAgentAssignment"):
+        body = function_body(name)
+        assert "selectionSeq=projectSelectionSeq,taskSeq=taskOpenRequestSeq,projectId=selectedProject" in body, name
+        assert "taskSeq!==taskOpenRequestSeq" in body, name
+        assert "activeTaskDetail?.id!==taskId" in body, name
+
