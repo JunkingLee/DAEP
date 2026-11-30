@@ -32,6 +32,53 @@ BEGIN
 END
 $rls_shape_check$;
 
+-- Inventory audit: future public business tables must not silently ship without
+-- both ENABLE and FORCE RLS. alembic_version is migration metadata, not tenant data.
+DO $rls_inventory_audit$
+DECLARE
+  unprotected_table text;
+  unsafe_policy text;
+BEGIN
+  SELECT format('%I.%I', n.nspname, c.relname)
+    INTO unprotected_table
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND c.relkind IN ('r', 'p')
+    AND c.relname <> 'alembic_version'
+    AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity)
+  ORDER BY c.relname
+  LIMIT 1;
+
+  IF unprotected_table IS NOT NULL THEN
+    RAISE EXCEPTION 'RLS inventory audit failed: % must have ENABLE and FORCE ROW LEVEL SECURITY', unprotected_table;
+  END IF;
+
+  -- Custom GUCs are caller-settable. They must never be used as an
+  -- authorization bypass in policy predicates or WITH CHECK expressions.
+  SELECT format('%I.%I policy %I', n.nspname, c.relname, pol.polname)
+    INTO unsafe_policy
+  FROM pg_policy pol
+  JOIN pg_class c ON c.oid = pol.polrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND (
+      lower(COALESCE(pg_get_expr(pol.polqual, pol.polrelid), '')) LIKE '%app.platform_admin%'
+      OR lower(COALESCE(pg_get_expr(pol.polwithcheck, pol.polrelid), '')) LIKE '%app.platform_admin%'
+      OR lower(COALESCE(pg_get_expr(pol.polqual, pol.polrelid), '')) LIKE '%app.internal_service%'
+      OR lower(COALESCE(pg_get_expr(pol.polwithcheck, pol.polrelid), '')) LIKE '%app.internal_service%'
+      OR lower(COALESCE(pg_get_expr(pol.polqual, pol.polrelid), '')) LIKE '%app.auth_lookup%'
+      OR lower(COALESCE(pg_get_expr(pol.polwithcheck, pol.polrelid), '')) LIKE '%app.auth_lookup%'
+    )
+  ORDER BY c.relname, pol.polname
+  LIMIT 1;
+
+  IF unsafe_policy IS NOT NULL THEN
+    RAISE EXCEPTION 'RLS policy uses a caller-controlled privileged GUC: %', unsafe_policy;
+  END IF;
+END
+$rls_inventory_audit$;
+
 DO $role_attribute_check$
 DECLARE
   role_record record;
