@@ -726,6 +726,11 @@ def test_websocket_rejects_member_with_disabled_password_status():
     _,member_id,member_token,_=setup_project_task()
     disabled=client.post(f'/api/v1/members/{member_id}/disable',headers=ADMIN)
     assert disabled.status_code==200, disabled.text
+    # Simulate a legacy/inconsistent row where a stale token remains ACTIVE
+    # after password deactivation; password_status must independently deny it.
+    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db.execute("UPDATE members SET token_status='ACTIVE' WHERE id=?",(member_id,))
+    db.commit(); db.close()
     try:
         with client.websocket_connect(f'/ws/v1?token={member_token}'):
             assert False, 'Disabled Member must not establish a notification websocket'
