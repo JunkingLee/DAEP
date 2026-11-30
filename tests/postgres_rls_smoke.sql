@@ -38,6 +38,7 @@ DO $rls_inventory_audit$
 DECLARE
   unprotected_table text;
   unsafe_policy text;
+  unrestricted_write_policy text;
 BEGIN
   SELECT format('%I.%I', n.nspname, c.relname)
     INTO unprotected_table
@@ -75,6 +76,28 @@ BEGIN
 
   IF unsafe_policy IS NOT NULL THEN
     RAISE EXCEPTION 'RLS policy uses a caller-controlled privileged GUC: %', unsafe_policy;
+  END IF;
+
+  -- PostgreSQL combines permissive policies with OR. For write policies,
+  -- require an explicit row predicate for UPDATE and an explicit new-row
+  -- predicate for INSERT. For ALL/UPDATE, PostgreSQL may safely reuse USING
+  -- as the implicit WITH CHECK expression when WITH CHECK is omitted.
+  SELECT format('%I.%I policy %I (command %s)', n.nspname, c.relname, pol.polname, pol.polcmd)
+    INTO unrestricted_write_policy
+  FROM pg_policy pol
+  JOIN pg_class c ON c.oid = pol.polrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND (
+      (pol.polcmd IN ('w', '*') AND pol.polqual IS NULL)
+      OR
+      (pol.polcmd IN ('a', '*') AND pol.polwithcheck IS NULL AND pol.polqual IS NULL)
+    )
+  ORDER BY c.relname, pol.polname
+  LIMIT 1;
+
+  IF unrestricted_write_policy IS NOT NULL THEN
+    RAISE EXCEPTION 'RLS write policy lacks an effective USING/WITH CHECK restriction: %', unrestricted_write_policy;
   END IF;
 END
 $rls_inventory_audit$;
