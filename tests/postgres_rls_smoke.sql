@@ -64,11 +64,11 @@ $role_attribute_check$;
 DO $auth_function_acl_check$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_proc WHERE proname='daep_authenticate_member')
-     AND has_function_privilege('public', 'public.daep_authenticate_member(text,text)', 'EXECUTE') THEN
+     AND EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl WHERE p.oid = 'public.daep_authenticate_member(text,text)'::regprocedure AND acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') THEN
     RAISE EXCEPTION 'PUBLIC must not execute daep_authenticate_member';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc WHERE proname='daep_authenticate_agent_token')
-     AND has_function_privilege('public', 'public.daep_authenticate_agent_token(text,text)', 'EXECUTE') THEN
+     AND EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl WHERE p.oid = 'public.daep_authenticate_agent_token(text,text)'::regprocedure AND acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') THEN
     RAISE EXCEPTION 'PUBLIC must not execute daep_authenticate_agent_token';
   END IF;
   IF NOT has_function_privilege('daep_runtime', 'public.daep_authenticate_member(text,text)', 'EXECUTE') THEN
