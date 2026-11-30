@@ -121,7 +121,14 @@ BEGIN
     RAISE EXCEPTION 'No role may inherit daep_lifecycle_guard';
   END IF;
 
-  IF has_schema_privilege('public', 'PUBLIC', 'CREATE')
+  IF EXISTS (
+       SELECT 1
+       FROM pg_namespace n
+       CROSS JOIN LATERAL aclexplode(COALESCE(n.nspacl, acldefault('n', n.nspowner))) acl
+       WHERE n.nspname = 'public'
+         AND acl.grantee = 0
+         AND acl.privilege_type = 'CREATE'
+     )
      OR has_schema_privilege('daep_runtime', 'public', 'CREATE')
      OR has_schema_privilege('daep_privileged_login', 'public', 'CREATE') THEN
     RAISE EXCEPTION 'Untrusted application roles must not create objects in the SECURITY DEFINER search_path';
