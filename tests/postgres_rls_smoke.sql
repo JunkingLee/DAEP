@@ -130,7 +130,8 @@ BEGIN
          AND acl.privilege_type = 'CREATE'
      )
      OR has_schema_privilege('daep_runtime', 'public', 'CREATE')
-     OR has_schema_privilege('daep_privileged_login', 'public', 'CREATE') THEN
+     OR has_schema_privilege('daep_privileged_login', 'public', 'CREATE')
+     OR has_schema_privilege('daep_lifecycle_guard', 'public', 'CREATE') THEN
     RAISE EXCEPTION 'Untrusted application roles must not create objects in the SECURITY DEFINER search_path';
   END IF;
 
