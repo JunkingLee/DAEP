@@ -920,7 +920,7 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert '0044_rc54_function_default_acl (head)' in heads
+    assert '0045_rc55_oidc_state_rls (head)' in heads
     version_migration=(root/'alembic/versions/0038_rc48_workflow_governance_rls.py').read_text()
     assert 'ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64)' in version_migration
     assert '0038_rc48_workflow_governance_rls' in version_migration
@@ -929,6 +929,10 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     assert 'ALTER TABLE public.%I OWNER TO daep_schema_owner' in owner_migration
     assert 'ALTER SEQUENCE public.%I OWNER TO daep_schema_owner' in owner_migration
     assert 'exec_driver_sql' not in owner_migration
+    oidc_migration=(root/'alembic/versions/0045_rc55_oidc_state_rls.py').read_text()
+    assert 'ALTER TABLE oidc_states ENABLE ROW LEVEL SECURITY' in oidc_migration
+    assert 'ALTER TABLE oidc_states FORCE ROW LEVEL SECURITY' in oidc_migration
+    assert 'TO daep_runtime, daep_privileged_login' in oidc_migration
     agent_auth_migration=(root/'alembic/versions/0035_rc45_agent_auth_lookup.py').read_text()
     assert 'daep_authenticate_agent_token' in agent_auth_migration
     assert 'SECURITY DEFINER' in agent_auth_migration
@@ -4096,7 +4100,7 @@ def test_rc46_agent_task_grants_initial_schema_contract():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert '0044_rc54_function_default_acl (head)' in heads
+    assert '0045_rc55_oidc_state_rls (head)' in heads
     migration=(root/'alembic/versions/0036_rc46_agent_task_grants.py').read_text()
     assert 'ENABLE ROW LEVEL SECURITY' in migration
     assert 'FORCE ROW LEVEL SECURITY' in migration
