@@ -161,6 +161,39 @@ BEGIN
 END
 $oidc_states_audit$;
 
+-- schema_meta is bootstrap-only global metadata and is restricted to the
+-- privileged internal-service connection.
+DO $schema_meta_audit$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND c.relname = 'schema_meta'
+          AND c.relrowsecurity
+          AND c.relforcerowsecurity
+    ) THEN
+        RAISE EXCEPTION 'schema_meta must have ENABLE and FORCE RLS';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_policies
+        WHERE schemaname = 'public'
+          AND tablename = 'schema_meta'
+          AND policyname = 'daep_schema_meta_privileged'
+          AND cmd = 'ALL'
+          AND roles @> ARRAY['daep_privileged_login'::name]
+          AND COALESCE(qual, '') = 'true'
+          AND COALESCE(with_check, '') = 'true'
+    ) THEN
+        RAISE EXCEPTION 'schema_meta must be restricted to the privileged service role';
+    END IF;
+END
+$schema_meta_audit$;
+
+
 
 DO $role_attribute_check$
 DECLARE
