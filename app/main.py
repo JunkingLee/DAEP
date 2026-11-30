@@ -3571,12 +3571,14 @@ def recommend_project_agents(pid:str,required_capabilities:str='',protocol:str='
 def create_task_delegation(tid:str,b:DelegationIn,authorization:str=Header(None)):
     a=actor(authorization)
     require_member_actor(a)
-    if b.recipient_member_id == a['id']: raise HTTPException(400,'A task cannot be delegated to yourself')
-    agent_name=b.agent_name.strip()
-    if not agent_name: raise HTTPException(422,'agent_name must not be blank')
-    did='dlg_'+uuid.uuid4().hex
     with conn() as c:
+        # Authorize access to the Task before returning request-validation details;
+        # otherwise cross-tenant callers can probe business rules on hidden Tasks.
         require_task_access(c,tid,a,assigned_only=True)
+        if b.recipient_member_id == a['id']: raise HTTPException(400,'A task cannot be delegated to yourself')
+        agent_name=b.agent_name.strip()
+        if not agent_name: raise HTTPException(422,'agent_name must not be blank')
+        did='dlg_'+uuid.uuid4().hex
         pid=task_project(c,tid)
         project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
         recipient=c.execute('SELECT tenant_id FROM members WHERE id=?',(b.recipient_member_id,)).fetchone()
