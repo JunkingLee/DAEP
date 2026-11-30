@@ -507,7 +507,7 @@ function dependencyLinks(t){return (t.dependencies||[]).map(x=>'<span class="bad
 // e.actor_name / e.acked_at are surfaced in the collaboration timeline.
 function renderAgentTopology(){return loadCollaboration()}
 function renderDelegations(){return loadDelegationBoard()}
-async function loadDelegationBoard(){const d=await api('/api/v1/projects/'+selectedProject+'/delegations?limit=200');projectDelegations=d.items||[];$('delegationBoard').innerHTML=projectDelegations.map(x=>'<div class="list-row"><span><b>'+esc(x.task_title||'任务委派')+'</b><br><small class="muted">'+esc(x.requester_name||'')+' → '+esc(x.recipient_name||'')+' · '+esc(x.agent_name||'')+'</small></span><span class="badge">'+esc(x.status||'PENDING')+'</span></div>').join('')||'<div class="empty">暂无跨成员委派</div>'}
+async function loadDelegationBoard(){const d=await api('/api/v1/projects/'+selectedProject+'/delegations?limit=200');projectDelegations=d.items||[];$('delegationBoard').innerHTML=projectDelegations.map(x=>'<div class="list-row"><span><b>'+esc(x.task_title||'任务委派')+'</b><br><small class="muted">'+esc(x.requester_name||'')+' → '+esc(x.recipient_name||'')+' · '+esc(x.agent_name||'')+'</small></span><span class="badge">'+esc(x.status||'状态未知')+'</span></div>').join('')||'<div class="empty">暂无跨成员委派</div>'}
 function renderDependencyGraph(){return renderDependencies()}
 async function saveTaskDependencies(id){if(!isManager()){toast('只有项目 Owner 或 Manager 可以修改依赖关系');return}const raw=prompt('输入前置任务 ID，逗号分隔','');if(raw===null)return;const ids=raw.split(',').map(x=>x.trim()).filter(Boolean);await api('/api/v1/tasks/'+id+'/dependencies',{method:'PUT',body:JSON.stringify({depends_on_task_ids:ids})});await loadTasks();toast('依赖关系已保存')}
 
