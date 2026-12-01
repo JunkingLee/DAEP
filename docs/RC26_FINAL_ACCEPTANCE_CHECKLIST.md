@@ -65,3 +65,13 @@ RC26 must not be called GA-ready until B, C and D have been executed and accepte
 - Production restore drill: NOT YET EXECUTED
 - Real multi-host MCP interoperability: NOT YET EXECUTED
 - Main merge: NOT authorized
+
+
+## 2026-12-01 verification refresh
+
+- Code HEAD: `670ce259a116deae141ae2194601db5eb6dfb89f`
+- CI run: `46567474399` — 8/8 jobs passed.
+- Python matrix: 288 passed, 2 skipped on each of Python 3.11, 3.12 and 3.13.
+- Browser E2E: 3 passed.
+- PostgreSQL Migration/RLS, Production Compose, Container Build and Quality Gate: passed.
+- This confirms automated RC/code acceptance only. The deployed browser acceptance in section B, production backup/restore in section C, and real multi-host Agent interoperability in section D remain required before GA.
