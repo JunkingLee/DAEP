@@ -9,8 +9,9 @@ def test_rc24_restore_verifier_checks_revision_rls_and_role_boundaries():
     for invariant in (
         "alembic heads",
         "alembic_version",
-        "relrowsecurity AND c.relforcerowsecurity",
-        "pg_policies",
+        "c.relkind IN ('r','p')",
+        "NOT c.relforcerowsecurity",
+        "SELECT 1 FROM pg_policy pol WHERE pol.polrelid=c.oid",
         "daep_authenticate_member",
         "daep_runtime",
         "daep_privileged_login",
