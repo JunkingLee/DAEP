@@ -426,3 +426,57 @@ def test_task_detail_error_handler_uses_its_own_request_generation():
     body = content[start:] if end < 0 else content[start:end]
     assert "requestSeq===taskOpenRequestSeq&&selectionSeq===projectSelectionSeq&&projectId===selectedProject" in body
     assert "taskSeq===taskOpenRequestSeq" not in body
+
+def test_admin_and_review_mutations_lock_duplicate_submissions_and_bind_context():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+
+    helper_start = content.index("async function runUiAction(")
+    helper_end = content.find("\\nfunction ", helper_start + 1)
+    helper = content[helper_start:helper_end]
+    assert "document.querySelectorAll('button[onclick]')" in helper
+    assert "b.offsetParent!==null" in helper
+
+    def function_body(name):
+        marker = f"async function {name}("
+        start = content.index(marker)
+        end = content.find("\\nasync function ", start + len(marker))
+        return content[start:] if end < 0 else content[start:end]
+
+    locked = (
+        "addMember", "removeProjectMember", "toggleUserStatus",
+        "resetUserPassword", "createUser", "decideRequirementAcceptance",
+        "reviewArtifactVersion", "saveProjectQualityRisk", "saveQualityPolicy",
+        "saveNotificationPreferences", "ack",
+    )
+    for name in locked:
+        assert f"runUiAction('{name}',async()=>" in function_body(name), name
+
+    for name in ("addMember", "removeProjectMember", "decideRequirementAcceptance",
+                 "saveProjectQualityRisk", "saveQualityPolicy"):
+        body = function_body(name)
+        assert "const projectId=selectedProject,selectionSeq=projectSelectionSeq" in body
+        assert "selectionSeq!==projectSelectionSeq||projectId!==selectedProject" in body
+
+    for name in ("toggleUserStatus", "resetUserPassword", "createUser",
+                 "saveNotificationPreferences", "ack"):
+        body = function_body(name)
+        assert "const sessionSeq=authSessionSeq" in body
+        assert "sessionSeq!==authSessionSeq" in body
+
+    artifact_review = function_body("reviewArtifactVersion")
+    assert "const projectId=selectedProject,selectionSeq=projectSelectionSeq,taskSeq=taskOpenRequestSeq" in artifact_review
+    assert "activeTaskDetail?.id!==taskId" in artifact_review
+
+
+def test_postgresql_security_document_covers_rc53_to_rc56_global_table_boundaries():
+    from pathlib import Path
+
+    document = (Path(__file__).resolve().parents[1] / "docs" / "POSTGRESQL_SECURITY.md").read_text()
+    assert "## RC53–RC56: database ownership and global-table RLS" in document
+    for table in ("oidc_states", "schema_meta", "schema_migrations", "tenants"):
+        assert f"`{table}`" in document
+    assert "daep_schema_owner" in document
+    assert "daep_lifecycle_guard" in document
+    assert "ACTIVE" in document
