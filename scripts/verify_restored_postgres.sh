@@ -42,11 +42,34 @@ result=$(docker compose -f "$compose" exec -T postgres \
       AND (SELECT count(*) = 1 FROM pg_roles WHERE rolname='daep_privileged' AND NOT rolcanlogin AND NOT rolbypassrls)
       AND (SELECT count(*) = 1 FROM pg_roles WHERE rolname='daep_privileged_login' AND rolcanlogin AND NOT rolbypassrls)
       AND (SELECT count(*) = 1 FROM pg_roles WHERE rolname='daep_authenticator' AND NOT rolcanlogin AND rolbypassrls)
-      AND pg_has_role('daep_privileged_login','daep_privileged','MEMBER');
+      AND pg_has_role('daep_privileged_login','daep_privileged','MEMBER')
+      AND (SELECT nspowner = 'daep_schema_owner'::regrole FROM pg_namespace WHERE nspname='public')
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_class c
+        JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='public' AND c.relkind IN ('r','p','S')
+          AND c.relowner <> 'daep_schema_owner'::regrole
+      )
+      AND (SELECT prosecdef AND proowner='daep_authenticator'::regrole
+           FROM pg_proc WHERE proname='daep_authenticate_member'
+             AND pg_get_function_identity_arguments(oid)='text, text')
+      AND (SELECT count(*)=3 FROM pg_proc
+           WHERE proname IN ('daep_project_owner','daep_project_manager_or_owner',
+                             'daep_enforce_project_lifecycle_owner')
+             AND prosecdef AND proowner='daep_lifecycle_guard'::regrole)
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_proc p
+        JOIN pg_namespace n ON n.oid=p.pronamespace
+        CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl
+        WHERE n.nspname='public' AND p.prosecdef
+          AND acl.grantee=0 AND acl.privilege_type='EXECUTE'
+      )
+      AND NOT has_schema_privilege('daep_privileged_login','public','CREATE')
+      AND NOT has_schema_privilege('daep_runtime','public','CREATE');
   ")
 [ "$result" = "t" ] || {
   echo "Restored database failed schema, RLS, auth-function, or role validation" >&2
   exit 1
 }
 
-echo "PASS: restored database revision=$actual_head; required tables, forced RLS policies, auth function, and role boundaries verified."
+echo "PASS: restored database revision=$actual_head; required tables, forced RLS policies, schema/table/sequence owners, SECURITY DEFINER owners/ACLs, auth function, and role boundaries verified."
