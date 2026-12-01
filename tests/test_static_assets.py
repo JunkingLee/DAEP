@@ -480,3 +480,65 @@ def test_postgresql_security_document_covers_rc53_to_rc56_global_table_boundarie
     assert "daep_schema_owner" in document
     assert "daep_lifecycle_guard" in document
     assert "ACTIVE" in document
+
+
+def test_remaining_task_and_project_mutations_lock_duplicate_submissions():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+
+    # Mutations rendered in task details, governance and work-package dialogs
+    # must use the shared lock so double clicks cannot create duplicate writes.
+    locked = (
+        "createRequirement",
+        "submitWorkPackageFromDetail",
+        "decideTaskProposal",
+        "reviewTaskFromDetail",
+        "reviewWorkPackage",
+        "revokeTaskCollaborationGrant",
+        "updateTaskCollaborationSession",
+        "transitionTaskWorkflow",
+        "saveProjectGate",
+        "submitManagerDecision",
+        "assignTaskToAgent",
+        "recoverAgentAssignment",
+        "testerSetProgress",
+        "testerBlockTask",
+        "testerAddArtifact",
+    )
+    for name in locked:
+        marker = f"async function {name}("
+        start = content.index(marker)
+        end_candidates = [
+            content.find("\\nasync function ", start + len(marker)),
+            content.find("\\nfunction ", start + len(marker)),
+        ]
+        end_candidates = [end for end in end_candidates if end >= 0]
+        end = min(end_candidates) if end_candidates else len(content)
+        body = content[start:end]
+        assert f"runUiAction('{name}',async()=>{{" in body, name
+
+    # Context guards remain inside the locked operation; locking must not
+    # weaken the project/task generation checks already preventing stale UI.
+    for name in (
+        "decideTaskProposal",
+        "reviewTaskFromDetail",
+        "reviewWorkPackage",
+        "revokeTaskCollaborationGrant",
+        "updateTaskCollaborationSession",
+    ):
+        start = content.index(f"async function {name}(")
+        end_candidates = [
+            content.find("\\nasync function ", start + 1),
+            content.find("\\nfunction ", start + 1),
+        ]
+        end_candidates = [end for end in end_candidates if end >= 0]
+        body = content[start:min(end_candidates) if end_candidates else len(content)]
+        assert "selectionSeq!==projectSelectionSeq" in body, name
+        assert "taskSeq!==taskOpenRequestSeq" in body, name
+
+    for name in ("saveProjectGate", "submitManagerDecision"):
+        start = content.index(f"async function {name}(")
+        end = content.find("\\nasync function ", start + 1)
+        body = content[start:] if end < 0 else content[start:end]
+        assert "selectionSeq!==projectSelectionSeq" in body, name
