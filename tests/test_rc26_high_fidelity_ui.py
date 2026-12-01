@@ -201,9 +201,12 @@ def test_rc27_system_admin_has_user_lifecycle_workbench():
         assert marker in HTML, f"missing user lifecycle UI contract: {marker}"
 
 def test_rc27_project_member_management_uses_platform_account_directory():
+    assert "const projectId=selectedProject" in HTML
+    assert "projectId!==selectedProject" in HTML
+
     for marker in [
         "async function loadMemberCandidates()",
-        "/api/v1/projects/'+selectedProject+'/member-candidates",
+        "/api/v1/projects/'+projectId+'/member-candidates",
         "选择平台账号",
         "m.username||m.id",
         "只有项目管理员可以管理项目成员",
