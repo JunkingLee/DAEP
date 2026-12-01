@@ -641,3 +641,62 @@ def test_async_modal_loaders_ignore_closed_replaced_and_stale_contexts():
     assert "lifecycleSeq=modalLifecycleSeq" in candidates
     assert "projectId!==selectedProject" in candidates
     assert "$('modal')?.classList.contains('hidden')" in candidates
+
+
+def test_modal_templates_preserve_details_and_task_modal_checks_final_await():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+
+    def function_body(name):
+        marker = f"async function {name}("
+        start = content.index(marker)
+        ends = [
+            content.find("\\nasync function ", start + len(marker)),
+            content.find("\\nfunction ", start + len(marker)),
+        ]
+        ends = [end for end in ends if end >= 0]
+        return content[start:min(ends) if ends else len(content)]
+
+    risk = function_body("openProjectQualityRisk")
+    for marker in (
+        "已发生 ", "r.occurrence_count", "r.task_title||r.task_id",
+        "r.artifact_version_id", "r.first_seen_at", "r.last_seen_at",
+        "失败发生记录", "项目审计时间线", "d.occurrences", "d.audit_events",
+        "requestSeq!==modalRequestSeq", "lifecycleSeq!==modalLifecycleSeq",
+    ):
+        assert marker in risk, marker
+
+    acceptance = function_body("showRequirementAcceptance")
+    for marker in (
+        "验收标准", "交付任务", "质量门禁检查",
+        "decideRequirementAcceptance(", "requestSeq!==modalRequestSeq",
+        "lifecycleSeq!==modalLifecycleSeq",
+    ):
+        assert marker in acceptance, marker
+
+    policy = function_body("openQualityPolicyDesigner")
+    for marker in (
+        "qpCoverage", "qpFailed", "qpTypes", "qpCommit",
+        "qpReport", "qpStages", "saveQualityPolicy()",
+        "requestSeq!==modalRequestSeq", "lifecycleSeq!==modalLifecycleSeq",
+    ):
+        assert marker in policy, marker
+
+    user_detail = function_body("openUserDetail")
+    assert "openResetPassword(" in user_detail
+    assert "toggleUserStatus(" in user_detail
+    members = function_body("openMembers")
+    assert "removeProjectMember(" in members
+    assert "await loadMemberCandidates()" in members
+
+    task = function_body("openTask")
+    assert "lifecycleSeq=modalLifecycleSeq" in task
+    assert "lifecycleSeq!==modalLifecycleSeq)return;activeTaskDetail=t;" in task
+    assert "const collaborationPanel=await renderTaskCollaborationPanel(" in task
+    assert (
+        "lifecycleSeq!==modalLifecycleSeq)return;openModal(t.title,"
+        in task
+    )
+    assert "+collaborationPanel+'<h3>依赖关系</h3>" in task
+    assert "await renderTaskCollaborationPanel(" not in task[task.index("openModal(t.title"):]
