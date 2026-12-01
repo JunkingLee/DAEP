@@ -56,3 +56,7 @@ def test_rc9_restore_preserves_security_owners_and_acl_boundaries():
     assert "daep_lifecycle_guard" in verifier
     assert "acl.privilege_type='CREATE'" in verifier
     assert "has_function_privilege('daep_runtime'" in verifier
+    assert "c.relkind IN ('r','p')" in verifier
+    assert "c.relname <> 'alembic_version'" in verifier
+    assert "NOT c.relforcerowsecurity" in verifier
+    assert "SELECT 1 FROM pg_policy pol WHERE pol.polrelid=c.oid" in verifier
