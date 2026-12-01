@@ -11,6 +11,7 @@
 - 当前代码：release/1.0.0-rc9
 - Docker / Docker Compose 可用
 - PostgreSQL 17 镜像可拉取
+- 恢复验证脚本支持 Docker Compose 连接，也支持通过 DAEP_RESTORE_DATABASE_URL 直接连接隔离 PostgreSQL
 - 已准备生产环境 .env，不能提交到 Git
 - DAEP_BACKUP_DIR 指向受保护目录
 - 恢复目标必须是同一 PostgreSQL cluster 中独立、空数据库；cluster roles 是全局对象，必须预先存在
@@ -84,7 +85,13 @@ export DAEP_CONFIRM_RESTORE=YES
 ## 6. 验证恢复数据库
 
 ~~~bash
+# Compose 模式：使用 postgres 服务容器中的 daep_bootstrap 连接
 ./scripts/verify_restored_postgres.sh
+
+# CI / 独立测试实例也可直接连接（需设置 DATABASE_URL 供 Alembic 读取）
+# export DAEP_RESTORE_DATABASE_URL=postgresql://...
+# export DAEP_RESTORE_DATABASE=<isolated_database_name>
+# ./scripts/verify_restored_postgres.sh
 ~~~
 
 必须 PASS：
@@ -92,7 +99,7 @@ export DAEP_CONFIRM_RESTORE=YES
 - Alembic revision 与当前代码 head 一致
 - 核心表存在
 - 核心表全部启用 forced RLS
-- 15 个租户 RLS policy 存在
+- 所有 public 普通表和分区表（排除 alembic_version）均启用并强制 RLS，且至少存在一条 RLS policy
 - daep_authenticate_member 为 SECURITY DEFINER
 - runtime role 不具备 bypass RLS
 - privileged login 角色边界正确
