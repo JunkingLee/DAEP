@@ -10,17 +10,36 @@ set -eu
 
 compose=${DAEP_COMPOSE_FILE:-compose.production.yaml}
 target=${DAEP_RESTORE_DATABASE:-daep_restore}
-source_db=${DAEP_SOURCE_DATABASE:-$(docker compose -f "$compose" exec -T postgres printenv POSTGRES_DB | tr -d "\r")}
+
+if [ -n "${DAEP_RESTORE_DATABASE_URL:-}" ]; then
+  command -v psql >/dev/null 2>&1 || { echo "psql is required" >&2; exit 2; }
+  command -v pg_restore >/dev/null 2>&1 || { echo "pg_restore is required" >&2; exit 2; }
+  : "${DAEP_SOURCE_DATABASE:?Set DAEP_SOURCE_DATABASE when using a direct restore URL}"
+  actual_target=$(psql "$DAEP_RESTORE_DATABASE_URL" -v ON_ERROR_STOP=1 -Atqc "SELECT current_database()")
+  [ "$actual_target" = "$target" ] || {
+    echo "Restore URL database mismatch: expected $target, connected to $actual_target" >&2
+    exit 2
+  }
+  source_db=$DAEP_SOURCE_DATABASE
+  run_psql() { psql "$DAEP_RESTORE_DATABASE_URL" "$@"; }
+else
+  command -v docker >/dev/null 2>&1 || { echo "docker is required" >&2; exit 2; }
+  source_db=${DAEP_SOURCE_DATABASE:-$(docker compose -f "$compose" exec -T postgres printenv POSTGRES_DB | tr -d "\r")}
+  run_psql() { docker compose -f "$compose" exec -T postgres psql -U daep_bootstrap -d "$target" "$@"; }
+fi
+
 [ "$target" != "$source_db" ] || {
   echo "Refusing to restore into the configured source database" >&2
   exit 2
 }
 
-docker compose -f "$compose" exec -T postgres pg_restore --list < "$DAEP_BACKUP_FILE" >/dev/null
+if [ -n "${DAEP_RESTORE_DATABASE_URL:-}" ]; then
+  pg_restore --list "$DAEP_BACKUP_FILE" >/dev/null
+else
+  docker compose -f "$compose" exec -T postgres pg_restore --list < "$DAEP_BACKUP_FILE" >/dev/null
+fi
 
-# Refuse non-empty targets before pg_restore can make partial changes.
-object_count=$(docker compose -f "$compose" exec -T postgres \
-  psql -U daep_bootstrap -d "$target" -v ON_ERROR_STOP=1 -Atqc "
+object_count=$(run_psql -v ON_ERROR_STOP=1 -Atqc "
     SELECT count(*)
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -33,16 +52,16 @@ object_count=$(docker compose -f "$compose" exec -T postgres \
   exit 2
 }
 
-# Single transaction prevents a partially restored target on SQL failure.
-# Restore original owners and ACLs. The roles are cluster-wide and must
-# already exist (the production role bootstrap + migrations create them).
-# Stripping ownership/privileges would turn SECURITY DEFINER functions into
-# bootstrap-owned functions and invalidate the schema-owner isolation model.
-docker compose -f "$compose" exec -T postgres pg_restore \
-  -U daep_bootstrap -d "$target" \
-  --single-transaction --exit-on-error < "$DAEP_BACKUP_FILE"
+# Restore original owners and ACLs. Cluster-wide roles must already exist.
+if [ -n "${DAEP_RESTORE_DATABASE_URL:-}" ]; then
+  pg_restore --single-transaction --exit-on-error --dbname="$DAEP_RESTORE_DATABASE_URL" "$DAEP_BACKUP_FILE"
+else
+  docker compose -f "$compose" exec -T postgres pg_restore \
+    -U daep_bootstrap -d "$target" \
+    --single-transaction --exit-on-error < "$DAEP_BACKUP_FILE"
+fi
 
-docker compose -f "$compose" exec -T postgres psql -U daep_bootstrap -d "$target" -v ON_ERROR_STOP=1 <<'SQL'
+run_psql -v ON_ERROR_STOP=1 <<'SQL'
 GRANT daep_privileged TO daep_privileged_login;
 GRANT USAGE ON SCHEMA public TO daep_runtime, daep_privileged_login;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, daep_runtime, daep_privileged_login;
