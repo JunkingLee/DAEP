@@ -542,3 +542,52 @@ def test_remaining_task_and_project_mutations_lock_duplicate_submissions():
         end = content.find("\\nasync function ", start + 1)
         body = content[start:] if end < 0 else content[start:end]
         assert "selectionSeq!==projectSelectionSeq" in body, name
+
+
+def test_remaining_project_and_task_mutations_lock_and_reject_stale_context():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+
+    def function_body(name):
+        marker = f"async function {name}("
+        start = content.index(marker)
+        ends = [
+            content.find("\\nasync function ", start + len(marker)),
+            content.find("\\nfunction ", start + len(marker)),
+        ]
+        ends = [end for end in ends if end >= 0]
+        return content[start:min(ends) if ends else len(content)]
+
+    for name in (
+        "closeSelectedProject", "reopenSelectedProject", "scanProjectHealth",
+        "saveTaskDependencies", "scanStalledWorkPackages",
+        "reassignCoordinationPackage",
+    ):
+        body = function_body(name)
+        assert f"runUiAction('{name}',async()=>{{" in body, name
+
+    for name in (
+        "closeSelectedProject", "reopenSelectedProject", "scanProjectHealth",
+        "scanStalledWorkPackages", "reassignCoordinationPackage",
+    ):
+        body = function_body(name)
+        assert "selectionSeq=projectSelectionSeq,projectId=selectedProject" in body, name
+        assert "selectionSeq!==projectSelectionSeq||projectId!==selectedProject" in body, name
+
+    dependencies = function_body("saveTaskDependencies")
+    assert "taskSeq=taskOpenRequestSeq" in dependencies
+    assert "taskSeq!==taskOpenRequestSeq" in dependencies
+
+    for name in ("createRequirement", "submitWorkPackageFromDetail"):
+        body = function_body(name)
+        assert "runUiAction('" + name + "',async()=>{" in body
+        assert "selectionSeq!==projectSelectionSeq" in body
+
+    package = function_body("submitWorkPackageFromDetail")
+    assert "activeTaskDetail?.id!==parentId" in package
+    assert "taskSeq!==taskOpenRequestSeq" in package
+
+    project = function_body("createProject")
+    assert "sessionSeq=authSessionSeq" in project
+    assert "if(sessionSeq!==authSessionSeq)return" in project
