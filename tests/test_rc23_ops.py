@@ -50,3 +50,9 @@ def test_rc9_restore_preserves_security_owners_and_acl_boundaries():
     assert "aclexplode" in verifier
     assert "has_schema_privilege('daep_privileged_login','public','CREATE')" in verifier
     assert "has_schema_privilege('daep_runtime','public','CREATE')" in verifier
+    assert "row_security=off" in verifier
+    assert "search_path=%" in verifier
+    assert "daep_authenticator" in verifier
+    assert "daep_lifecycle_guard" in verifier
+    assert "acl.privilege_type='CREATE'" in verifier
+    assert "has_function_privilege('daep_runtime'" in verifier
