@@ -34,28 +34,21 @@ object_count=$(docker compose -f "$compose" exec -T postgres \
 }
 
 # Single transaction prevents a partially restored target on SQL failure.
+# Restore original owners and ACLs. The roles are cluster-wide and must
+# already exist (the production role bootstrap + migrations create them).
+# Stripping ownership/privileges would turn SECURITY DEFINER functions into
+# bootstrap-owned functions and invalidate the schema-owner isolation model.
 docker compose -f "$compose" exec -T postgres pg_restore \
-  -U daep_bootstrap -d "$target" --no-owner --no-privileges \
+  -U daep_bootstrap -d "$target" \
   --single-transaction --exit-on-error < "$DAEP_BACKUP_FILE"
 
 docker compose -f "$compose" exec -T postgres psql -U daep_bootstrap -d "$target" -v ON_ERROR_STOP=1 <<'SQL'
 GRANT daep_privileged TO daep_privileged_login;
 GRANT USAGE ON SCHEMA public TO daep_runtime, daep_privileged_login;
-GRANT CREATE ON SCHEMA public TO daep_privileged_login;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC, daep_runtime, daep_privileged_login;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO daep_runtime, daep_privileged_login;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO daep_runtime, daep_privileged_login;
-DO $$
-DECLARE
-  r record;
-BEGIN
-  FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
-    EXECUTE format('ALTER TABLE public.%I OWNER TO daep_privileged_login', r.tablename);
-  END LOOP;
-  FOR r IN SELECT sequencename FROM pg_sequences WHERE schemaname = 'public' LOOP
-    EXECUTE format('ALTER SEQUENCE public.%I OWNER TO daep_privileged_login', r.sequencename);
-  END LOOP;
-END
-$$;
+ALTER SCHEMA public OWNER TO daep_schema_owner;
 SQL
 
 echo "Restore completed. Validate schema, API behavior, and RLS before switching traffic."
