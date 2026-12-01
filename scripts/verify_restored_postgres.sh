@@ -43,6 +43,36 @@ result=$(docker compose -f "$compose" exec -T postgres \
       AND (SELECT count(*) = 1 FROM pg_roles WHERE rolname='daep_privileged_login' AND rolcanlogin AND NOT rolbypassrls)
       AND (SELECT count(*) = 1 FROM pg_roles WHERE rolname='daep_authenticator' AND NOT rolcanlogin AND rolbypassrls)
       AND pg_has_role('daep_privileged_login','daep_privileged','MEMBER')
+      AND (SELECT NOT rolcanlogin AND NOT rolinherit AND NOT rolsuper
+                    AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication
+                    AND NOT rolbypassrls
+           FROM pg_roles WHERE rolname='daep_schema_owner')
+      AND (SELECT NOT rolcanlogin AND NOT rolinherit AND NOT rolsuper
+                    AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication
+                    AND rolbypassrls
+           FROM pg_roles WHERE rolname='daep_lifecycle_guard')
+      AND (SELECT prosecdef AND proowner='daep_lifecycle_guard'::regrole
+           FROM pg_proc WHERE oid='public.daep_project_owner(text)'::regprocedure)
+      AND (SELECT prosecdef AND proowner='daep_lifecycle_guard'::regrole
+           FROM pg_proc WHERE oid='public.daep_project_manager_or_owner(text)'::regprocedure)
+      AND (SELECT prosecdef AND proowner='daep_lifecycle_guard'::regrole
+           FROM pg_proc WHERE oid='public.daep_enforce_project_lifecycle_owner()'::regprocedure)
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_proc p
+        JOIN pg_namespace n ON n.oid=p.pronamespace
+        WHERE n.nspname='public' AND p.prosecdef
+          AND (
+            NOT EXISTS (SELECT 1 FROM unnest(COALESCE(p.proconfig, ARRAY[]::text[])) cfg WHERE cfg LIKE 'search_path=%')
+            OR NOT EXISTS (SELECT 1 FROM unnest(COALESCE(p.proconfig, ARRAY[]::text[])) cfg WHERE cfg='row_security=off')
+          )
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_namespace n
+        CROSS JOIN LATERAL aclexplode(COALESCE(n.nspacl, acldefault('n', n.nspowner))) acl
+        WHERE n.nspname='public' AND acl.grantee=0 AND acl.privilege_type='CREATE'
+      )
+      AND has_function_privilege('daep_runtime','public.daep_authenticate_member(text,text)','EXECUTE')
+      AND has_function_privilege('daep_privileged_login','public.daep_authenticate_member(text,text)','EXECUTE')
       AND (SELECT nspowner = 'daep_schema_owner'::regrole FROM pg_namespace WHERE nspname='public')
       AND NOT EXISTS (
         SELECT 1 FROM pg_class c
@@ -51,8 +81,7 @@ result=$(docker compose -f "$compose" exec -T postgres \
           AND c.relowner <> 'daep_schema_owner'::regrole
       )
       AND (SELECT prosecdef AND proowner='daep_authenticator'::regrole
-           FROM pg_proc WHERE proname='daep_authenticate_member'
-             AND pg_get_function_identity_arguments(oid)='text, text')
+           FROM pg_proc WHERE oid='public.daep_authenticate_member(text,text)'::regprocedure)
       AND (SELECT count(*)=3 FROM pg_proc
            WHERE proname IN ('daep_project_owner','daep_project_manager_or_owner',
                              'daep_enforce_project_lifecycle_owner')
