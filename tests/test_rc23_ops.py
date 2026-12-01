@@ -12,8 +12,11 @@ def test_rc23_restore_is_atomic_and_refuses_unsafe_targets():
     assert 'object_count=' in script
     assert 'Target database is not empty' in script
     assert '--single-transaction' in script
-    assert 'DO $$' in script
-    assert '\n$$;' in script
+    assert '--no-owner' not in script
+    assert '--no-privileges' not in script
+    assert 'ALTER SCHEMA public OWNER TO daep_schema_owner' in script
+    assert 'REVOKE CREATE ON SCHEMA public FROM PUBLIC, daep_runtime, daep_privileged_login' in script
+    assert 'DO $' not in script
 
 
 def test_rc23_compose_verifier_checks_privilege_boundaries():
