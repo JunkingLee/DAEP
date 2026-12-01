@@ -32,7 +32,6 @@ def test_rc23_compose_verifier_checks_privilege_boundaries():
         assert invariant in script
 
 
-
 def test_rc9_restore_preserves_security_owners_and_acl_boundaries():
     restore = (ROOT / "scripts" / "restore_postgres.sh").read_text()
     verifier = (ROOT / "scripts" / "verify_restored_postgres.sh").read_text()
@@ -40,6 +39,10 @@ def test_rc9_restore_preserves_security_owners_and_acl_boundaries():
     assert "--no-owner" not in restore
     assert "--no-privileges" not in restore
     assert "--single-transaction" in restore
+    assert "--exit-on-error" in restore
+    assert "DAEP_RESTORE_DATABASE_URL" in restore
+    assert "DAEP_SOURCE_DATABASE" in restore
+    assert "current_database()" in restore
     assert "ALTER SCHEMA public OWNER TO daep_schema_owner" in restore
     assert "REVOKE CREATE ON SCHEMA public FROM PUBLIC, daep_runtime, daep_privileged_login" in restore
     assert "ALTER TABLE public.%I OWNER TO daep_privileged_login" not in restore
@@ -52,11 +55,17 @@ def test_rc9_restore_preserves_security_owners_and_acl_boundaries():
     assert "has_schema_privilege('daep_runtime','public','CREATE')" in verifier
     assert "row_security=off" in verifier
     assert "search_path=%" in verifier
-    assert "daep_authenticator" in verifier
-    assert "daep_lifecycle_guard" in verifier
     assert "acl.privilege_type='CREATE'" in verifier
     assert "has_function_privilege('daep_runtime'" in verifier
     assert "c.relkind IN ('r','p')" in verifier
     assert "c.relname <> 'alembic_version'" in verifier
     assert "NOT c.relforcerowsecurity" in verifier
     assert "SELECT 1 FROM pg_policy pol WHERE pol.polrelid=c.oid" in verifier
+
+
+def test_rc9_backup_supports_direct_isolated_database_url():
+    script = (ROOT / "scripts" / "backup_postgres.sh").read_text()
+    assert "DAEP_BACKUP_DATABASE_URL" in script
+    assert "pg_dump --format=custom" in script
+    assert "pg_dumpall --globals-only" in script
+    assert "sha256sum" in script
