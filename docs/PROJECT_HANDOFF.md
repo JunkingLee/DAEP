@@ -12,9 +12,10 @@
 
 ## 2. 最近一次已核实仓库状态
 
-- 核实时间：2026-11-23
+- 核实时间：2026-12-01
 - 分支：`release/1.0.0-rc9`
-- 当前代码 HEAD（最近核实）：`9fa767ae98701ed34a46a03ce2ef0eba7a414f67`。
+- 本轮前端异步安全审计代码 HEAD：`670ce259a116deae141ae2194601db5eb6dfb89f`。
+- 对应 CI run：`46567474399`，8/8 jobs 全部成功；Python 3.11/3.12/3.13 各 `288 passed, 2 skipped, 2 warnings`；Browser E2E `3 passed`；PostgreSQL Migration/RLS、Production Compose、Container Build、Quality Gate 全部成功。该 SHA 是代码验证基线；本交接文档更新会产生新的文档提交和 CI run。
 - 最近 Agent 管理 UI 回归 CI：run `45142200504`，对应 HEAD `152cd2827d2bf07ffdc491ea0d7bf5dd0578e14d`，已成功；Python 3.11/3.12/3.13、Agent UI JS 语法、pytest、PostgreSQL migration/RLS、production compose 和容器构建均通过。
 - 最近一次完整 CI 成功：run `45139802325`，对应 HEAD `e88266fa27a684a7272af4e228c8b3f12129fbd6`，Python 3.11/3.12/3.13 均为 `194 passed`，PostgreSQL migration/RLS、production compose、容器构建均成功。该成功结果覆盖风险 API，不覆盖之后的前端 UI 修改。
 - 注意：本文件自身每次更新都会产生新 HEAD；新聊天必须实时查询分支 HEAD 和 CI，不能把这里记录的 SHA 当成永久最新值。
@@ -1794,3 +1795,26 @@
 - 本轮未擅自修改产品行为；涉及权限/业务实现的描述以当前代码和验收文档为准，未发现需要立即修改实现的明确产品缺口。
 - 当前 CI：README badge 提交触发的 run 45557565229 在检查时仍为 in_progress；不能提前宣称通过。
 - 下一步唯一任务：等待本轮文档提交对应 CI 完成后，核实最新 HEAD 的完整 CI 结果；若全绿，再进入下一轮交付前代码结构/行为一致性检查。
+
+
+## 13. 前端并发安全收尾审计（2026-12-01）
+
+- 审计分支：`release/1.0.0-rc9`。
+- 本轮目标：修复弹窗生命周期竞态，并覆盖项目切换、登录会话切换和并发数据刷新造成的旧响应覆盖问题。
+- 修改与提交：
+  - `5a3b12eda15fba5e4d4193e51d60d7631107754d` — 恢复质量风险详情原有字段、失败发生记录和审计时间线；为异步用户详情加载加上会话/弹窗代次检查；任务详情增加弹窗生命周期检查。
+  - `1eb79539a87f97f826c3acf561105a0a1722fbea` — 恢复需求验收与质量策略设计器原有完整控件和操作。
+  - `bf64b188d249f482a42b3729129c94c23e431e70` — 将任务协作面板异步渲染结果先缓存，再于最后一次 await 后检查弹窗生命周期，避免关闭后旧请求重新打开弹窗。
+  - `889e196f08ff90183f695682e5b790526dc77cd7` — 增加弹窗内容完整性和任务弹窗最终 await 生命周期回归测试。
+  - `92baab2cceaff81845cb5a0d20b5dc41dd62373a` — 修正过时的成员候选静态契约断言；实现使用捕获的 projectId，避免请求串项目。该提交 CI run `46567231311` 8/8 jobs 成功。
+  - `dd3c9e908d05d69c2b007055bcf3fcac693b3f5f` — 为项目列表、平台用户列表、通知收件箱、通知偏好加载和 Agent 匹配增加 session/request/project generation guard。
+  - `670ce259a116deae141ae2194601db5eb6dfb89f` — 增加上述认证/项目级异步加载器的静态回归测试。
+- 最新代码验证：CI run `46567474399`，对应 HEAD `670ce259a116deae141ae2194601db5eb6dfb89f`，8/8 jobs 全部成功：
+  - Python 3.11：288 passed, 2 skipped, 2 warnings。
+  - Python 3.12：288 passed, 2 skipped, 2 warnings。
+  - Python 3.13：288 passed, 2 skipped, 2 warnings。
+  - Browser E2E：3 passed。
+  - PostgreSQL Migration/RLS、Production Compose、Container Build、Quality Gate：全部成功。
+- 真实环境边界：CI Browser E2E 不等于部署后全角色真实浏览器验收；真实 Production PostgreSQL 备份恢复演练和双成员/双本地 Agent 多主机 MCP 互操作仍未执行。
+- 当前结论：代码级 RC 候选条件已满足；GA 仍受真实浏览器、生产恢复和双 Agent 实机验收阻塞。
+- 下一步：执行 `docs/RC9_BROWSER_ACCEPTANCE_RUNBOOK.md`、`docs/RC9_PRODUCTION_BACKUP_RESTORE_DRILL.md` 和 `docs/RC9_AGENT_INTEROPERABILITY_DRILL.md`，收集可复核证据；不合并 main，除非用户明确授权。
