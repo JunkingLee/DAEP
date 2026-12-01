@@ -73,7 +73,10 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install dependencies
-        run: python -m pip install -r requirements.txt
+        run: |
+          python -m pip install -r requirements.txt
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
       - name: Bootstrap core schema
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_ci
@@ -132,13 +135,36 @@ jobs:
         run: |
           psql "host=127.0.0.1 port=5432 user=postgres dbname=daep_ci" -v ON_ERROR_STOP=1 -f tests/postgres_rls_smoke.sql
 
-      - name: Execute restored-database verifier against PostgreSQL 17
+      - name: Verify restored-database invariants on migrated source
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_ci
           DAEP_RESTORE_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_ci
           DAEP_RESTORE_DATABASE: daep_ci
+        run: bash scripts/verify_restored_postgres.sh
+
+      - name: Exercise full PostgreSQL backup and restore round-trip
+        env:
+          PGPASSWORD: postgres
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_ci
+          DAEP_BACKUP_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_ci
+          DAEP_RESTORE_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_restore_ci_target
+          DAEP_BACKUP_DIR: /tmp/daep-restore-drill
+          DAEP_RESTORE_DATABASE: daep_restore_ci_target
+          DAEP_SOURCE_DATABASE: daep_ci
+          DAEP_CONFIRM_RESTORE: YES
         run: |
+          set -euo pipefail
+          export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres
+          mkdir -p "$DAEP_BACKUP_DIR"
+          psql "postgresql://postgres:postgres@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c "CREATE DATABASE daep_restore_ci_target"
+          bash scripts/backup_postgres.sh
+          backup_file=$(find "$DAEP_BACKUP_DIR" -maxdepth 1 -type f -name 'daep-*.dump' -print -quit)
+          test -n "$backup_file"
+          export DAEP_BACKUP_FILE="$backup_file"
+          bash scripts/restore_postgres.sh
+          export DAEP_RESTORE_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/daep_restore_ci_target
           bash scripts/verify_restored_postgres.sh
+          psql "$DAEP_RESTORE_DATABASE_URL" -v ON_ERROR_STOP=1 -Atqc "SELECT count(*) > 0 FROM information_schema.tables WHERE table_schema='public' AND table_name='members'" | grep -qx t
 
   production-compose:
     runs-on: ubuntu-latest
