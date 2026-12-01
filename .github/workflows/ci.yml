@@ -174,8 +174,26 @@ jobs:
           backup_file=$(find "$DAEP_BACKUP_DIR" -maxdepth 1 -type f -name 'daep-*.dump' -print -quit)
           test -n "$backup_file"
           export DAEP_BACKUP_FILE="$backup_file"
-          bash scripts/restore_postgres.sh
+
+          # The source database must never be accepted as a restore target.
+          export DAEP_RESTORE_DATABASE=daep_ci
+          export DAEP_RESTORE_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/daep_ci
+          if bash scripts/restore_postgres.sh; then
+            echo "Restore unexpectedly accepted the source database" >&2
+            exit 1
+          fi
+
+          # A target containing any user object (including routines) must be rejected.
+          export DAEP_RESTORE_DATABASE=daep_restore_ci_target
           export DAEP_RESTORE_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/daep_restore_ci_target
+          psql "$DAEP_RESTORE_DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE FUNCTION public.ci_restore_safety_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1'"
+          if bash scripts/restore_postgres.sh; then
+            echo "Restore unexpectedly accepted a non-empty target" >&2
+            exit 1
+          fi
+          psql "$DAEP_RESTORE_DATABASE_URL" -v ON_ERROR_STOP=1 -c "DROP FUNCTION public.ci_restore_safety_probe()"
+
+          bash scripts/restore_postgres.sh
           bash scripts/verify_restored_postgres.sh
           psql "$DAEP_RESTORE_DATABASE_URL" -v ON_ERROR_STOP=1 -Atqc "SELECT count(*) > 0 FROM information_schema.tables WHERE table_schema='public' AND table_name='members'" | grep -qx t
 
