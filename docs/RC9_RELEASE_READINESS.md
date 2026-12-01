@@ -158,3 +158,13 @@ RC9 已建立统一的最终证据包：`docs/RC9_FINAL_EVIDENCE_PACKAGE.md`。
 
 ## RC27 authentication correction
 The Web login surface was corrected to account + password authentication. API/MCP bearer tokens remain machine credentials only. The browser acceptance evidence must therefore be rerun against the corrected login and User Management surface. See `docs/RC27_ACCOUNT_AUTH_AND_USER_MANAGEMENT.md`.
+
+
+## 2026-12-01 frontend concurrency audit update
+
+- Modal lifecycle race fixes and original detail-template preservation are complete.
+- Project/auth-scoped loader responses now reject stale generations for project list, platform users, inbox filters, notification preferences and Agent matching.
+- Latest code HEAD `670ce259a116deae141ae2194601db5eb6dfb89f` passed CI run `46567474399`: 8/8 jobs; Python 3.11/3.12/3.13 each 288 passed and 2 skipped; Browser E2E 3 passed; PostgreSQL Migration/RLS, Production Compose, Container Build and Quality Gate passed.
+- **Code-level RC candidate: READY.** This is not a GA declaration.
+- **Remaining GA blockers:** deployed real-browser role/responsive acceptance; actual PostgreSQL backup/restore drill; two independent Members and two independently running local MCP Agents interoperability drill.
+- No main merge is authorized.
