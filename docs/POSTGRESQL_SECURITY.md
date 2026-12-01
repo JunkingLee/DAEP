@@ -44,3 +44,86 @@ logins. EXECUTE on the narrow function is granted so the runtime can validate
 a bearer token without broad SELECT access to the members table. The raw
 database credential remains trusted infrastructure: protect it and do not
 expose it to Agents or end users.
+
+## RC53–RC56: database ownership and global-table RLS
+
+The later hardening migrations add explicit ownership and least-privilege
+boundaries. These controls are applied in addition to the tenant RLS policies
+described above.
+
+### Database object ownership
+
+- `daep_schema_owner` is a dedicated `NOLOGIN`, `NOINHERIT`,
+  `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`,
+  `NOREPLICATION`, `NOBYPASSRLS` role.
+- The `public` schema, application tables, partitioned tables and sequences
+  are owned by `daep_schema_owner`, not by an application login.
+- `daep_runtime` and `daep_privileged_login` receive only the schema usage
+  and object privileges needed at runtime. They must not have `CREATE` on
+  the application schema.
+- The deployment finalization step and migration keep object ownership
+  consistent. A production deployment must use the dedicated runtime and
+  privileged connection URLs; do not use a superuser as either application
+  identity.
+
+### Dedicated SECURITY DEFINER identities
+
+- Authentication lookup functions are owned by `daep_authenticator`, a
+  restricted non-login identity with only the lookup privileges required by
+  the function.
+- Project lifecycle guard functions are owned by `daep_lifecycle_guard`.
+  Its elevated row visibility is deliberately limited to reading
+  `project_members`; it is not a general application identity.
+- These functions use a fixed `search_path`, explicit execution grants,
+  and restricted function ACLs. Do not grant application logins membership
+  in either owner role.
+
+### Global tables are not tenant-owned tables
+
+The following tables are intentionally global because their records are
+created or resolved before a tenant-scoped actor context exists, or because
+they represent deployment-wide metadata. They still have RLS enabled and
+forced; their policies are role-scoped rather than based on
+`app.tenant_id`.
+
+| Table | Runtime access | Privileged service access | Reason |
+| --- | --- | --- | --- |
+| `oidc_states` | Read/write through the application runtime role | Read/write | OIDC state is created before login and tenant resolution. |
+| `schema_meta` | No access | Read/write | Internal bootstrap and schema metadata. |
+| `schema_migrations` | No access | Read/write | Global migration ledger; retained for compatibility with legacy installations. |
+| `tenants` | Read ACTIVE tenant rows only | Read all rows and write | Tenant directory lookup is needed before tenant context is established; lifecycle administration is privileged. |
+
+The policies are explicit:
+
+- `oidc_states` uses `daep_oidc_states_runtime` for
+  `daep_runtime` and `daep_privileged_login`.
+- `schema_meta` and `schema_migrations` are restricted to
+  `daep_privileged_login`.
+- `tenants` permits runtime SELECT only when `status = 'ACTIVE'`.
+  The privileged service role can read all tenant rows and is the only role
+  allowed to INSERT, UPDATE or DELETE tenant directory records.
+- These global-table policies do not grant access to any tenant-owned
+  business data and must not be used as templates for ordinary project,
+  task, artifact or collaboration tables.
+
+Do not disable RLS or remove FORCE RLS from these tables to make bootstrap
+or login flows work. If a new pre-authentication or deployment-wide table is
+introduced, document why it is global, grant the narrowest role set, add a
+policy audit to `tests/postgres_rls_smoke.sql`, and add a migration regression
+test.
+
+### RLS smoke audit coverage
+
+The PostgreSQL smoke audit checks:
+
+- ENABLE and FORCE RLS for tenant-owned tables and the listed global tables.
+- Exact role scope and predicates for the global-table policies.
+- No runtime write policy on the global tenant directory.
+- Restricted SECURITY DEFINER function owners, search paths and execution ACLs.
+- Dedicated schema-owner and lifecycle-guard role attributes and privileges.
+
+A successful smoke run is evidence for the tested database role and schema
+configuration; it does not make a superuser connection safe for application
+traffic, nor does it protect against compromise of the trusted application
+database credential. Keep database credentials secret and use the documented
+connection-role separation.
