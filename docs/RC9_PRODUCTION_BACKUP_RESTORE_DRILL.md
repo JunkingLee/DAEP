@@ -13,7 +13,10 @@
 - PostgreSQL 17 镜像可拉取
 - 已准备生产环境 .env，不能提交到 Git
 - DAEP_BACKUP_DIR 指向受保护目录
-- 恢复目标必须是独立、空数据库
+- 恢复目标必须是同一 PostgreSQL cluster 中独立、空数据库；cluster roles 是全局对象，必须预先存在
+- 已完成 DAEP role bootstrap / migrations，目标 cluster 中必须存在 `daep_schema_owner`、`daep_authenticator`、`daep_lifecycle_guard` 等角色
+- Restore 使用备份内的原始对象 Owner 和 ACL；不得使用 `pg_restore --no-owner` 或 `--no-privileges`
+- Restore 后只修复 public schema owner 与应用所需 DML/USAGE grants，不得把表/序列转交给 `daep_privileged_login`，也不得授予该角色 schema CREATE
 - 已获得数据库恢复授权
 - 已确认磁盘空间足够
 
@@ -74,7 +77,7 @@ export DAEP_CONFIRM_RESTORE=YES
 ./scripts/restore_postgres.sh
 ~~~
 
-恢复脚本必须拒绝 checksum 不匹配、backup 不存在、非空目标、source database 与 restore database 相同、未设置 DAEP_CONFIRM_RESTORE=YES 等危险情况。
+恢复脚本必须拒绝 checksum 不匹配、backup 不存在、非空目标、source database 与 restore database 相同、未设置 DAEP_CONFIRM_RESTORE=YES 等危险情况。恢复时必须保留 dump 中的对象 Owner 与 ACL；如果目标 cluster 缺少原始 role，恢复应失败关闭，而不是以 bootstrap 或 privileged login 身份重建安全敏感对象。
 
 记录 restore 开始/结束时间、restore 耗时、dump 大小、PostgreSQL 日志异常和是否出现 partial restore。
 
