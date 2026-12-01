@@ -27,3 +27,23 @@ def test_rc23_compose_verifier_checks_privilege_boundaries():
         'API must bind to loopback by default',
     ):
         assert invariant in script
+
+
+
+def test_rc9_restore_preserves_security_owners_and_acl_boundaries():
+    restore = (ROOT / "scripts" / "restore_postgres.sh").read_text()
+    verifier = (ROOT / "scripts" / "verify_restored_postgres.sh").read_text()
+
+    assert "--no-owner" not in restore
+    assert "--no-privileges" not in restore
+    assert "--single-transaction" in restore
+    assert "ALTER SCHEMA public OWNER TO daep_schema_owner" in restore
+    assert "REVOKE CREATE ON SCHEMA public FROM PUBLIC, daep_runtime, daep_privileged_login" in restore
+    assert "ALTER TABLE public.%I OWNER TO daep_privileged_login" not in restore
+    assert "ALTER SEQUENCE public.%I OWNER TO daep_privileged_login" not in restore
+    assert "daep_schema_owner" in verifier
+    assert "daep_authenticator" in verifier
+    assert "daep_lifecycle_guard" in verifier
+    assert "aclexplode" in verifier
+    assert "has_schema_privilege('daep_privileged_login','public','CREATE')" in verifier
+    assert "has_schema_privilege('daep_runtime','public','CREATE')" in verifier
