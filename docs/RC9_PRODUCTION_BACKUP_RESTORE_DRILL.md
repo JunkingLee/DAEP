@@ -11,7 +11,7 @@
 - 当前代码：release/1.0.0-rc9
 - Docker / Docker Compose 可用
 - PostgreSQL 17 镜像可拉取
-- 恢复验证脚本支持 Docker Compose 连接，也支持通过 DAEP_RESTORE_DATABASE_URL 直接连接隔离 PostgreSQL
+- Backup/restore/verifier 支持 Docker Compose 模式；backup 和 restore 也支持通过 DAEP_BACKUP_DATABASE_URL / DAEP_RESTORE_DATABASE_URL 直接连接隔离 PostgreSQL（需安装与服务端兼容的 PostgreSQL client）
 - 已准备生产环境 .env，不能提交到 Git
 - DAEP_BACKUP_DIR 指向受保护目录
 - 恢复目标必须是同一 PostgreSQL cluster 中独立、空数据库；cluster roles 是全局对象，必须预先存在
@@ -59,6 +59,10 @@ export DAEP_BACKUP_DIR=/protected/path/daep-backups
 记录 backup 开始/结束时间、dump 大小、checksum 和执行耗时。
 
 ## 4. 准备空恢复数据库
+
+CI 会在 PostgreSQL 17 服务中执行完整 round-trip：从已迁移的 `daep_ci` 执行 `scripts/backup_postgres.sh`，创建固定名称的 `daep_restore_ci_target` 空库，再通过 `scripts/restore_postgres.sh` 恢复并执行 `scripts/verify_restored_postgres.sh`。该 CI 目标只存在于一次性服务容器中，不连接生产环境，也不删除源数据库。
+
+对于独立 PostgreSQL 测试实例，可设置 `DAEP_BACKUP_DATABASE_URL` 执行直连备份；恢复时必须同时设置 `DAEP_RESTORE_DATABASE_URL`、`DAEP_RESTORE_DATABASE`、`DAEP_SOURCE_DATABASE` 和人工确认变量。脚本会核对连接 URL 实际连接的数据库名、源/目标库名和目标库空状态。
 
 ~~~bash
 docker compose -f "$DAEP_COMPOSE_FILE" exec -T postgres   psql -U daep_bootstrap -d postgres -v ON_ERROR_STOP=1   -c 'CREATE DATABASE daep_restore'
