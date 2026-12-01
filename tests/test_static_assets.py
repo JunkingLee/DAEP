@@ -700,3 +700,44 @@ def test_modal_templates_preserve_details_and_task_modal_checks_final_await():
     )
     assert "+collaborationPanel+'<h3>依赖关系</h3>" in task
     assert "await renderTaskCollaborationPanel(" not in task[task.index("openModal(t.title"):]
+
+
+def test_auth_scoped_and_project_scoped_loaders_reject_stale_responses():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    content = dashboard.text
+
+    def function_body(name):
+        marker = f"async function {name}("
+        start = content.index(marker)
+        ends = [
+            content.find("\\nasync function ", start + len(marker)),
+            content.find("\\nfunction ", start + len(marker)),
+        ]
+        ends = [end for end in ends if end >= 0]
+        return content[start:min(ends) if ends else len(content)]
+
+    projects = function_body("loadProjects")
+    assert "sessionSeq=authSessionSeq" in projects
+    assert "requestSeq=++projectsRequestSeq" in projects
+    assert "sessionSeq!==authSessionSeq||requestSeq!==projectsRequestSeq" in projects
+
+    users = function_body("loadUsers")
+    assert "sessionSeq=authSessionSeq" in users
+    assert "requestSeq=++usersRequestSeq" in users
+    assert "sessionSeq!==authSessionSeq||requestSeq!==usersRequestSeq" in users
+
+    inbox = function_body("loadInbox")
+    assert "requestSeq=++inboxRequestSeq" in inbox
+    assert "requestedStatus=inboxStatus" in inbox
+    assert "requestedStatus!==inboxStatus" in inbox
+    assert "sessionSeq!==authSessionSeq" in inbox
+
+    preferences = function_body("loadNotificationPreferences")
+    assert "sessionSeq=authSessionSeq" in preferences
+    assert "requestSeq=++notificationPrefsRequestSeq" in preferences
+    assert "sessionSeq!==authSessionSeq||requestSeq!==notificationPrefsRequestSeq" in preferences
+
+    matches = function_body("recommendProjectAgents")
+    assert "projectId=selectedProject,selectionSeq=projectSelectionSeq" in matches
+    assert "selectionSeq!==projectSelectionSeq||projectId!==selectedProject" in matches
