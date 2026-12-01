@@ -22,21 +22,19 @@ actual_head=$(docker compose -f "$compose" exec -T postgres \
 result=$(docker compose -f "$compose" exec -T postgres \
   psql -U daep_bootstrap -d "$target" -v ON_ERROR_STOP=1 -Atqc "
     SELECT
-      (SELECT count(*) = 15 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity)
-       FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-       WHERE n.nspname='public' AND c.relname IN (
-         'members','projects','events','artifacts','outbox','messages',
-         'project_agents','task_delegations','task_work_packages','project_approvals',
-         'requirements','tasks','project_members','assignments','dependencies'))
-      AND
-      (SELECT count(*) = 15 FROM pg_policies
-       WHERE schemaname='public' AND policyname IN (
-         'daep_members_tenant','daep_projects_tenant','daep_events_tenant',
-         'daep_artifacts_tenant','daep_outbox_tenant','daep_messages_tenant',
-         'daep_project_agents_tenant','daep_task_delegations_tenant',
-         'daep_task_work_packages_tenant','daep_project_approvals_tenant',
-         'daep_requirements_tenant','daep_tasks_tenant',
-         'daep_project_members_tenant','daep_assignments_tenant','daep_dependencies_tenant'))
+      NOT EXISTS (
+        SELECT 1 FROM pg_class c
+        JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='public' AND c.relkind IN ('r','p')
+          AND c.relname <> 'alembic_version'
+          AND (
+            NOT c.relrowsecurity
+            OR NOT c.relforcerowsecurity
+            OR NOT EXISTS (
+              SELECT 1 FROM pg_policy pol WHERE pol.polrelid=c.oid
+            )
+          )
+      )
       AND (SELECT count(*) = 1 FROM pg_proc WHERE proname='daep_authenticate_member' AND prosecdef)
       AND (SELECT count(*) = 1 FROM pg_roles WHERE rolname='daep_runtime' AND rolcanlogin AND NOT rolbypassrls)
       AND (SELECT count(*) = 1 FROM pg_roles WHERE rolname='daep_privileged' AND NOT rolcanlogin AND NOT rolbypassrls)
