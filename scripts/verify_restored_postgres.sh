@@ -5,22 +5,34 @@ compose=${DAEP_COMPOSE_FILE:-compose.production.yaml}
 target=${DAEP_RESTORE_DATABASE:-daep_restore}
 : "${DAEP_RESTORE_DATABASE:?Set DAEP_RESTORE_DATABASE to the isolated restored database}"
 
-command -v docker >/dev/null 2>&1 || { echo "docker is required" >&2; exit 2; }
 command -v alembic >/dev/null 2>&1 || { echo "alembic is required; install project requirements first" >&2; exit 2; }
+command -v psql >/dev/null 2>&1 || { echo "psql is required" >&2; exit 2; }
+
+if [ -n "${DAEP_RESTORE_DATABASE_URL:-}" ]; then
+  command -v docker >/dev/null 2>&1 || true
+else
+  command -v docker >/dev/null 2>&1 || { echo "docker is required when DAEP_RESTORE_DATABASE_URL is unset" >&2; exit 2; }
+fi
+
+run_psql() {
+  if [ -n "${DAEP_RESTORE_DATABASE_URL:-}" ]; then
+    psql "$DAEP_RESTORE_DATABASE_URL" "$@"
+  else
+    docker compose -f "$compose" exec -T postgres psql -U daep_bootstrap -d "$target" "$@"
+  fi
+}
 
 expected_head=$(alembic heads | awk 'NR == 1 { print $1 }')
 [ -n "$expected_head" ] || { echo "Unable to determine Alembic head" >&2; exit 2; }
 
-actual_head=$(docker compose -f "$compose" exec -T postgres \
-  psql -U daep_bootstrap -d "$target" -v ON_ERROR_STOP=1 -Atqc \
+actual_head=$(run_psql -v ON_ERROR_STOP=1 -Atqc \
   "SELECT version_num FROM alembic_version")
 [ "$actual_head" = "$expected_head" ] || {
   echo "Alembic revision mismatch: expected $expected_head, got $actual_head" >&2
   exit 1
 }
 
-result=$(docker compose -f "$compose" exec -T postgres \
-  psql -U daep_bootstrap -d "$target" -v ON_ERROR_STOP=1 -Atqc "
+result=$(run_psql -v ON_ERROR_STOP=1 -Atqc "
     SELECT
       NOT EXISTS (
         SELECT 1 FROM pg_class c
