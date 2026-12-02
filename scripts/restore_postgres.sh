@@ -57,7 +57,7 @@ object_count=$(run_psql -v ON_ERROR_STOP=1 -Atqc "
       SELECT t.oid::text
       FROM pg_type t
       JOIN pg_namespace n ON n.oid = t.typnamespace
-      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'public')
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
         AND n.nspname NOT LIKE 'pg_toast%'
       UNION ALL
       SELECT n.oid::text
