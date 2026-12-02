@@ -1,4 +1,5 @@
 name: DAEP CI
+# Keep CI validation attached to the current release-candidate source.
 
 on:
   push:
