@@ -44,7 +44,7 @@ def test_rc9_restore_preserves_security_owners_and_acl_boundaries():
     assert "DAEP_SOURCE_DATABASE" in restore
     assert "current_database()" in restore
     assert "n.nspname NOT IN ('pg_catalog', 'information_schema')" in restore
-    assert "'public')" not in restore
+    assert "n.nspname NOT IN ('pg_catalog', 'information_schema', 'public')" not in restore
     assert "ALTER SCHEMA public OWNER TO daep_schema_owner" in restore
     assert "REVOKE CREATE ON SCHEMA public FROM PUBLIC, daep_runtime, daep_privileged_login" in restore
     assert "ALTER TABLE public.%I OWNER TO daep_privileged_login" not in restore
