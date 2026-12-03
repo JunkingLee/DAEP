@@ -8908,6 +8908,10 @@ def report_work_result(tid:str,b:WorkResultIn,authorization:str=Header(None)):
         if b.outcome=='COMPLETE':
             count=c.execute('SELECT COUNT(*) AS n FROM artifacts WHERE task_id=?',(tid,)).fetchone()['n']
             if count<1: raise HTTPException(409,'Submit at least one artifact before reporting completion')
+            current_status=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status']
+            enforce_workflow_transition(c,task_project(c,tid),current_status,'REVIEW')
+            enforce_task_review_request(c,tid,a)
+            enforce_task_quality_stage(c,tid,'REVIEW')
             status='REVIEW'; progress=100
         else:
             status='BLOCKED'; progress=0
