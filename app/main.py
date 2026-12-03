@@ -1905,17 +1905,22 @@ def requirement_acceptance_report(rid:str,authorization:str=Header(None)):
             items.append(item)
         missing=[x['id'] for x in items if x['status']!='DONE' or x['artifact_count']<1]
         missing_versions=[x['id'] for x in items if not x['latest_artifact_version'] or x['latest_artifact_review_status']!='APPROVED']
-        quality_blockers=[]
+        quality_blockers=[]; risk_blockers=[]
         for item in items:
             stage_quality=evaluate_task_quality_for_stage(c,item['id'],'ACCEPTANCE')
             if stage_quality['blocked']:
                 quality_blockers.append(stage_quality)
+            risk_rows=c.execute("""SELECT id,status,severity,title,quality_check_key
+                FROM project_risk_events WHERE task_id=? AND status NOT IN ('RESOLVED','DISMISSED')
+                ORDER BY CASE severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 ELSE 3 END""",(item['id'],)).fetchall()
+            if risk_rows:
+                risk_blockers.append({'task_id':item['id'],'risks':[dict(x) for x in risk_rows]})
         return {'requirement_id':rid,'project_id':req['project_id'],'title':req['title'],'status':req['status'],
             'acceptance_criteria':[{'index':i,'text':v} for i,v in enumerate(criteria)],'task_count':len(items),
             'tasks':items,'all_tasks_done':bool(items) and all(x['status']=='DONE' for x in items),
             'missing_delivery_evidence_task_ids':missing,'missing_artifact_version_task_ids':missing_versions,
-            'quality_blockers':quality_blockers,
-            'ready_for_acceptance':bool(items) and not missing and not missing_versions and not quality_blockers and bool(criteria)}
+            'quality_blockers':quality_blockers,'risk_blockers':risk_blockers,
+            'ready_for_acceptance':bool(items) and not missing and not missing_versions and not quality_blockers and not risk_blockers and bool(criteria)}
 
 @app.post('/api/v1/requirements/{rid}/acceptance')
 def decide_requirement_acceptance(rid:str,b:RequirementAcceptanceIn,authorization:str=Header(None)):
@@ -1944,7 +1949,9 @@ def decide_requirement_acceptance(rid:str,b:RequirementAcceptanceIn,authorizatio
                 raise HTTPException(409,detail={'message':'Requirement cannot be accepted until every task is DONE and its latest artifact version is approved',
                     'pending_task_ids':pending,'missing_artifact_task_ids':missing,'pending_artifact_version_task_ids':pending_versions})
             quality_blockers=[]
+            risk_blockers=[]
             for task_row in tasks:
+                enforce_task_risk_resolution(c,task_row['id'])
                 stage_quality=evaluate_task_quality_for_stage(c,task_row['id'],'ACCEPTANCE')
                 if stage_quality['blocked']:
                     quality_blockers.append(stage_quality)
@@ -2800,6 +2807,20 @@ def evaluate_task_regression_gate(c, task_id):
             'message':'All required regression cases must have a later passing regression evidence artifact before REVIEW' if blocked else None}
 
 
+def enforce_task_risk_resolution(c, task_id):
+    """Acceptance gate: every quality risk generated for this task must be resolved or dismissed."""
+    rows=c.execute("""SELECT id,status,severity,title,quality_check_key,artifact_version_id
+        FROM project_risk_events WHERE task_id=? ORDER BY CASE status WHEN 'OPEN' THEN 0
+        WHEN 'IN_PROGRESS' THEN 1 ELSE 2 END,severity DESC,last_seen_at DESC""",(task_id,)).fetchall()
+    blockers=[dict(x) for x in rows if x['status'] not in ('RESOLVED','DISMISSED')]
+    if blockers:
+        raise HTTPException(409,detail={
+            'message':'Task cannot reach DONE/acceptance while quality risks remain open',
+            'task_id':task_id,'open_risks':blockers
+        })
+    return {'blocked':False,'risk_count':len(rows),'open_risks':[]}
+
+
 def enforce_task_quality_stage(c, task_id, stage):
     result=evaluate_task_quality_for_stage(c,task_id,stage)
     regression=regression_quality_gate(c,task_id,stage,result['policy'])
@@ -3295,6 +3316,7 @@ def review_task(tid:str,b:dict,authorization:str=Header(None)):
             enforce_required_artifact_types(c,tid,task_approval_quality if latest_version else None)
             enforce_task_quality_stage(c,tid,'DONE')
         if decision=='APPROVE':
+            enforce_task_risk_resolution(c,tid)
             enforce_workflow_transition(c,pid,task['status'],'DONE')
             enforce_workflow_exit(c,pid,task['status'],a['id'])
             enforce_workflow_stage(c,pid,'DONE',a['id'],tid)
