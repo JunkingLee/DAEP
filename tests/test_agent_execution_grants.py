@@ -274,7 +274,7 @@ def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
     with main_module.conn() as db:
         db.execute(
             "INSERT OR IGNORE INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,?,?)",
-            (project_id, other_id, "member", "developer", main_module.now()),
+            (project_id, other_id, "owner", "developer", main_module.now()),
         )
         db.execute("INSERT OR IGNORE INTO assignments(task_id,member_id) VALUES(?,?)", (task_id, other_id))
 
