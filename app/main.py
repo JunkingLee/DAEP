@@ -285,6 +285,25 @@ def init():
             FOREIGN KEY(actor_member_id) REFERENCES members(id)
         );
         CREATE INDEX IF NOT EXISTS idx_project_risk_events_project_status ON project_risk_events(project_id,status,severity,last_seen_at DESC);
+        CREATE TABLE IF NOT EXISTS task_regressions(
+            id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
+            failed_artifact_version_id TEXT NOT NULL,risk_id TEXT,quality_check_key TEXT NOT NULL,
+            fix_commit_sha TEXT,status TEXT NOT NULL DEFAULT 'REQUIRED'
+              CHECK(status IN ('REQUIRED','RUNNING','PASSED','FAILED','CANCELLED')),
+            evidence_artifact_version_id TEXT,result_summary TEXT,
+            requested_by_member_id TEXT,executed_by_member_id TEXT,
+            created_at TEXT NOT NULL,updated_at TEXT NOT NULL,completed_at TEXT,
+            UNIQUE(failed_artifact_version_id,quality_check_key),
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+            FOREIGN KEY(failed_artifact_version_id) REFERENCES artifact_versions(id),
+            FOREIGN KEY(risk_id) REFERENCES project_risk_events(id),
+            FOREIGN KEY(evidence_artifact_version_id) REFERENCES artifact_versions(id),
+            FOREIGN KEY(requested_by_member_id) REFERENCES members(id),
+            FOREIGN KEY(executed_by_member_id) REFERENCES members(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_task_regressions_task_status ON task_regressions(task_id,status,created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_task_regressions_failed_version ON task_regressions(failed_artifact_version_id,quality_check_key);
         CREATE INDEX IF NOT EXISTS idx_project_risk_occurrences_risk ON project_risk_occurrences(risk_id,occurred_at DESC);
         CREATE INDEX IF NOT EXISTS idx_task_work_packages_parent ON task_work_packages(parent_task_id,status);
         CREATE TABLE IF NOT EXISTS project_workflows(project_id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,config TEXT NOT NULL,updated_by TEXT NOT NULL,updated_at TEXT NOT NULL,FOREIGN KEY(project_id) REFERENCES projects(id));
@@ -2679,7 +2698,7 @@ def evaluate_task_quality_for_stage(c, task_id, stage):
         'failed_required_artifacts':failed_required,'blocked':blocked,'artifacts':reports}
 
 def regression_quality_gate(c, task_id, stage, policy):
-    """Require a newer passing regression report after any previously failed artifact quality check."""
+    """Require first-class regression cases after historical quality failures."""
     if str(stage or '').upper()!='REVIEW' or not policy.get('require_regression_after_failure',True):
         return {'required':False,'blocked':False,'failed_artifact_versions':[],'regression_artifact_version_id':None}
     rows=c.execute("""SELECT v.id,v.version_number,v.created_at,v.review_status,a.artifact_type,a.uri,a.commit_sha,a.metadata
@@ -2693,8 +2712,14 @@ def regression_quality_gate(c, task_id, stage, policy):
         if report.get('status')=='FAIL':
             failures.append({'artifact_version_id':row['id'],'version_number':row['version_number'],'artifact_type':row['artifact_type']})
             latest_failure_version=max(latest_failure_version,int(row['version_number'] or 0))
-    if not failures:
-        return {'required':False,'blocked':False,'failed_artifact_versions':[],'regression_artifact_version_id':None}
+            ensure_task_regressions(c,task_id,row['id'],report)
+    gate=evaluate_task_regression_gate(c,task_id)
+    if gate['required']:
+        passed=[x for x in gate['items'] if x.get('gate_passed')]
+        return {'required':True,'blocked':gate['blocked'],'failed_artifact_versions':failures,
+            'regression_artifact_version_id':passed[-1]['evidence_artifact_version_id'] if passed else None,
+            'regression_cases':gate['items'],'message':gate['message']}
+    # Legacy databases may have failures created before regression cases existed.
     regression_candidates=[]
     for row in rows:
         kind=str(row['artifact_type'] or '').lower().replace('-','_')
@@ -2706,9 +2731,9 @@ def regression_quality_gate(c, task_id, stage, policy):
         if row['review_status']!='REJECTED' and report.get('status')=='PASS':
             regression_candidates.append(row)
     passed=regression_candidates[-1] if regression_candidates else None
-    return {'required':True,'blocked':passed is None,'failed_artifact_versions':failures,
-        'regression_artifact_version_id':passed['id'] if passed else None,
-        'message':'A passing regression_test_report newer than the latest failed quality artifact is required before REVIEW' if passed is None else None}
+    return {'required':bool(failures),'blocked':bool(failures) and passed is None,
+        'failed_artifact_versions':failures,'regression_artifact_version_id':passed['id'] if passed else None,
+        'message':'A passing regression_test_report newer than the latest failed quality artifact is required before REVIEW' if failures and passed is None else None}
 
 def enforce_task_quality_stage(c, task_id, stage):
     result=evaluate_task_quality_for_stage(c,task_id,stage)
@@ -3046,6 +3071,79 @@ def record_project_quality_risks(c, version_id, report, actor_id=None):
     return recorded
 
 
+@app.get('/api/v1/tasks/{tid}/regressions')
+def task_regressions(tid:str,authorization:str=Header(None)):
+    a=actor(authorization)
+    with conn() as c:
+        if a.get('actor_type')=='AGENT':
+            require_agent_task_grant(c,a,tid,'task.read')
+        else:
+            require_task_access(c,tid,a)
+        rows=c.execute("""SELECT r.*,fv.version_number AS failed_version_number,
+            ev.version_number AS evidence_version_number,ev.review_status AS evidence_review_status,
+            ea.artifact_type AS evidence_artifact_type
+            FROM task_regressions r
+            JOIN artifact_versions fv ON fv.id=r.failed_artifact_version_id
+            LEFT JOIN artifact_versions ev ON ev.id=r.evidence_artifact_version_id
+            LEFT JOIN artifacts ea ON ea.id=ev.artifact_id
+            WHERE r.task_id=? ORDER BY r.created_at DESC""",(tid,)).fetchall()
+        return {'task_id':tid,'items':[dict(x) for x in rows]}
+
+
+@app.post('/api/v1/tasks/{tid}/regressions/{regression_id}/result')
+def record_regression_result(tid:str,regression_id:str,b:dict,authorization:str=Header(None)):
+    a=actor(authorization)
+    if a.get('actor_type')=='AGENT':
+        raise HTTPException(403,'Agent cannot mark regression results')
+    status=str(b.get('status','')).strip().upper()
+    if status not in ('RUNNING','PASSED','FAILED'):
+        raise HTTPException(422,'status must be RUNNING, PASSED, or FAILED')
+    summary=str(b.get('result_summary','')).strip()
+    if len(summary)>4000:
+        raise HTTPException(422,'result_summary must be <= 4000 characters')
+    with conn() as c:
+        begin_serialized_write(c)
+        require_task_access(c,tid,a)
+        sql="""SELECT r.*,fv.version_number AS failed_version_number
+            FROM task_regressions r JOIN artifact_versions fv ON fv.id=r.failed_artifact_version_id
+            WHERE r.id=? AND r.task_id=?"""
+        if DATABASE_URL.startswith(('postgresql://','postgres://')): sql+=' FOR UPDATE'
+        row=c.execute(sql,(regression_id,tid)).fetchone()
+        if not row: raise HTTPException(404,'Regression case not found')
+        if row['status']=='CANCELLED': raise HTTPException(409,'Regression case is cancelled')
+        evidence_id=str(b.get('evidence_artifact_version_id') or '').strip() or None
+        fix_commit_sha=str(b.get('fix_commit_sha') or '').strip() or None
+        if status=='PASSED':
+            if not fix_commit_sha: raise HTTPException(422,'fix_commit_sha is required when passing regression')
+            if not evidence_id: raise HTTPException(422,'evidence_artifact_version_id is required when passing regression')
+            evidence=c.execute("""SELECT v.*,a.artifact_type,a.uri,a.commit_sha,a.metadata
+                FROM artifact_versions v JOIN artifacts a ON a.id=v.artifact_id
+                WHERE v.id=? AND v.task_id=?""",(evidence_id,tid)).fetchone()
+            if not evidence: raise HTTPException(404,'Regression evidence artifact version not found')
+            if int(evidence['version_number'])<=int(row['failed_version_number']):
+                raise HTTPException(409,'Regression evidence must be newer than the failed artifact version')
+            kind=str(evidence['artifact_type'] or '').lower().replace('-','_')
+            if kind not in ('regression_test_report','regression_report'):
+                raise HTTPException(422,'Regression evidence must use regression_test_report or regression_report')
+            try: metadata=json.loads(evidence['metadata'] or '{}')
+            except Exception: metadata={}
+            report=assess_artifact_quality(evidence['artifact_type'],evidence['uri'],evidence['commit_sha'],metadata,
+                policy=artifact_quality_policy_snapshot(c,task_project(c,tid), 'REVIEW').get('policy'))
+            if evidence['review_status']=='REJECTED' or report.get('status')!='PASS':
+                raise HTTPException(409,'Regression evidence artifact must pass quality checks and not be rejected')
+        stamp=now()
+        completed=stamp if status in ('PASSED','FAILED') else None
+        c.execute("""UPDATE task_regressions SET status=?,fix_commit_sha=?,evidence_artifact_version_id=?,
+            result_summary=?,executed_by_member_id=?,updated_at=?,completed_at=? WHERE id=?""",
+            (status,fix_commit_sha,evidence_id,summary,a['id'],stamp,completed,regression_id))
+        event(c,'task.regression.resulted',a['id'],tid,{
+            'regression_id':regression_id,'status':status,'fix_commit_sha':fix_commit_sha,
+            'evidence_artifact_version_id':evidence_id,'result_summary':summary
+        })
+        updated=c.execute('SELECT * FROM task_regressions WHERE id=?',(regression_id,)).fetchone()
+        return {'regression':dict(updated)}
+
+
 @app.get('/api/v1/tasks/{tid}/artifact-quality')
 def task_artifact_quality(tid:str,authorization:str=Header(None)):
     a=actor(authorization)
@@ -3101,8 +3199,10 @@ def artifact(tid:str,b:ArtifactIn,authorization:str=Header(None)):
         event(c,'artifact.submitted',a['id'],tid,{'artifact_id':aid,'artifact_version_id':version_id,'version_number':version_number,'actor_type':actor_type,'agent_id':agent_id,'uri':b.uri,'work_package_id':wp['id'] if wp else None,'correlation_id':wp['correlation_id'] if wp else None})
         quality_report=artifact_version_quality(c,version_id)
         quality_risks=record_project_quality_risks(c,version_id,quality_report,a['id'])
+        regressions=ensure_task_regressions(c,tid,version_id,quality_report,
+            requested_by_member_id=None if actor_type=='AGENT' else a['id'])
     return {'id':aid,'task_id':tid,'artifact_version_id':version_id,'version_number':version_number,
-            'review_status':'PENDING','quality':quality_report,'quality_risks':quality_risks}
+            'review_status':'PENDING','quality':quality_report,'quality_risks':quality_risks,'regressions':regressions}
 
 @app.post('/api/v1/tasks/{tid}/review')
 def review_task(tid:str,b:dict,authorization:str=Header(None)):
