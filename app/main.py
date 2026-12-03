@@ -2735,6 +2735,71 @@ def regression_quality_gate(c, task_id, stage, policy):
         'failed_artifact_versions':failures,'regression_artifact_version_id':passed['id'] if passed else None,
         'message':'A passing regression_test_report newer than the latest failed quality artifact is required before REVIEW' if failures and passed is None else None}
 
+def ensure_task_regressions(c, task_id, failed_version_id, report, requested_by_member_id=None):
+    """Materialize quality failures as first-class regression cases."""
+    if not report or report.get('status') != 'FAIL':
+        return []
+    version=c.execute("""SELECT v.id,v.tenant_id,v.task_id,t.title,r.project_id
+        FROM artifact_versions v JOIN tasks t ON t.id=v.task_id
+        JOIN requirements r ON r.id=t.requirement_id WHERE v.id=?""",(failed_version_id,)).fetchone()
+    if not version:
+        return []
+    created=[]
+    for check in report.get('checks') or []:
+        if not isinstance(check,dict) or check.get('status')!='FAIL':
+            continue
+        check_key=str(check.get('key') or 'quality_failure').strip().lower() or 'quality_failure'
+        risk=c.execute("""SELECT id FROM project_risk_events
+            WHERE project_id=? AND task_id=? AND artifact_version_id=? AND quality_check_key=?
+            ORDER BY created_at DESC LIMIT 1""",
+            (version['project_id'],task_id,failed_version_id,check_key)).fetchone()
+        existing=c.execute("""SELECT * FROM task_regressions
+            WHERE failed_artifact_version_id=? AND quality_check_key=?""",
+            (failed_version_id,check_key)).fetchone()
+        if existing:
+            created.append(dict(existing))
+            continue
+        rid='reg_'+uuid.uuid4().hex[:24]
+        stamp=now()
+        c.execute("""INSERT INTO task_regressions(
+            id,tenant_id,project_id,task_id,failed_artifact_version_id,risk_id,quality_check_key,
+            status,requested_by_member_id,created_at,updated_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            (rid,version['tenant_id'],version['project_id'],task_id,failed_version_id,
+             risk['id'] if risk else None,check_key,'REQUIRED',requested_by_member_id,stamp,stamp))
+        event(c,'task.regression.required',requested_by_member_id,task_id,{
+            'regression_id':rid,'failed_artifact_version_id':failed_version_id,
+            'risk_id':risk['id'] if risk else None,'quality_check_key':check_key
+        },tenant_override=version['tenant_id'])
+        created.append({'id':rid,'status':'REQUIRED','failed_artifact_version_id':failed_version_id,
+                        'risk_id':risk['id'] if risk else None,'quality_check_key':check_key})
+    return created
+
+
+def evaluate_task_regression_gate(c, task_id):
+    """A failed quality check requires a later passing regression evidence artifact."""
+    rows=c.execute("""SELECT r.*,fv.version_number AS failed_version_number,
+            ev.version_number AS evidence_version_number
+        FROM task_regressions r
+        JOIN artifact_versions fv ON fv.id=r.failed_artifact_version_id
+        LEFT JOIN artifact_versions ev ON ev.id=r.evidence_artifact_version_id
+        WHERE r.task_id=? ORDER BY r.created_at""",(task_id,)).fetchall()
+    if not rows:
+        return {'required':False,'blocked':False,'items':[]}
+    items=[]; blocked=False
+    for row in rows:
+        item=dict(row)
+        valid=(row['status']=='PASSED'
+               and row['evidence_artifact_version_id'] is not None
+               and int(row['evidence_version_number'] or 0)>int(row['failed_version_number'] or 0))
+        item['gate_passed']=valid
+        items.append(item)
+        if row['status']!='CANCELLED' and not valid:
+            blocked=True
+    return {'required':True,'blocked':blocked,'items':items,
+            'message':'All required regression cases must have a later passing regression evidence artifact before REVIEW' if blocked else None}
+
+
 def enforce_task_quality_stage(c, task_id, stage):
     result=evaluate_task_quality_for_stage(c,task_id,stage)
     regression=regression_quality_gate(c,task_id,stage,result['policy'])
