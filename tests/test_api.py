@@ -920,7 +920,7 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert '0046_rc56_schema_meta_rls (head)' in heads
+    assert '0047_rc57_task_regressions (head)' in heads
     version_migration=(root/'alembic/versions/0038_rc48_workflow_governance_rls.py').read_text()
     assert 'ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64)' in version_migration
     assert '0038_rc48_workflow_governance_rls' in version_migration
