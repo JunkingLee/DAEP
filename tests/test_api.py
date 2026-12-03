@@ -95,6 +95,43 @@ def test_agent_collaboration_proposal_full_lifecycle_and_human_decision_boundary
     assert any(json.loads(payload).get('proposal_id') == proposal_id
                for event_type,payload in events if event_type == 'agent.collaboration_proposal.decided')
 
+def test_agent_execution_grant_supports_permanent_lifecycle():
+    from app.agent_identity import ensure_agent_schema
+    ensure_agent_schema(main_module.conn)
+    pid, owner_id, owner_token, task_id = setup_project_task()
+    owner_headers = {'Authorization': f'Bearer {owner_token}'}
+
+    created = client.post('/api/v1/agents', headers=owner_headers, json={
+        'name':'Permanent Execution Agent','description':'permanent execution grant test'})
+    assert created.status_code == 200, created.text
+    agent = created.json()['agent']
+    agent_headers = {'Authorization': f"Bearer {created.json()['token']}"}
+
+    grant = client.post(f'/api/v1/tasks/{task_id}/agent-grants',
+                         headers=owner_headers, json={
+                             'agent_id': agent['id'],
+                             'requested_scope':['task.read','task.progress.report'],
+                             'permanent':True})
+    assert grant.status_code == 200, grant.text
+    payload = grant.json()
+    assert payload['status'] == 'AUTHORIZED'
+    assert payload['permanent'] is True
+    assert payload['expires_at'].startswith('9999-12-31')
+
+    listed = client.get('/api/v1/agents/me/grants', headers=agent_headers)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()['items'][0]['expires_at'].startswith('9999-12-31')
+
+    accepted = client.post(f"/api/v1/agent-grants/{payload['id']}/accept",
+                           headers=agent_headers)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()['status'] == 'ACCEPTED'
+
+    revoked = client.delete(f"/api/v1/agent-grants/{payload['id']}",
+                            headers=owner_headers, json={'reason':'Permanent grant lifecycle test'})
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()['status'] == 'REVOKED'
+
 def test_health():
     assert client.get('/health').json()['status']=='ok'
     assert client.get('/readyz').json()['status']=='ready'
