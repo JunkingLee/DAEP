@@ -2828,7 +2828,7 @@ def enforce_task_quality_stage(c, task_id, stage):
     # Stage rules first report the concrete required-evidence/quality failure.
     # Regression is evaluated only after the base artifact gate passes, so callers
     # receive the actionable quality blocker before the follow-up regression gate.
-    if result['blocked']
+    if result['blocked']:
         raise HTTPException(409,detail={'message':'Project artifact quality gate blocks workflow stage transition',
             'task_id':task_id,'target_stage':result['stage'],'missing_artifact_types':result['missing_artifact_types'],
             'rejected_artifact_types':result['rejected_artifact_types'],
