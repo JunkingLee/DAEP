@@ -2181,9 +2181,10 @@ def enforce_workflow_transition(c,pid,current_stage,target_stage):
     if not target: raise HTTPException(409,detail={'message':'Target workflow stage is not configured','stage_key':target_stage})
     allowed=current.get('next_keys',[])
     if target_stage not in allowed:
-        # RC9 compatibility: tasks created before the explicit transition graph existed may still be READY.
-        # Allow a direct READY -> REVIEW request so existing projects are not bricked; new visual workflows should model this edge explicitly.
-        if not (current_stage=='READY' and target_stage=='REVIEW'):
+        # RC9 compatibility for legacy task states that predate the explicit graph.
+        # New workflow definitions should model these edges explicitly.
+        if not ((current_stage=='READY' and target_stage=='REVIEW')
+                or (current_stage=='REVIEW' and target_stage=='IN_PROGRESS')):
             raise HTTPException(409,detail={'message':'Workflow transition is not allowed','from_stage':current_stage,'to_stage':target_stage,'allowed_next_stages':allowed})
 def project_gate_config(c,pid,gate_key):
     if gate_key in SYSTEM_GOVERNANCE_GATES: return SYSTEM_GOVERNANCE_GATES[gate_key]
@@ -2434,6 +2435,8 @@ def sync_work_package_parent(c,child_task_id,actor_member_id,trigger):
     elif done==total:
         target='REVIEW' if parent['status']=='REVIEW' else 'IN_PROGRESS'
         progress=100 if target=='REVIEW' else 90
+        if target=='REVIEW':
+            enforce_workflow_transition(c,task_project(c,package['parent_task_id']),parent['status'],'REVIEW')
     else:
         target='IN_PROGRESS' if any(s in ('IN_PROGRESS','REVIEW','DONE') for s in statuses) else 'READY'
         progress=min(90,average)
@@ -4561,6 +4564,10 @@ def report_work_result(tid:str,b:WorkResultIn,authorization:str=Header(None)):
         if b.outcome=='COMPLETE':
             count=c.execute('SELECT COUNT(*) AS n FROM artifacts WHERE task_id=?',(tid,)).fetchone()['n']
             if count<1: raise HTTPException(409,'Submit at least one artifact before reporting completion')
+            current_status=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status']
+            enforce_workflow_transition(c,task_project(c,tid),current_status,'REVIEW')
+            enforce_task_review_request(c,tid,a)
+            enforce_task_quality_stage(c,tid,'REVIEW')
             status='REVIEW'; progress=100
         else:
             status='BLOCKED'; progress=0
@@ -6798,6 +6805,7 @@ def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
     if not pid: raise HTTPException(404,'Task not found')
     task=c.execute('SELECT status,progress FROM tasks WHERE id=?',(tid,)).fetchone()
     if not task: raise HTTPException(404,'Task not found')
+    enforce_workflow_transition(c,pid,task['status'],target_stage)
     enforce_workflow_stage(c,pid,target_stage,actor_member_id,tid)
     progress=100 if target_stage=='DONE' else (100 if target_stage=='REVIEW' else task['progress'])
     stamp=now()
