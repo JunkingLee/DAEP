@@ -2071,7 +2071,7 @@ def get_project_workflow(pid:str,authorization:str=Header(None)):
         require_project_access(c,pid,a)
         row=c.execute('SELECT config,updated_by,updated_at FROM project_workflows WHERE project_id=?',(pid,)).fetchone()
         if row: return {'project_id':pid,'config':json.loads(row['config']),'updated_by':row['updated_by'],'updated_at':row['updated_at']}
-        return {'project_id':pid,'config':{'enabled':True,'stages':[{'key':'READY','name':'需求进入','order':1,'approval_role':'none','sla_seconds':None,'next_keys':['IN_PROGRESS','REVIEW']},{'key':'IN_PROGRESS','name':'执行','order':2,'approval_role':'none','sla_seconds':172800},{'key':'REVIEW','name':'评审验收','order':3,'approval_role':'reviewer','sla_seconds':86400},{'key':'DONE','name':'完成交付','order':4,'approval_role':'none','sla_seconds':None}]},'source':'system-default'}
+        return {'project_id':pid,'config':DEFAULT_PROJECT_WORKFLOW,'source':'system-default'}
 
 @app.put('/api/v1/projects/{pid}/workflow')
 def set_project_workflow(pid:str,b:WorkflowConfigIn,authorization:str=Header(None)):
@@ -2122,7 +2122,7 @@ def set_project_gate(pid:str,gate_key:str,b:GateConfigIn,authorization:str=Heade
         return {'project_id':pid,'gate_key':gate_key,'config':cfg,'updated_at':stamp}
 
 
-DEFAULT_PROJECT_WORKFLOW={'enabled':True,'stages':[{'key':'OPEN','name':'需求进入','order':1,'approval_role':'none','sla_seconds':None,'next_keys':['IN_PROGRESS']},{'key':'IN_PROGRESS','name':'执行','order':2,'approval_role':'none','sla_seconds':172800,'next_keys':['REVIEW']},{'key':'REVIEW','name':'评审验收','order':3,'approval_role':'reviewer','sla_seconds':86400,'next_keys':['DONE']},{'key':'DONE','name':'完成交付','order':4,'approval_role':'none','sla_seconds':None,'next_keys':[]}]}
+DEFAULT_PROJECT_WORKFLOW={'enabled':True,'stages':[{'key':'READY','name':'需求进入','order':1,'approval_role':'none','sla_seconds':None,'next_keys':['IN_PROGRESS','REVIEW']},{'key':'IN_PROGRESS','name':'执行','order':2,'approval_role':'none','sla_seconds':172800,'next_keys':['REVIEW']},{'key':'REVIEW','name':'评审验收','order':3,'approval_role':'reviewer','sla_seconds':86400,'next_keys':['DONE']},{'key':'DONE','name':'完成交付','order':4,'approval_role':'none','sla_seconds':None,'next_keys':[]}]}
 SYSTEM_GOVERNANCE_GATES={
     'REVIEW_REQUIRED':{'enabled':True,'required_roles':['reviewer'],'required_evidence':True,'required_all_tasks_done':False,'applies_to':'DONE'},
     'DELIVERY_EVIDENCE':{'enabled':True,'required_roles':['owner','manager','reviewer'],'required_evidence':True,'required_all_tasks_done':True,'applies_to':'DONE'}
