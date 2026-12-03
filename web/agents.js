@@ -81,7 +81,7 @@ async function openExecutionGrantDesigner(agentId){
    '<div class="notice"><strong>Execution Grant ≠ Collaboration Grant</strong><br>这里控制 Agent 是否可以执行具体 Task，以及允许执行哪些任务动作。在线状态、项目绑定和 Collaboration Grant 都不会自动获得执行权限。执行授权仍受“当前人类任务负责人”约束。</div>'+
    '<div class="field"><label for="executionGrantTask">目标 Task</label><select id="executionGrantTask">'+taskOptions+'</select></div>'+
    '<div class="field"><label>允许的执行动作</label><div class="grant-scope">'+scopeOptions+'</div></div>'+
-   '<div class="field"><label for="executionGrantDays">有效期（1–90 天）</label><input id="executionGrantDays" type="number" min="1" max="90" value="30"></div>'+
+   '<div class="field"><label for="executionGrantDuration">有效期</label><select id="executionGrantDuration"><option value="30">30 天</option><option value="90">90 天</option><option value="permanent">永久</option></select></div>'+
    activeHint+
    '<div class="actions" style="margin-top:16px"><button class="btn" onclick="createExecutionGrant(\''+esc(agentId)+'\')">创建执行授权</button></div>'+
    '<div class="grant-section"><h4 style="margin:0 0 8px">当前有效执行授权</h4><div id="executionGrantCurrent" class="list">'+
@@ -91,13 +91,14 @@ async function openExecutionGrantDesigner(agentId){
 }
 async function createExecutionGrant(agentId){
  const taskId=document.getElementById('executionGrantTask')?.value||'';
- const days=Number(document.getElementById('executionGrantDays')?.value||30);
+ const duration=document.getElementById('executionGrantDuration')?.value||'30';
+ const days=duration==='permanent'?null:Number(duration);
  const scopes=[...document.querySelectorAll('input[name="executionGrantScope"]:checked')].map(x=>x.value);
  if(!taskId){toast('请选择目标 Task');return}
- if(!Number.isInteger(days)||days<1||days>90){toast('有效期必须为 1–90 天的整数');return}
+ if(duration!=='permanent'&&(!Number.isInteger(days)||days<1||days>90)){toast('有效期选择无效');return}
  if(!scopes.length){toast('至少选择一个执行动作');return}
  try{
-  const result=await api('/api/v1/tasks/'+encodeURIComponent(taskId)+'/agent-grants',{method:'POST',body:JSON.stringify({agent_id:agentId,requested_scope:scopes,expires_in_days:days})});
+  const result=await api('/api/v1/tasks/'+encodeURIComponent(taskId)+'/agent-grants',{method:'POST',body:JSON.stringify({agent_id:agentId,requested_scope:scopes,...(duration==='permanent'?{permanent:true}:{expires_in_days:days})})});
   toast('Execution Grant 已创建，等待 Agent 接受');
   await openAgentDetail(agentId);
   if(result?.id)toast('Execution Grant 已创建：'+result.id);
