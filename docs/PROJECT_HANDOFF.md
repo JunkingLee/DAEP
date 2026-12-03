@@ -1818,3 +1818,40 @@
 - 真实环境边界：CI Browser E2E 不等于部署后全角色真实浏览器验收；真实 Production PostgreSQL 备份恢复演练和双成员/双本地 Agent 多主机 MCP 互操作仍未执行。
 - 当前结论：代码级 RC 候选条件已满足；GA 仍受真实浏览器、生产恢复和双 Agent 实机验收阻塞。
 - 下一步：执行 `docs/RC9_BROWSER_ACCEPTANCE_RUNBOOK.md`、`docs/RC9_PRODUCTION_BACKUP_RESTORE_DRILL.md` 和 `docs/RC9_AGENT_INTEROPERABILITY_DRILL.md`，收集可复核证据；不合并 main，除非用户明确授权。
+
+
+## 70. RC9 PostgreSQL 备份恢复 CI 闭环与当前交付状态（2026-12-03）
+
+### 本轮目标
+- 将 PostgreSQL 备份/恢复验证从“恢复脚本静态检查 + verifier”提升为 CI 中真实的 dump/restore round-trip。
+- 确认恢复目标数据库为空校验、源/目标隔离、custom-format dump、SHA-256 校验、原始 Owner/ACL 保留，以及恢复后的 RLS/角色/SECURITY DEFINER 安全边界。
+
+### 实现与修复
+- `scripts/backup_postgres.sh` 支持 `DAEP_BACKUP_DATABASE_URL` 直连 PostgreSQL，并生成 custom-format dump、globals SQL 和 SHA-256 sidecar。
+- `scripts/restore_postgres.sh` 支持 `DAEP_RESTORE_DATABASE_URL`，强制 `DAEP_CONFIRM_RESTORE=YES`，拒绝 source=target，拒绝非空目标，使用 `pg_restore --single-transaction --exit-on-error`，保留 dump 中的 Owner/ACL，并在恢复后重新确认 schema owner 与运行时授权边界。
+- 非空目标检测明确允许 PostgreSQL 默认 `public` schema 本身存在，但仍拒绝其中的用户表、函数、类型等对象。
+- `.github/workflows/ci.yml` 在 PostgreSQL 17 migrations job 中执行完整备份、source-target 拒绝、非空 target 拒绝、真实 restore、恢复后 verifier 和 members 表 smoke check。
+- `tests/test_rc23_ops.py` 增加对应脚本契约回归，避免恢复安全边界再次退化。
+
+### 最终验证
+- 当前分支：`release/1.0.0-rc9`
+- 当前 HEAD：`7782678f306be80e21cadbed9a5bb55dcac10453`
+- CI run：`46841507297`
+- 8/8 jobs 全部 SUCCESS：Quality Gate、Python 3.11/3.12/3.13、PostgreSQL migrations/RLS、Browser E2E、Production Compose、Container Build。
+- PostgreSQL migrations job 的真实 round-trip 已明确输出：
+  - 备份生成并完成 SHA-256 校验；
+  - source database restore 被拒绝；
+  - 含用户函数的非空 target 被拒绝；
+  - 空 target 完成真实 restore；
+  - restore 后 `verify_restored_postgres.sh` PASS；
+  - 恢复后的 `members` 表存在。
+- 恢复 verifier 同时确认 migration revision `0046_rc56_schema_meta_rls`、强制 RLS、policy、schema/table/sequence owner、SECURITY DEFINER owner/ACL、认证函数和数据库角色边界。
+
+### 当前交付边界
+- CI 自动化候选交付基线目前全绿；这可以确认代码与 CI 中的 PostgreSQL 恢复流程通过，但**不等同于真实生产环境备份恢复演练已经完成**。
+- 仍未获得真实部署环境证据的项目级门禁包括：目标环境多角色浏览器验收、真实生产 PostgreSQL 备份恢复演练、两个独立 Member + 两个本地 MCP Agent 的实机互操作。
+- PR #1 仍为 Draft，base=`main`、head=`release/1.0.0-rc9`；不得未经用户明确授权合并或修改 `main`。
+- 此外，2026-12-01 曾发生一次工具调用漏传 branch 参数、导致提交 `51a316c8d2ba33b733e3aa89bd9b4e25d9f4b21` 误写入 `main` 的事故；该提交目前未获用户授权撤销，因此保持 `main` 不变，不将其视为 RC9 的交付提交。
+
+### 下一步唯一任务
+- 在具备目标环境和测试凭证后，按 `docs/RC9_BROWSER_ACCEPTANCE_RUNBOOK.md`、`docs/RC9_PRODUCTION_BACKUP_RESTORE_DRILL.md`、`docs/RC9_AGENT_INTEROPERABILITY_DRILL.md` 执行真实验收并记录可复核证据；在此之前不宣称 GA/生产验收完成。
