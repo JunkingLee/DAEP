@@ -191,7 +191,8 @@ def test_execution_grant_accept_rejects_expired_and_revoked_grants():
         headers=agent_headers,
     )
     assert revoked_accept.status_code == 409, revoked_accept.text
-\n
+
+
 
 
 def test_execution_grant_is_completed_when_task_review_is_approved():
