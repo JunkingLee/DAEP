@@ -1,0 +1,101 @@
+import sqlite3
+
+from tests.test_api import client, setup_project_task, ADMIN
+
+
+def test_execution_grant_permanent_flag_validation_and_finite_expiry():
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+
+    ensure_agent_schema(main_module.conn)
+    _, _, owner_token, task_id = setup_project_task()
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    created = client.post("/api/v1/agents", headers=owner_headers, json={
+        "name": "Execution Grant Validation Agent",
+        "description": "finite and permanent validation",
+    })
+    assert created.status_code == 200, created.text
+    agent_id = created.json()["agent"]["id"]
+
+    invalid = client.post(f"/api/v1/tasks/{task_id}/agent-grants",
+                          headers=owner_headers, json={
+                              "agent_id": agent_id,
+                              "requested_scope": ["task.read"],
+                              "permanent": "true",
+                          })
+    assert invalid.status_code == 422, invalid.text
+
+    finite = client.post(f"/api/v1/tasks/{task_id}/agent-grants",
+                         headers=owner_headers, json={
+                             "agent_id": agent_id,
+                             "requested_scope": ["task.read"],
+                             "expires_in_days": 30,
+                         })
+    assert finite.status_code == 200, finite.text
+    body = finite.json()
+    assert body["permanent"] is False
+    assert not body["expires_at"].startswith("9999-12-31")
+
+    with main_module.conn() as db:
+        row = db.execute(
+            "SELECT expires_at,status FROM agent_task_grants WHERE id=?",
+            (body["id"],),
+        ).fetchone()
+    assert row["status"] == "AUTHORIZED"
+    assert not row["expires_at"].startswith("9999-12-31")
+
+
+def test_permanent_execution_grant_ignores_expiry_days_and_remains_active():
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+
+    ensure_agent_schema(main_module.conn)
+    _, _, owner_token, task_id = setup_project_task()
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    created = client.post("/api/v1/agents", headers=owner_headers, json={
+        "name": "Permanent Grant Active Agent",
+        "description": "permanent grant active-state regression",
+    })
+    assert created.status_code == 200, created.text
+    agent = created.json()["agent"]
+    agent_headers = {"Authorization": f"Bearer {created.json()['token']}"}
+
+    grant = client.post(f"/api/v1/tasks/{task_id}/agent-grants",
+                        headers=owner_headers, json={
+                            "agent_id": agent["id"],
+                            "requested_scope": ["task.read"],
+                            "permanent": True,
+                            "expires_in_days": 1,
+                        })
+    assert grant.status_code == 200, grant.text
+    body = grant.json()
+    assert body["permanent"] is True
+    assert body["expires_at"].startswith("9999-12-31")
+
+    listed = client.get(f"/api/v1/tasks/{task_id}/agent-grants",
+                         headers=owner_headers)
+    assert listed.status_code == 200, listed.text
+    item = next(x for x in listed.json()["items"] if x["id"] == body["id"])
+    assert item["status"] == "AUTHORIZED"
+    assert item["permanent"] is True
+
+    accepted = client.post(f"/api/v1/agent-grants/{body['id']}/accept",
+                           headers=agent_headers)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["status"] == "ACCEPTED"
+
+    inbox = client.get("/api/v1/agents/me/grants", headers=agent_headers)
+    assert inbox.status_code == 200, inbox.text
+    item = next(x for x in inbox.json()["items"] if x["id"] == body["id"])
+    assert item["status"] == "ACCEPTED"
+    assert item["expires_at"].startswith("9999-12-31")
+
+    revoked = client.delete(
+        f"/api/v1/agent-grants/{body['id']}",
+        headers=owner_headers,
+        json={"reason": "Permanent grant active-state regression"},
+    )
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()["status"] == "REVOKED"
