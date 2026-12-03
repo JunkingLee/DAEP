@@ -2219,6 +2219,7 @@ def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
     if not pid: raise HTTPException(404,'Task not found')
     task=c.execute('SELECT status,progress FROM tasks WHERE id=?',(tid,)).fetchone()
     if not task: raise HTTPException(404,'Task not found')
+    enforce_workflow_transition(c,pid,task['status'],target_stage)
     enforce_workflow_stage(c,pid,target_stage,actor_member_id,tid)
     progress=100 if target_stage=='DONE' else (100 if target_stage=='REVIEW' else task['progress'])
     stamp=now()
@@ -2429,7 +2430,9 @@ def progress(tid:str,b:ProgressIn,authorization:str=Header(None),idempotency_key
                 raise HTTPException(403,'Agent cannot request task review')
         else:
             require_task_access(c,tid,a,assigned_only=True)
+        current_status=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status']
         if b.progress==100:
+            enforce_workflow_transition(c,task_project(c,tid),current_status,'REVIEW')
             enforce_task_review_request(c,tid,a)
             enforce_task_quality_stage(c,tid,'REVIEW')
             active_packages=c.execute("SELECT w.child_task_id,t.status FROM task_work_packages w JOIN tasks t ON t.id=w.child_task_id WHERE w.parent_task_id=? AND w.status='ACTIVE'",(tid,)).fetchall()
