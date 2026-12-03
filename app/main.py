@@ -2239,11 +2239,28 @@ def project_tasks(pid:str,authorization:str=Header(None)):
     with conn() as c:
         require_project_access(c,pid,a)
         rows=c.execute('SELECT t.* FROM tasks t JOIN requirements r ON r.id=t.requirement_id WHERE r.project_id=? ORDER BY t.created_at DESC',(pid,)).fetchall()
-        result=[]
-        for raw in rows:
-            item=dict(raw)
+        result=[dict(raw) for raw in rows]
+        assignees_by_task={}
+        task_ids=[item['id'] for item in result]
+        if task_ids:
+            placeholders=','.join('?' for _ in task_ids)
+            assignee_rows=c.execute(
+                f'SELECT a.task_id,m.id,m.name FROM assignments a '
+                f'JOIN members m ON m.id=a.member_id '
+                f'JOIN tasks t ON t.id=a.task_id '
+                f'JOIN requirements rq ON rq.id=t.requirement_id '
+                f'JOIN projects p ON p.id=rq.project_id '
+                f'WHERE a.task_id IN ({placeholders}) AND p.id=? AND m.tenant_id=p.tenant_id '
+                f'ORDER BY m.name',
+                (*task_ids,pid)
+            ).fetchall()
+            for assignee in assignee_rows:
+                assignees_by_task.setdefault(assignee['task_id'],[]).append(
+                    {'id':assignee['id'],'name':assignee['name']}
+                )
+        for item in result:
+            item['assignees']=assignees_by_task.get(item['id'],[])
             item['dependencies']=[x['depends_on_task_id'] for x in c.execute('SELECT depends_on_task_id FROM dependencies WHERE task_id=?',(item['id'],))]
-            result.append(item)
         return result
 @app.post('/api/v1/requirements')
 def create_requirement(b:RequirementIn,authorization:str=Header(None)):
