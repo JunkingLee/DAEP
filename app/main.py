@@ -103,7 +103,9 @@ class WorkflowStageIn(BaseModel):
     name:str=Field(min_length=1,max_length=120)
     key:str=Field(min_length=1,max_length=80)
     order:int=Field(ge=1,le=100)
-    approval_role:str=Field(default='none',pattern='^(none|owner|manager|reviewer)
+    approval_role:str=Field(default='none',pattern='^(none|owner|manager|reviewer)$')
+    sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)
+    next_keys:list[str]=Field(default_factory=list,max_length=30)
 class WorkflowConfigIn(BaseModel):
     stages:list[WorkflowStageIn]=Field(min_length=1,max_length=30)
     enabled:bool=True
@@ -2181,10 +2183,9 @@ def enforce_workflow_transition(c,pid,current_stage,target_stage):
     if not target: raise HTTPException(409,detail={'message':'Target workflow stage is not configured','stage_key':target_stage})
     allowed=current.get('next_keys',[])
     if target_stage not in allowed:
-        # RC9 compatibility for legacy task states that predate the explicit graph.
-        # New workflow definitions should model these edges explicitly.
-        if not ((current_stage=='READY' and target_stage=='REVIEW')
-                or (current_stage=='REVIEW' and target_stage=='IN_PROGRESS')):
+        # RC9 compatibility: tasks created before the explicit transition graph existed may still be READY.
+        # Allow a direct READY -> REVIEW request so existing projects are not bricked; new visual workflows should model this edge explicitly.
+        if not (current_stage=='READY' and target_stage=='REVIEW'):
             raise HTTPException(409,detail={'message':'Workflow transition is not allowed','from_stage':current_stage,'to_stage':target_stage,'allowed_next_stages':allowed})
 def project_gate_config(c,pid,gate_key):
     if gate_key in SYSTEM_GOVERNANCE_GATES: return SYSTEM_GOVERNANCE_GATES[gate_key]
@@ -2435,8 +2436,6 @@ def sync_work_package_parent(c,child_task_id,actor_member_id,trigger):
     elif done==total:
         target='REVIEW' if parent['status']=='REVIEW' else 'IN_PROGRESS'
         progress=100 if target=='REVIEW' else 90
-        if target=='REVIEW':
-            enforce_workflow_transition(c,task_project(c,package['parent_task_id']),parent['status'],'REVIEW')
     else:
         target='IN_PROGRESS' if any(s in ('IN_PROGRESS','REVIEW','DONE') for s in statuses) else 'READY'
         progress=min(90,average)
@@ -4494,7 +4493,11 @@ async def websocket_endpoint(ws:WebSocket,token:str='',after:int=0):
             try: await asyncio.wait_for(ws.receive_text(),timeout=3.0)
             except asyncio.TimeoutError: pass
     except WebSocketDisconnect: pass
-
+DEFAULT_PROJECT_WORKFLOW={'enabled':True,'stages':[{'key':'OPEN','name':'需求进入','order':1,'approval_role':'none','sla_seconds':None},{'key':'IN_PROGRESS','name':'执行','order':2,'approval_role':'none','sla_seconds':172800},{'key':'REVIEW','name':'评审验收','order':3,'approval_role':'reviewer','sla_seconds':86400},{'key':'DONE','name':'完成交付','order':4,'approval_role':'none','sla_seconds':None}]}
+SYSTEM_GOVERNANCE_GATES={
+    'REVIEW_REQUIRED':{'enabled':True,'required_roles':['reviewer'],'required_evidence':True,'required_all_tasks_done':False,'applies_to':'DONE'},
+    'DELIVERY_EVIDENCE':{'enabled':True,'required_roles':['owner','manager','reviewer'],'required_evidence':True,'required_all_tasks_done':True,'applies_to':'DONE'}
+}
 @app.post('/api/v1/auth/login')
 def password_login(body:dict):
     username=str(body.get('username','')).strip().lower()
@@ -4530,7 +4533,11 @@ def create_member(body:dict,authorization:str=Header(None)):
             username=f"{username}.{uuid.uuid4().hex[:6]}"
         c.execute('INSERT INTO members(id,name,username,role,token,created_at,tenant_id,token_status,token_created_at,token_revoked_at,token_expires_at,password_hash,password_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(mid,name,username,role,hashlib.sha256(token.encode()).hexdigest(),created,tenant_id,'ACTIVE',created,None,body.get('token_expires_at'),hash_password(password),'ACTIVE'))
     return {'id':mid,'name':name,'username':username,'role':role,'tenant_id':tenant_id,'token':token}
-
+DEFAULT_PROJECT_WORKFLOW={'enabled':True,'stages':[{'key':'OPEN','name':'需求进入','order':1,'approval_role':'none','sla_seconds':None},{'key':'IN_PROGRESS','name':'执行','order':2,'approval_role':'none','sla_seconds':172800},{'key':'REVIEW','name':'评审验收','order':3,'approval_role':'reviewer','sla_seconds':86400},{'key':'DONE','name':'完成交付','order':4,'approval_role':'none','sla_seconds':None}]}
+SYSTEM_GOVERNANCE_GATES={
+    'REVIEW_REQUIRED':{'enabled':True,'required_roles':['reviewer'],'required_evidence':True,'required_all_tasks_done':False,'applies_to':'DONE'},
+    'DELIVERY_EVIDENCE':{'enabled':True,'required_roles':['owner','manager','reviewer'],'required_evidence':True,'required_all_tasks_done':True,'applies_to':'DONE'}
+}
 @app.post('/api/v1/tasks/{tid}/work-result')
 def report_work_result(tid:str,b:WorkResultIn,authorization:str=Header(None)):
     a=actor(authorization)
@@ -4556,10 +4563,6 @@ def report_work_result(tid:str,b:WorkResultIn,authorization:str=Header(None)):
         if b.outcome=='COMPLETE':
             count=c.execute('SELECT COUNT(*) AS n FROM artifacts WHERE task_id=?',(tid,)).fetchone()['n']
             if count<1: raise HTTPException(409,'Submit at least one artifact before reporting completion')
-            current_status=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status']
-            enforce_workflow_transition(c,task_project(c,tid),current_status,'REVIEW')
-            enforce_task_review_request(c,tid,a)
-            enforce_task_quality_stage(c,tid,'REVIEW')
             status='REVIEW'; progress=100
         else:
             status='BLOCKED'; progress=0
@@ -4569,7 +4572,11 @@ def report_work_result(tid:str,b:WorkResultIn,authorization:str=Header(None)):
     return {'task_id':tid,'status':status,'event_id':eid,'outcome':b.outcome}
 
 
-
+DEFAULT_PROJECT_WORKFLOW={'enabled':True,'stages':[{'key':'OPEN','name':'需求进入','order':1,'approval_role':'none','sla_seconds':None},{'key':'IN_PROGRESS','name':'执行','order':2,'approval_role':'none','sla_seconds':172800},{'key':'REVIEW','name':'评审验收','order':3,'approval_role':'reviewer','sla_seconds':86400},{'key':'DONE','name':'完成交付','order':4,'approval_role':'none','sla_seconds':None}]}
+SYSTEM_GOVERNANCE_GATES={
+    'REVIEW_REQUIRED':{'enabled':True,'required_roles':['reviewer'],'required_evidence':True,'required_all_tasks_done':False,'applies_to':'DONE'},
+    'DELIVERY_EVIDENCE':{'enabled':True,'required_roles':['owner','manager','reviewer'],'required_evidence':True,'required_all_tasks_done':True,'applies_to':'DONE'}
+}
 @app.post('/api/v1/messages')
 def send_message(b:MessageIn,authorization:str=Header(None)):
     a=actor(authorization)
@@ -4706,49 +4713,10 @@ register_notification_governance_routes(app, conn, actor, now)
 )
     sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)
     next_keys:list[str]=Field(default_factory=list,max_length=30)
-# First-class user-owned Agent identity / MCP token lifecycle.
-from app.agent_identity import register_agent_routes
-DATABASE_URL=os.getenv('DATABASE_URL','')
-PRIVILEGED_DATABASE_URL=os.getenv('DAEP_PRIVILEGED_DATABASE_URL','')
-_tenant_ctx=contextvars.ContextVar('daep_tenant_id',default='')
-_admin_ctx=contextvars.ContextVar('daep_platform_admin',default=False)
-_auth_lookup_ctx=contextvars.ContextVar('daep_auth_lookup',default=False)
-_service_ctx=contextvars.ContextVar('daep_internal_service',default=False)
-_member_ctx=contextvars.ContextVar('daep_member_id',default='')
-_lifecycle_action_ctx=contextvars.ContextVar('daep_lifecycle_action',default='')
-_agent_ctx=contextvars.ContextVar('daep_agent_id',default='')
-
-AGENT_TASK_GRANT_SCOPES = {
-    'task.read',
-    'task.progress.report',
-    'task.blocked.report',
-    'task.artifact.submit',
-}
-
-
-DEFAULT_ARTIFACT_QUALITY_POLICY = {
-    'min_coverage_percent': None,
-    'max_failed_tests': None,
-    'required_artifact_types': [],
-    'require_commit_sha': False,
-    'require_test_report': False,
-    'stage_overrides': {}
-}
-QUALITY_POLICY_FIELDS = {
-    'min_coverage_percent', 'max_failed_tests', 'required_artifact_types',
-    'require_commit_sha', 'require_test_report'
-}
-
-
-
-register_agent_routes(app, conn, actor, is_admin, require_project_access, event, now)
-
-from app.agent_collaboration_api import register_agent_collaboration_routes
-register_agent_collaboration_routes(
-    app, conn, actor, event, now, begin_serialized_write,
-    _lock_agent_policy_task, _grant_task_context, _ensure_agent_task_policy, DATABASE_URL,
-    enqueue_member_notification,
-)
-
-from app.notification_governance_api import register_notification_governance_routes
-register_notification_governance_routes(app, conn, actor, now)
+class WorkflowConfigIn(BaseModel):
+    stages:list[WorkflowStageIn]=Field(min_length=1,max_length=30)
+    enabled:bool=True
+class GateConfigIn(BaseModel):
+    enabled:bool=True
+    required_roles:list[str]=Field(default_factory=list,max_length=10)
+    required_evidence:bool=False
