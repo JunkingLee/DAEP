@@ -81,7 +81,7 @@ async function openExecutionGrantDesigner(agentId){
    '<div class="notice"><strong>Execution Grant ≠ Collaboration Grant</strong><br>这里控制 Agent 是否可以执行具体 Task，以及允许执行哪些任务动作。在线状态、项目绑定和 Collaboration Grant 都不会自动获得执行权限。执行授权仍受“当前人类任务负责人”约束。</div>'+
    '<div class="field"><label for="executionGrantTask">目标 Task</label><select id="executionGrantTask">'+taskOptions+'</select></div>'+
    '<div class="field"><label>允许的执行动作</label><div class="grant-scope">'+scopeOptions+'</div></div>'+
-   '<div class="field"><label for="executionGrantDuration">有效期</label><select id="executionGrantDuration"><option value="30">30 天</option><option value="90">90 天</option><option value="permanent">永久</option></select></div>'+
+   '<div class="field"><label for="executionGrantDuration">有效期</label><select id="executionGrantDuration" onchange="toggleExecutionGrantCustomDuration()"><option value="30">30 天</option><option value="90">90 天</option><option value="custom">自定义</option><option value="permanent">永久</option></select></div><div id="executionGrantCustomDurationWrap" class="field" style="display:none"><label for="executionGrantCustomDays">自定义天数</label><input id="executionGrantCustomDays" type="number" min="1" max="90" step="1" value="30" inputmode="numeric"><small class="muted">请输入 1–90 天；永久授权不会自动过期。</small></div>'+
    activeHint+
    '<div class="actions" style="margin-top:16px"><button class="btn" onclick="createExecutionGrant(\''+esc(agentId)+'\')">创建执行授权</button></div>'+
    '<div class="grant-section"><h4 style="margin:0 0 8px">当前有效执行授权</h4><div id="executionGrantCurrent" class="list">'+
@@ -89,13 +89,19 @@ async function openExecutionGrantDesigner(agentId){
    '</div></div>');
  }catch(e){showError(e)}
 }
+function toggleExecutionGrantCustomDuration(){
+ const select=document.getElementById('executionGrantDuration');
+ const wrap=document.getElementById('executionGrantCustomDurationWrap');
+ if(wrap)wrap.style.display=select?.value==='custom'?'block':'none';
+}
 async function createExecutionGrant(agentId){
  const taskId=document.getElementById('executionGrantTask')?.value||'';
  const duration=document.getElementById('executionGrantDuration')?.value||'30';
- const days=duration==='permanent'?null:Number(duration);
+ const customDays=document.getElementById('executionGrantCustomDays')?.value;
+ const days=duration==='custom'?Number(customDays):(duration==='permanent'?null:Number(duration));
  const scopes=[...document.querySelectorAll('input[name="executionGrantScope"]:checked')].map(x=>x.value);
  if(!taskId){toast('请选择目标 Task');return}
- if(duration!=='permanent'&&(!Number.isInteger(days)||days<1||days>90)){toast('有效期选择无效');return}
+ if(duration!=='permanent'&&(!Number.isInteger(days)||days<1||days>90)){toast('有效期必须为 1–90 天的整数');return}
  if(!scopes.length){toast('至少选择一个执行动作');return}
  try{
   const result=await api('/api/v1/tasks/'+encodeURIComponent(taskId)+'/agent-grants',{method:'POST',body:JSON.stringify({agent_id:agentId,requested_scope:scopes,...(duration==='permanent'?{permanent:true}:{expires_in_days:days})})});
@@ -119,6 +125,6 @@ async function revokeAgentToken(id){if(!confirm('撤销 Token 后，使用该凭
 async function bindAgentProject(id){if(!isManager()){toast('只有当前项目管理员可以绑定 Agent');return}if(!projects.length){toast('当前没有可绑定项目');return}const opts=projects.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.name)+'</option>').join('');openModal('绑定项目','<div class="field"><label>项目</label><select id="agentProject">'+opts+'</select></div><div class="field"><label>工作职能</label><select id="agentFunction"><option value="developer">开发</option><option value="tester">测试</option><option value="product">产品</option><option value="architect">架构</option><option value="other">其他</option></select></div><div class="field"><label>项目权限</label><input value="项目成员（执行权限）" disabled></div><div class="actions"><button class="btn" onclick="saveAgentProject(\''+esc(id)+'\')">确认绑定</button></div>')}
 async function saveAgentProject(id){try{await api('/api/v1/agents/'+encodeURIComponent(id)+'/projects',{method:'POST',body:JSON.stringify({project_id:document.getElementById('agentProject').value,work_function:document.getElementById('agentFunction').value,role:'member'})});closeModal();await loadAgents();toast('Agent 已绑定到项目')}catch(e){showError(e)}}
 async function unbindAgentProject(agentId,projectId){if(!isManager()||!confirm('解除该 Agent 与项目的绑定？活动任务分配也会被撤销。'))return;try{await api('/api/v1/agents/'+encodeURIComponent(agentId)+'/projects/'+encodeURIComponent(projectId),{method:'DELETE'});await openAgentDetail(agentId);await loadAgents();toast('项目绑定已解除')}catch(e){showError(e)}}
-window.loadAgents=loadAgents;window.loadCollaborationGrantInbox=loadCollaborationGrantInbox;window.revokeOwnedCollaborationGrant=revokeOwnedCollaborationGrant;window.renewOwnedCollaborationGrant=renewOwnedCollaborationGrant;window.reauthorizeOwnedCollaborationGrant=reauthorizeOwnedCollaborationGrant;window.openCollaborationGrantAudit=openCollaborationGrantAudit;window.openCreateAgent=openCreateAgent;window.createAgent=createAgent;window.openExecutionGrantDesigner=openExecutionGrantDesigner;window.createExecutionGrant=createExecutionGrant;window.revokeExecutionGrant=revokeExecutionGrant;window.showAgentToken=showAgentToken;window.copyText=copyText;window.openAgentDetail=openAgentDetail;window.saveAgent=saveAgent;window.rotateAgentToken=rotateAgentToken;window.revokeAgentToken=revokeAgentToken;window.bindAgentProject=bindAgentProject;window.saveAgentProject=saveAgentProject;window.unbindAgentProject=unbindAgentProject;
+window.loadAgents=loadAgents;window.loadCollaborationGrantInbox=loadCollaborationGrantInbox;window.revokeOwnedCollaborationGrant=revokeOwnedCollaborationGrant;window.renewOwnedCollaborationGrant=renewOwnedCollaborationGrant;window.reauthorizeOwnedCollaborationGrant=reauthorizeOwnedCollaborationGrant;window.openCollaborationGrantAudit=openCollaborationGrantAudit;window.openCreateAgent=openCreateAgent;window.createAgent=createAgent;window.openExecutionGrantDesigner=openExecutionGrantDesigner;window.createExecutionGrant=createExecutionGrant;window.toggleExecutionGrantCustomDuration=toggleExecutionGrantCustomDuration;window.revokeExecutionGrant=revokeExecutionGrant;window.showAgentToken=showAgentToken;window.copyText=copyText;window.openAgentDetail=openAgentDetail;window.saveAgent=saveAgent;window.rotateAgentToken=rotateAgentToken;window.revokeAgentToken=revokeAgentToken;window.bindAgentProject=bindAgentProject;window.saveAgentProject=saveAgentProject;window.unbindAgentProject=unbindAgentProject;
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
 })();
