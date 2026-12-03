@@ -2825,18 +2825,19 @@ def enforce_task_risk_resolution(c, task_id):
 
 def enforce_task_quality_stage(c, task_id, stage):
     result=evaluate_task_quality_for_stage(c,task_id,stage)
+    # Stage rules first report the concrete required-evidence/quality failure.
+    # Regression is evaluated only after the base artifact gate passes, so callers
+    # receive the actionable quality blocker before the follow-up regression gate.
+    if result['blocked']
+        raise HTTPException(409,detail={'message':'Project artifact quality gate blocks workflow stage transition',
+            'task_id':task_id,'target_stage':result['stage'],'missing_artifact_types':result['missing_artifact_types'],
+            'rejected_artifact_types':result['rejected_artifact_types'],
+            'failed_required_artifacts':result['failed_required_artifacts'],'policy':result['policy']})
     regression=regression_quality_gate(c,task_id,stage,result['policy'])
     result['regression_gate']=regression
     if regression['blocked']:
         raise HTTPException(409,detail={'message':regression['message'],'task_id':task_id,
             'failed_artifact_versions':regression['failed_artifact_versions'],'required_artifact_type':'regression_test_report'})
-    # Stage rules only block on required evidence or failures of required artifact types.
-    # Optional artifact failures remain visible for human review.
-    if result['blocked']:
-        raise HTTPException(409,detail={'message':'Project artifact quality gate blocks workflow stage transition',
-            'task_id':task_id,'target_stage':result['stage'],'missing_artifact_types':result['missing_artifact_types'],
-            'rejected_artifact_types':result['rejected_artifact_types'],
-            'failed_required_artifacts':result['failed_required_artifacts'],'policy':result['policy']})
     return result
 
 
