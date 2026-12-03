@@ -1731,6 +1731,7 @@ def remove_project_member(pid:str,member_id:str,authorization:str=Header(None)):
         # Removing an Agent owner must also invalidate every active Execution Grant owned by that member,
         # even when the human task assignee is someone else. Project membership removal is a hard authorization boundary.
         stamp=now()
+        revoked_execution_grants=0
         owned_grants=c.execute("""SELECT id,task_id,agent_id FROM agent_task_grants
             WHERE tenant_id=? AND project_id=? AND owner_member_id=?
               AND status IN ('AUTHORIZED','ACCEPTED')""",(project['tenant_id'],pid,member_id)).fetchall()
@@ -1740,6 +1741,7 @@ def remove_project_member(pid:str,member_id:str,authorization:str=Header(None)):
                     revoke_reason='Agent Owner removed from project'
                 WHERE id=? AND status IN ('AUTHORIZED','ACCEPTED')""",(stamp,stamp,a['id'],grant['id'])).rowcount
             if changed:
+                revoked_execution_grants+=1
                 event(c,'agent.task_grant.revoked',a['id'],grant['task_id'],{
                     'grant_id':grant['id'],'agent_id':grant['agent_id'],
                     'reason':'Agent Owner removed from project','owner_member_id':member_id},
@@ -1835,6 +1837,7 @@ def remove_project_member(pid:str,member_id:str,authorization:str=Header(None)):
             'removed_assignment_count':removed_assignments,
             'revoked_agent_binding_count':revoked_agent_bindings,
             'revoked_agent_assignment_count':revoked_agent_assignments,
+            'revoked_execution_grant_count':revoked_execution_grants,
             'revoked_collaboration_grant_count':revoked_collaboration_grants,
             'cancelled_work_package_count':cancelled_work_packages,
             'cancelled_message_count':cancelled_messages,
