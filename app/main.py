@@ -1456,7 +1456,7 @@ def disable_member(member_id:str,authorization:str=Header(None)):
         if not target: raise HTTPException(404,'Member not found')
         stamp=now()
         c.execute("UPDATE members SET password_status='DISABLED',token_status='REVOKED',token_revoked_at=? WHERE id=?",(stamp,member_id))
-        owned_agents=c.execute("SELECT id FROM agents WHERE owner_member_id=? AND tenant_id=? AND status='ACTIVE'",
+        owned_agents=c.execute("SELECT id FROM agents WHERE owner_member_id=? AND tenant_id=?",
             (member_id,target['tenant_id'])).fetchall()
         for agent_row in owned_agents:
             agent_id=agent_row['id']
