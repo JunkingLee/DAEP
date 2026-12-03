@@ -295,3 +295,48 @@ def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
     assert row["revoked_at"]
     assert row["revoked_by_member_id"]
     assert row["revoke_reason"] == "Agent Owner removed from project"
+
+
+def test_execution_grant_is_revoked_when_member_is_disabled_after_agent_was_already_disabled():
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+
+    ensure_agent_schema(main_module.conn)
+    _, _, owner_token, task_id = setup_project_task()
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    created = client.post("/api/v1/agents", headers=owner_headers, json={
+        "name": "Disabled Owner Stale Grant Agent",
+        "description": "disabled-owner lifecycle coverage",
+    })
+    assert created.status_code == 200, created.text
+    agent = created.json()["agent"]
+
+    grant = client.post(
+        f"/api/v1/tasks/{task_id}/agent-grants",
+        headers=owner_headers,
+        json={"agent_id": agent["id"], "requested_scope": ["task.read"], "permanent": True},
+    )
+    assert grant.status_code == 200, grant.text
+    grant_id = grant.json()["id"]
+
+    with main_module.conn() as db:
+        db.execute(
+            "UPDATE agents SET status='DISABLED' WHERE id=?",
+            (agent["id"],),
+        )
+
+    disabled = client.post(
+        f"/api/v1/members/{created.json()['member_id']}/disable",
+        headers=ADMIN,
+    )
+    assert disabled.status_code == 200, disabled.text
+
+    with main_module.conn() as db:
+        row = db.execute(
+            "SELECT status,revoked_at,revoke_reason FROM agent_task_grants WHERE id=?",
+            (grant_id,),
+        ).fetchone()
+    assert row["status"] == "REVOKED"
+    assert row["revoked_at"]
+    assert row["revoke_reason"] == "Agent owner account disabled"
