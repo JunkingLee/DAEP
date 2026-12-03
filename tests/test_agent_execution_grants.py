@@ -99,3 +99,96 @@ def test_permanent_execution_grant_ignores_expiry_days_and_remains_active():
     )
     assert revoked.status_code == 200, revoked.text
     assert revoked.json()["status"] == "REVOKED"
+
+def test_execution_grant_requires_current_assignee_and_member_actor():
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+
+    ensure_agent_schema(main_module.conn)
+    _, _, owner_token, task_id = setup_project_task()
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    created = client.post("/api/v1/agents", headers=owner_headers, json={
+        "name": "Execution Boundary Agent",
+        "description": "authorization boundary coverage",
+    })
+    assert created.status_code == 200, created.text
+    agent = created.json()["agent"]
+    agent_headers = {"Authorization": f"Bearer {created.json()['token']}"}
+
+    agent_actor = client.post(
+        f"/api/v1/tasks/{task_id}/agent-grants",
+        headers=agent_headers,
+        json={"agent_id": agent["id"], "requested_scope": ["task.read"]},
+    )
+    assert agent_actor.status_code == 403, agent_actor.text
+
+    other = client.post("/api/v1/members", headers=ADMIN, json={"name": "Other Assignee"})
+    assert other.status_code == 200, other.text
+    other_headers = {"Authorization": f"Bearer {other.json()['token']}"}
+
+    non_assignee = client.post(
+        f"/api/v1/tasks/{task_id}/agent-grants",
+        headers=other_headers,
+        json={"agent_id": agent["id"], "requested_scope": ["task.read"]},
+    )
+    assert non_assignee.status_code == 403, non_assignee.text
+
+
+def test_execution_grant_accept_rejects_expired_and_revoked_grants():
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+
+    ensure_agent_schema(main_module.conn)
+    _, _, owner_token, task_id = setup_project_task()
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    created = client.post("/api/v1/agents", headers=owner_headers, json={
+        "name": "Execution Lifecycle Agent",
+        "description": "expired and revoked grant coverage",
+    })
+    assert created.status_code == 200, created.text
+    agent = created.json()["agent"]
+    agent_headers = {"Authorization": f"Bearer {created.json()['token']}"}
+
+    expired = client.post(
+        f"/api/v1/tasks/{task_id}/agent-grants",
+        headers=owner_headers,
+        json={"agent_id": agent["id"], "requested_scope": ["task.read"], "expires_in_days": 1},
+    )
+    assert expired.status_code == 200, expired.text
+    expired_id = expired.json()["id"]
+
+    with main_module.conn() as db:
+        db.execute(
+            "UPDATE agent_task_grants SET expires_at=? WHERE id=?",
+            ("2000-01-01T00:00:00+00:00", expired_id),
+        )
+
+    expired_accept = client.post(
+        f"/api/v1/agent-grants/{expired_id}/accept",
+        headers=agent_headers,
+    )
+    assert expired_accept.status_code == 409, expired_accept.text
+
+    revoked = client.post(
+        f"/api/v1/tasks/{task_id}/agent-grants",
+        headers=owner_headers,
+        json={"agent_id": agent["id"], "requested_scope": ["task.read"], "expires_in_days": 30},
+    )
+    assert revoked.status_code == 200, revoked.text
+    revoked_id = revoked.json()["id"]
+
+    revoke = client.delete(
+        f"/api/v1/agent-grants/{revoked_id}",
+        headers=owner_headers,
+        json={"reason": "boundary test"},
+    )
+    assert revoke.status_code == 200, revoke.text
+
+    revoked_accept = client.post(
+        f"/api/v1/agent-grants/{revoked_id}/accept",
+        headers=agent_headers,
+    )
+    assert revoked_accept.status_code == 409, revoked_accept.text
+\n
