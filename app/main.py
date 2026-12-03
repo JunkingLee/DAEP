@@ -3337,6 +3337,8 @@ def review_task(tid:str,b:dict,authorization:str=Header(None)):
         stamp=now()
         updated=c.execute('UPDATE tasks SET status=?,progress=?,updated_at=? WHERE id=? AND status=?',(status,100 if decision=='APPROVE' else 90,stamp,tid,'REVIEW'))
         if updated.rowcount != 1: raise HTTPException(409,'Task is no longer awaiting review')
+        if decision=='APPROVE':
+            _close_task_agent_grants(c,tid,'DONE',a['id'],stamp)
         version_status=latest_version['review_status'] if latest_version else None
         if latest_version and latest_version['review_status']=='PENDING':
             version_status='APPROVED' if decision=='APPROVE' else 'REJECTED'
@@ -3412,6 +3414,7 @@ def review_work_package(package_id:str,b:dict,authorization:str=Header(None)):
         updated=c.execute('UPDATE tasks SET status=?,progress=?,updated_at=? WHERE id=? AND status=?',(status,progress,stamp,package['child_task_id'],'REVIEW'))
         if updated.rowcount != 1: raise HTTPException(409,'Work package task is no longer awaiting review')
         if decision=='APPROVE':
+            _close_task_agent_grants(c,package['child_task_id'],'DONE',a['id'],stamp)
             c.execute("UPDATE agent_task_assignments SET status='COMPLETED',updated_at=? WHERE task_id=? AND status='ACCEPTED'",(stamp,package['child_task_id']))
         sync_work_package_parent(c,package['child_task_id'],a['id'],'work_package_review_'+decision.lower())
         eid=event(c,'task.work_package.reviewed',a['id'],package['child_task_id'],{
