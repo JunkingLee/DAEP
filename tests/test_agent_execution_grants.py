@@ -284,6 +284,7 @@ def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
         headers=owner_headers,
     )
     assert removed.status_code == 200, removed.text
+    assert removed.json()["revoked_execution_grant_count"] == 1
 
     with main_module.conn() as db:
         row = db.execute(
