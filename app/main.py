@@ -4710,13 +4710,3 @@ register_agent_collaboration_routes(
 
 from app.notification_governance_api import register_notification_governance_routes
 register_notification_governance_routes(app, conn, actor, now)
-)
-    sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)
-    next_keys:list[str]=Field(default_factory=list,max_length=30)
-class WorkflowConfigIn(BaseModel):
-    stages:list[WorkflowStageIn]=Field(min_length=1,max_length=30)
-    enabled:bool=True
-class GateConfigIn(BaseModel):
-    enabled:bool=True
-    required_roles:list[str]=Field(default_factory=list,max_length=10)
-    required_evidence:bool=False
