@@ -2185,7 +2185,7 @@ def enforce_workflow_transition(c,pid,current_stage,target_stage):
     if target_stage not in allowed:
         # RC9 compatibility: tasks created before the explicit transition graph existed may still be READY.
         # Allow a direct READY -> REVIEW request so existing projects are not bricked; new visual workflows should model this edge explicitly.
-        if not (current_stage=='READY' and target_stage=='REVIEW'):
+        if target_stage not in ('CANCELLED','CLOSED','ARCHIVED') and not (current_stage=='READY' and target_stage=='REVIEW'):
             raise HTTPException(409,detail={'message':'Workflow transition is not allowed','from_stage':current_stage,'to_stage':target_stage,'allowed_next_stages':allowed})
 def project_gate_config(c,pid,gate_key):
     if gate_key in SYSTEM_GOVERNANCE_GATES: return SYSTEM_GOVERNANCE_GATES[gate_key]
@@ -2557,7 +2557,7 @@ DEFAULT_ARTIFACT_QUALITY_POLICY = {
 }
 QUALITY_POLICY_FIELDS = {
     'min_coverage_percent', 'max_failed_tests', 'required_artifact_types',
-    'require_commit_sha', 'require_test_report'
+    'require_commit_sha', 'require_test_report', 'require_regression_after_failure'
 }
 def validate_artifact_quality_policy(raw, allow_stage_overrides=True):
     if not isinstance(raw, dict):
@@ -2582,7 +2582,7 @@ def validate_artifact_quality_policy(raw, allow_stage_overrides=True):
     if not isinstance(required,list) or len(required)>32 or any(not isinstance(x,str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,63}',x.strip().lower().replace('-','_')) for x in required):
         raise HTTPException(422,'required_artifact_types must contain up to 32 valid artifact type names')
     policy['required_artifact_types'] = list(dict.fromkeys(x.strip().lower().replace('-','_') for x in required))
-    for key in ('require_commit_sha','require_test_report'):
+    for key in ('require_commit_sha','require_test_report','require_regression_after_failure'):
         if not isinstance(policy[key],bool):
             raise HTTPException(422,f'{key} must be a boolean')
     overrides = raw.get('stage_overrides', {})
