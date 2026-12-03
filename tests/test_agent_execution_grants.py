@@ -240,3 +240,56 @@ def test_execution_grant_is_completed_when_task_review_is_approved():
     assert row["status"] == "COMPLETED"
     assert row["completed_at"]
     assert row["revoked_at"] is None
+
+
+
+def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+
+    ensure_agent_schema(main_module.conn)
+    _, project_id, owner_token, task_id = setup_project_task()
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    created = client.post("/api/v1/agents", headers=owner_headers, json={
+        "name": "Project Exit Grant Agent",
+        "description": "project membership removal revokes execution authorization",
+    })
+    assert created.status_code == 200, created.text
+    agent = created.json()["agent"]
+
+    grant = client.post(
+        f"/api/v1/tasks/{task_id}/agent-grants",
+        headers=owner_headers,
+        json={"agent_id": agent["id"], "requested_scope": ["task.read"], "permanent": True},
+    )
+    assert grant.status_code == 200, grant.text
+    grant_id = grant.json()["id"]
+
+    # Keep the human task assignee in place so this specifically covers the
+    # Agent-owner authorization boundary rather than assignee removal.
+    other = client.post("/api/v1/members", headers=ADMIN, json={"name": "Remaining Assignee"})
+    assert other.status_code == 200, other.text
+    other_id = other.json()["member"]["id"]
+    with main_module.conn() as db:
+        db.execute(
+            "INSERT OR IGNORE INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,?,?)",
+            (project_id, other_id, "member", "developer", main_module.now()),
+        )
+        db.execute("INSERT OR IGNORE INTO assignments(task_id,member_id) VALUES(?,?)", (task_id, other_id))
+
+    removed = client.delete(
+        f"/api/v1/projects/{project_id}/members/{created.json()['member_id']}",
+        headers=owner_headers,
+    )
+    assert removed.status_code == 200, removed.text
+
+    with main_module.conn() as db:
+        row = db.execute(
+            "SELECT status,revoked_at,revoked_by_member_id,revoke_reason FROM agent_task_grants WHERE id=?",
+            (grant_id,),
+        ).fetchone()
+    assert row["status"] == "REVOKED"
+    assert row["revoked_at"]
+    assert row["revoked_by_member_id"]
+    assert row["revoke_reason"] == "Agent Owner removed from project"
