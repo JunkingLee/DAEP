@@ -2548,6 +2548,8 @@ def validate_artifact_quality_policy(raw, allow_stage_overrides=True):
     failed = policy['max_failed_tests']
     if failed is not None and (isinstance(failed,bool) or not isinstance(failed,int) or failed < 0):
         raise HTTPException(422,'max_failed_tests must be null or a non-negative integer')
+    if not isinstance(policy['require_test_report'],bool) or not isinstance(policy['require_regression_after_failure'],bool):
+        raise HTTPException(422,'require_test_report and require_regression_after_failure must be booleans')
     required = policy['required_artifact_types']
     if not isinstance(required,list) or len(required)>32 or any(not isinstance(x,str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,63}',x.strip().lower().replace('-','_')) for x in required):
         raise HTTPException(422,'required_artifact_types must contain up to 32 valid artifact type names')
