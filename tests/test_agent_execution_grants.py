@@ -192,3 +192,51 @@ def test_execution_grant_accept_rejects_expired_and_revoked_grants():
     )
     assert revoked_accept.status_code == 409, revoked_accept.text
 \n
+
+
+def test_execution_grant_is_completed_when_task_review_is_approved():
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+
+    ensure_agent_schema(main_module.conn)
+    _, _, owner_token, task_id = setup_project_task()
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    created = client.post("/api/v1/agents", headers=owner_headers, json={
+        "name": "Execution Grant Completion Agent",
+        "description": "grant lifecycle completion coverage",
+    })
+    assert created.status_code == 200, created.text
+    agent = created.json()["agent"]
+
+    grant = client.post(
+        f"/api/v1/tasks/{task_id}/agent-grants",
+        headers=owner_headers,
+        json={"agent_id": agent["id"], "requested_scope": ["task.read"], "permanent": True},
+    )
+    assert grant.status_code == 200, grant.text
+    grant_id = grant.json()["id"]
+
+    with main_module.conn() as db:
+        db.execute("UPDATE tasks SET status='REVIEW', progress=100 WHERE id=?", (task_id,))
+        row = db.execute(
+            "SELECT status FROM agent_task_grants WHERE id=?", (grant_id,)
+        ).fetchone()
+        assert row["status"] == "AUTHORIZED"
+
+    approved = client.post(
+        f"/api/v1/tasks/{task_id}/review",
+        headers=owner_headers,
+        json={"decision": "APPROVE", "comment": "Execution grant lifecycle test"},
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "DONE"
+
+    with main_module.conn() as db:
+        row = db.execute(
+            "SELECT status,completed_at,revoked_at FROM agent_task_grants WHERE id=?",
+            (grant_id,),
+        ).fetchone()
+    assert row["status"] == "COMPLETED"
+    assert row["completed_at"]
+    assert row["revoked_at"] is None
