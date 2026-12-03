@@ -85,7 +85,7 @@ async function openExecutionGrantDesigner(agentId){
    activeHint+
    '<div class="actions" style="margin-top:16px"><button class="btn" onclick="createExecutionGrant(\''+esc(agentId)+'\')">创建执行授权</button></div>'+
    '<div class="grant-section"><h4 style="margin:0 0 8px">当前有效执行授权</h4><div id="executionGrantCurrent" class="list">'+
-   (existing.map(g=>'<div class="list-row"><span><b>Task '+esc(g.task_id)+'</b><br><small class="muted">Scope：'+esc(g.scope_json||'{}')+' · 到期：'+esc(g.expires_at||'未知')+'</small></span><button class="btn danger" onclick="revokeExecutionGrant(\''+esc(g.id||g.grant_id)+'\')">撤销</button></div>').join('')||'<div class="empty">暂无有效执行授权</div>')+
+   (existing.map(g=>'<div class="list-row"><span><b>Task '+esc(g.task_id)+'</b><br><small class="muted">Scope：'+esc(g.scope_json||'{}')+' · 到期：'+(g.expires_at&&g.expires_at.startsWith('9999-12-31')?'永久':esc(g.expires_at||'未知'))+'</small></span><button class="btn danger" onclick="revokeExecutionGrant(\''+esc(g.id||g.grant_id)+'\')">撤销</button></div>').join('')||'<div class="empty">暂无有效执行授权</div>')+
    '</div></div>');
  }catch(e){showError(e)}
 }
