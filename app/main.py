@@ -2524,6 +2524,7 @@ DEFAULT_ARTIFACT_QUALITY_POLICY = {
     'required_artifact_types': [],
     'require_commit_sha': False,
     'require_test_report': False,
+    'require_regression_after_failure': True,
     'stage_overrides': {}
 }
 QUALITY_POLICY_FIELDS = {
@@ -2675,8 +2676,45 @@ def evaluate_task_quality_for_stage(c, task_id, stage):
         'rejected_artifact_types':rejected,'failed_artifacts':failed,
         'failed_required_artifacts':failed_required,'blocked':blocked,'artifacts':reports}
 
+def regression_quality_gate(c, task_id, stage, policy):
+    """Require a newer passing regression report after any previously failed artifact quality check."""
+    if str(stage or '').upper()!='REVIEW' or not policy.get('require_regression_after_failure',True):
+        return {'required':False,'blocked':False,'failed_artifact_versions':[],'regression_artifact_version_id':None}
+    rows=c.execute("""SELECT v.id,v.version_number,v.created_at,v.review_status,a.artifact_type,a.uri,a.commit_sha,a.metadata
+        FROM artifact_versions v JOIN artifacts a ON a.id=v.artifact_id
+        WHERE v.task_id=? ORDER BY v.version_number ASC""",(task_id,)).fetchall()
+    failures=[]; latest_failure_version=0
+    for row in rows:
+        try: metadata=json.loads(row['metadata'] or '{}')
+        except Exception: metadata={}
+        report=assess_artifact_quality(row['artifact_type'],row['uri'],row['commit_sha'],metadata,policy=policy)
+        if report.get('status')=='FAIL':
+            failures.append({'artifact_version_id':row['id'],'version_number':row['version_number'],'artifact_type':row['artifact_type']})
+            latest_failure_version=max(latest_failure_version,int(row['version_number'] or 0))
+    if not failures:
+        return {'required':False,'blocked':False,'failed_artifact_versions':[],'regression_artifact_version_id':None}
+    regression_candidates=[]
+    for row in rows:
+        kind=str(row['artifact_type'] or '').lower().replace('-','_')
+        if kind not in ('regression_test_report','regression_report') or int(row['version_number'] or 0)<=latest_failure_version:
+            continue
+        try: metadata=json.loads(row['metadata'] or '{}')
+        except Exception: metadata={}
+        report=assess_artifact_quality(row['artifact_type'],row['uri'],row['commit_sha'],metadata,policy=policy)
+        if row['review_status']!='REJECTED' and report.get('status')=='PASS':
+            regression_candidates.append(row)
+    passed=regression_candidates[-1] if regression_candidates else None
+    return {'required':True,'blocked':passed is None,'failed_artifact_versions':failures,
+        'regression_artifact_version_id':passed['id'] if passed else None,
+        'message':'A passing regression_test_report newer than the latest failed quality artifact is required before REVIEW' if passed is None else None}
+
 def enforce_task_quality_stage(c, task_id, stage):
     result=evaluate_task_quality_for_stage(c,task_id,stage)
+    regression=regression_quality_gate(c,task_id,stage,result['policy'])
+    result['regression_gate']=regression
+    if regression['blocked']:
+        raise HTTPException(409,detail={'message':regression['message'],'task_id':task_id,
+            'failed_artifact_versions':regression['failed_artifact_versions'],'required_artifact_type':'regression_test_report'})
     # Stage rules only block on required evidence or failures of required artifact types.
     # Optional artifact failures remain visible for human review.
     if result['blocked']:
