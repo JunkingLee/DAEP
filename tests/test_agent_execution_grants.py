@@ -88,7 +88,7 @@ def test_permanent_execution_grant_ignores_expiry_days_and_remains_active():
 
     inbox = client.get("/api/v1/agents/me/grants", headers=agent_headers)
     assert inbox.status_code == 200, inbox.text
-    item = next(x for x in inbox.json()["items"] if x["id"] == body["id"])
+    item = next(x for x in inbox.json()["items"] if x["grant_id"] == body["id"])
     assert item["status"] == "ACCEPTED"
     assert item["expires_at"].startswith("9999-12-31")
 
@@ -257,6 +257,11 @@ def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
     ensure_agent_schema(main_module.conn)
     project_id, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
+    with main_module.conn() as db:
+        db.execute(
+            "INSERT OR IGNORE INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,?,?)",
+            (project_id, owner_id, "manager", "developer", main_module.now()),
+        )
 
     created = client.post("/api/v1/agents", headers=owner_headers, json={
         "name": "Project Exit Grant Agent",
@@ -355,6 +360,11 @@ def test_unbinding_agent_from_project_revokes_execution_grants_and_assignments()
     ensure_agent_schema(main_module.conn)
     project_id, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
+    with main_module.conn() as db:
+        db.execute(
+            "INSERT OR IGNORE INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,?,?)",
+            (project_id, owner_id, "manager", "developer", main_module.now()),
+        )
 
     created = client.post("/api/v1/agents", headers=owner_headers, json={
         "name": "Unbind Lifecycle Agent",
