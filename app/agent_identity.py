@@ -171,6 +171,15 @@ def authenticate_agent_token(conn, raw_token):
             variable.reset(token)
     return dict(row)
 
+def _lock_agent_identity(c, agent_id, tenant_id):
+    """Serialize token lifecycle transitions for one Agent identity."""
+    from app.main import DATABASE_URL
+    sql = "SELECT id FROM agents WHERE id=? AND tenant_id=?"
+    if DATABASE_URL.startswith(('postgresql://', 'postgres://')):
+        sql += " FOR UPDATE"
+    return c.execute(sql, (agent_id, tenant_id)).fetchone()
+
+
 def register_agent_routes(app, conn, actor, is_admin, require_project_access, event, now,
                          begin_serialized_write, lock_member_agent_grants):
 
@@ -241,6 +250,7 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
         from app.main import begin_serialized_write, _lock_agent_policy_task, DATABASE_URL
         with conn() as c:
             begin_serialized_write(c)
+            _lock_agent_identity(c, agent_id, a.get('tenant_id','tenant-default'))
             r=_agent_owner(c,agent_id,a,is_admin)
             stamp=now()
             if body.status=='DISABLED':
@@ -297,7 +307,10 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
     @app.post('/api/v1/agents/{agent_id}/tokens/rotate')
     def rotate_agent_token(agent_id: str, authorization: str = Header(default='')):
         a=actor(authorization)
+        from app.main import begin_serialized_write
         with conn() as c:
+            begin_serialized_write(c)
+            _lock_agent_identity(c, agent_id, a.get('tenant_id','tenant-default'))
             r=_agent_owner(c,agent_id,a,is_admin)
             raw,token_id=_issue(c,agent_id,now(),r['tenant_id'])
             event(c,'agent.token.rotated',a['id'],None,{'agent_id':agent_id,'token_id':token_id})
@@ -309,6 +322,7 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
         from app.main import begin_serialized_write, _lock_agent_policy_task
         with conn() as c:
             begin_serialized_write(c)
+            _lock_agent_identity(c, agent_id, a.get('tenant_id','tenant-default'))
             _agent_owner(c,agent_id,a,is_admin)
             task_ids=[x['task_id'] for x in c.execute("""SELECT DISTINCT task_id FROM agent_task_grants
                 WHERE agent_id=? AND status IN ('AUTHORIZED','ACCEPTED') ORDER BY task_id""",(agent_id,)).fetchall()]
