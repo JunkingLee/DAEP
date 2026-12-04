@@ -515,10 +515,11 @@ def test_active_grant_materialization_persists_expiry_audit_once():
     assert first.status_code == 200, first.text
     grant_id = first.json()["id"]
 
-    expired_at = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    created_at = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    expired_at = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
     with main_module.conn() as db:
-        db.execute("UPDATE agent_task_grants SET expires_at=? WHERE id=?",
-                   (expired_at, grant_id))
+        db.execute("UPDATE agent_task_grants SET created_at=?,expires_at=? WHERE id=?",
+                   (created_at, expired_at, grant_id))
 
     second = client.post(f"/api/v1/tasks/{task_id}/agent-grants",
                          headers=owner_headers, json={
