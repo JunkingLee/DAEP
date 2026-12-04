@@ -12,7 +12,8 @@ DECLARE
     'agent_task_contributions','agent_collaboration_sessions',
     'agent_collaboration_grants','agent_collaboration_messages',
     'agent_collaboration_proposals','project_workflows','project_gates',
-    'project_risk_events','project_risk_occurrences','member_notification_preferences'
+    'project_risk_events','project_risk_occurrences','member_notification_preferences',
+    'task_regressions'
   ];
 BEGIN
   FOREACH table_name IN ARRAY expected_tables LOOP
@@ -663,6 +664,15 @@ INSERT INTO project_risk_events(
  ('rls-risk-b','tenant-b','rls-probe-b','rls-task-b','rls-artifact-version-b','risk-b','test_report','check-b',
   'B risk','B','LOW','OPEN',1,now()::text,now()::text,now()::text,now()::text)
 ON CONFLICT (id) DO NOTHING;
+INSERT INTO task_regressions(
+ id,tenant_id,project_id,task_id,failed_artifact_version_id,risk_id,quality_check_key,
+ status,created_at,updated_at
+) VALUES
+ ('rls-regression-a','tenant-a','rls-probe-a','rls-task-a','rls-artifact-version-a','rls-risk-a','check-a',
+  'REQUIRED',now()::text,now()::text),
+ ('rls-regression-b','tenant-b','rls-probe-b','rls-task-b','rls-artifact-version-b','rls-risk-b','check-b',
+  'REQUIRED',now()::text,now()::text)
+ON CONFLICT (id) DO NOTHING;
 INSERT INTO project_risk_occurrences(
  id,tenant_id,project_id,task_id,risk_id,artifact_version_id,quality_check_key,severity,message,occurred_at
 ) VALUES
@@ -820,6 +830,9 @@ BEGIN
   IF (SELECT count(*) FROM artifact_versions WHERE id IN ('rls-artifact-version-a','rls-artifact-version-b')) <> 1 THEN
     RAISE EXCEPTION 'RLS artifact version isolation failed';
   END IF;
+  IF (SELECT count(*) FROM task_regressions WHERE id IN ('rls-regression-a','rls-regression-b')) <> 1 THEN
+    RAISE EXCEPTION 'RLS task regression isolation failed';
+  END IF;
 
   IF (SELECT count(*) FROM project_workflows WHERE project_id IN ('rls-probe-a','rls-probe-b')) <> 1 THEN
     RAISE EXCEPTION 'RLS project workflow isolation failed';
@@ -910,6 +923,11 @@ BEGIN
   IF changed_count <> 0 THEN
     RAISE EXCEPTION 'RLS artifact version update isolation failed';
   END IF;
+  UPDATE task_regressions SET result_summary='cross-tenant' WHERE id='rls-regression-b';
+  GET DIAGNOSTICS changed_count = ROW_COUNT;
+  IF changed_count <> 0 THEN
+    RAISE EXCEPTION 'RLS task regression update isolation failed';
+  END IF;
 
   UPDATE projects SET name = 'cross-tenant-write' WHERE id = 'rls-probe-b';
   GET DIAGNOSTICS changed_count = ROW_COUNT;
@@ -949,6 +967,18 @@ BEGIN
     INSERT INTO projects (id, name, description, created_by, created_at, tenant_id)
     VALUES ('rls-probe-b-write', 'Tenant B forbidden write', '', NULL, now()::text, 'tenant-b');
     RAISE EXCEPTION 'RLS write isolation failed: foreign tenant insert was accepted';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO task_regressions(
+      id,tenant_id,project_id,task_id,failed_artifact_version_id,quality_check_key,status,created_at,updated_at
+    ) VALUES (
+      'rls-regression-forbidden','tenant-b','rls-probe-b','rls-task-b',
+      'rls-artifact-version-b','forbidden','REQUIRED',now()::text,now()::text
+    );
+    RAISE EXCEPTION 'RLS task regression write isolation failed: foreign tenant insert was accepted';
   EXCEPTION WHEN insufficient_privilege THEN
     NULL;
   END;
