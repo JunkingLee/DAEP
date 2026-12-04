@@ -29,6 +29,8 @@ This document distinguishes controls implemented in the RC9 codebase, controls e
 - Removing an Agent Owner from a project revokes their active Collaboration Grants in that project, records audit events and queues a durable notification.
 - Proposal withdrawal requires the originating Agent's still-active accepted Collaboration Grant, an OPEN Session and a non-terminal Task; revocation/expiry blocks further Agent-side proposal changes.
 - Agent actors cannot review or approve delivery.
+- SEC-09 removes duplicate Agent review guards and adds a project governance role matrix: Member/Reviewer/Manager workflow reads are allowed, workflow mutation is restricted to Owner/Manager, and role-change decisions are restricted to independent project Owners/platform administrators.
+- SEC-09 serializes project role-change approval transitions using SQLite immediate transactions and PostgreSQL row locks, with conditional target-role and pending-approval updates to reject stale or duplicate decisions.
 - Worker-only endpoints require the dedicated Worker identity; all registered `/internal/v1/*` routes enforce `require_worker()`.
 
 ### Data and delivery
@@ -47,7 +49,7 @@ The RC9 CI workflow includes:
 - Production Compose validation.
 - Blocking structural quality scan.
 
-The latest full CI run at this document revision is `47277227169`, with all 8 jobs successful: Python 3.11/3.12/3.13, Browser E2E, PostgreSQL migrations/RLS (including Agent security regressions SEC-01 through SEC-08), container build, Production Compose and quality gate.
+The latest full CI run at this document revision is `47278412161`, with all 8 jobs successful: Python 3.11/3.12/3.13, Browser E2E, PostgreSQL migrations/RLS (including Agent security regressions SEC-01 through SEC-08 and SEC-09 project-governance authorization regressions), container build, Production Compose and quality gate.
 
 The PostgreSQL security regressions now include:
 - SEC-05: concurrent Member disable versus Task Grant authorization; no active Task Grant may survive Member disablement.
