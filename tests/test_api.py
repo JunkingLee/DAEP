@@ -957,7 +957,7 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert '0047_rc57_task_regressions (head)' in heads
+    assert '0048_rc58_task_regression_scope (head)' in heads
     version_migration=(root/'alembic/versions/0038_rc48_workflow_governance_rls.py').read_text()
     assert 'ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64)' in version_migration
     assert '0038_rc48_workflow_governance_rls' in version_migration
@@ -977,6 +977,11 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     assert 'ALTER TABLE {table} FORCE ROW LEVEL SECURITY' in metadata_migration
     assert 'TO daep_privileged_login' in metadata_migration
     assert 'CREATE POLICY daep_tenants_select ON tenants' in metadata_migration
+    regression_scope_migration=(root/'alembic/versions/0048_rc58_task_regression_scope.py').read_text()
+    assert 'CREATE TRIGGER daep_task_regression_scope_guard' in regression_scope_migration
+    assert 'failed_artifact_version_id' in regression_scope_migration
+    assert 'NEW.project_id' in regression_scope_migration
+    assert "USING ERRCODE = '23514'" in regression_scope_migration
     assert "current_user = 'daep_privileged_login' OR status = 'ACTIVE'" in metadata_migration
     assert 'CREATE POLICY daep_tenants_insert ON tenants' in metadata_migration
     assert 'CREATE POLICY daep_tenants_update ON tenants' in metadata_migration
