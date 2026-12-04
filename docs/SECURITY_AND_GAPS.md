@@ -40,6 +40,14 @@ This document distinguishes controls implemented in the RC9 codebase, controls e
 - Outbox delivery is at-least-once, with leases, retry and dead-letter handling. Exactly-once delivery is not claimed; downstream consumers must deduplicate by stable message/outbox identity.
 - Grant lifecycle, notification preferences, audit and controlled dead-letter replay have automated coverage.
 
+### SEC-10 Agent lifecycle audit (in progress)
+
+- Found and fixed a transaction-boundary defect in Task Execution Grant revocation: when a grant was already expired, the handler updated it to `EXPIRED` and raised HTTP 409 inside the database connection context. PostgreSQL's connection manager rolls back on exceptions, so the expiration state and audit event were not durable. The handler now commits the `EXPIRED` transition and `agent.task_grant.expired` event before returning HTTP 409.
+- Added regression coverage proving an expired Task Grant revoke attempt returns 409 while persisting `status='EXPIRED'`, leaves `revoked_at` unset, and writes exactly one expiry audit event.
+- Added an authentication-boundary regression proving an Agent Token with a populated past `expires_at` is rejected with HTTP 401. Token issuance currently leaves `expires_at` NULL; no default Token TTL is defined in the current product contract, so this is recorded as a policy decision rather than silently imposing a breaking expiry.
+- The grant authorization gates independently compare `expires_at` against the current timestamp; expiry of a Task Grant or Collaboration Grant blocks further Agent actions even if an inbox/list query has not yet materialized the stored status.
+- SEC-10 is not complete. Remaining work includes Task Grant expiry materialization/audit consistency across all paths, Agent Token rotate/revoke and concurrent authentication boundaries, Collaboration Grant expiry/revoke/renew race coverage on PostgreSQL, and recovery behavior after interrupted Worker/outbox processing.
+
 ## 2. Current Automated Verification
 
 The RC9 CI workflow includes:
@@ -50,7 +58,7 @@ The RC9 CI workflow includes:
 - Production Compose validation.
 - Blocking structural quality scan.
 
-The latest full CI run at this document revision is `47278412161`, with all 8 jobs successful: Python 3.11/3.12/3.13, Browser E2E, PostgreSQL migrations/RLS (including Agent security regressions SEC-01 through SEC-08 and SEC-09 project-governance authorization regressions), container build, Production Compose and quality gate.
+The latest full CI run for the SEC-10 lifecycle regression revision is `47279993608`, with all 8 jobs successful: Python 3.11/3.12/3.13, Browser E2E, PostgreSQL migrations/RLS, container build, Production Compose and quality gate.
 
 The PostgreSQL security regressions now include:
 - SEC-05: concurrent Member disable versus Task Grant authorization; no active Task Grant may survive Member disablement.
