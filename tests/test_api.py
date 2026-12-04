@@ -3218,8 +3218,8 @@ def test_agent_lifecycle_unbind_rebind_and_audit_attribution_rc9():
         grant_final=c.execute('SELECT status FROM agent_task_grants WHERE id=?',
             (grant.json()['id'],)).fetchone()
     assert legacy_final['status']=='COMPLETED'
-    # Completion is still guarded by task state; a later Stage B step will persist Grant completion.
-    assert grant_final['status']=='ACCEPTED'
+    # Once the Task reaches DONE, its independently authorized Grant is completed as well.
+    assert grant_final['status']=='COMPLETED'
 
 
 
