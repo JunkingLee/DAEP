@@ -205,3 +205,126 @@ def test_task_collaboration_workspace_proposal_and_messages(daep_server):
             expect(inbox).to_contain_text("Agent")
         finally:
             browser.close()
+
+
+def test_workflow_designer_runtime_and_gate_configuration(daep_server):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page()
+        try:
+            page.goto(daep_server, wait_until="domcontentloaded")
+            page.get_by_test_id("username-input").fill(ADMIN_USERNAME)
+            page.get_by_test_id("password-input").fill(ADMIN_PASSWORD)
+            page.get_by_test_id("login-submit").click()
+            expect(page.get_by_test_id("app-shell")).to_be_visible(timeout=20000)
+
+            setup = page.evaluate("""async () => {
+                const token=localStorage.getItem('daep.web.access_token');
+                const call=async(path,method='GET',body) => {
+                    const response=await fetch(path,{method,headers:{
+                        'Authorization':'Bearer '+token,'Content-Type':'application/json'
+                    },body:body===undefined?undefined:JSON.stringify(body)});
+                    const data=await response.json().catch(()=>null);
+                    if(!response.ok)throw new Error(method+' '+path+' => '+response.status+' '+JSON.stringify(data));
+                    return data;
+                };
+                const me=await call('/api/v1/me');
+                const project=await call('/api/v1/projects','POST',{
+                    name:'Workflow Browser E2E',description:'Isolated Workflow designer acceptance',tenant_id:'tenant-default'
+                });
+                const requirement=await call('/api/v1/requirements','POST',{
+                    project_id:project.id,title:'Workflow browser requirement'
+                });
+                const task=await call('/api/v1/tasks','POST',{
+                    requirement_id:requirement.id,title:'Workflow browser task',assignee_member_ids:[me.id]
+                });
+                return {projectId:project.id,taskId:task.id};
+            }""")
+            await page.evaluate("(id) => selectProject(id)", setup["projectId"])
+            page.locator('#nav button[data-page="governance"]').click()
+            expect(page.locator("#governance.page.active")).to_be_visible(timeout=15000)
+
+            page.locator("#governance button").filter(has_text="设计 Workflow").click()
+            expect(page.locator("#modalBody .wf-designer")).to_be_visible()
+            page.get_by_role("button", name="新增阶段").click()
+            page.locator("#wfEditName").fill("集成测试")
+            page.locator("#wfEditRole").select_option("reviewer")
+            page.locator("#wfEditSla").fill("4")
+            page.locator("#modalBody .wf-editor button").filter(has_text="应用阶段设置").click()
+            expect(page.locator("#modalBody .wf-stage-card").filter(has_text="集成测试")).to_be_visible()
+
+            with page.expect_response(
+                lambda response: response.url.endswith("/api/v1/projects/" + setup["projectId"] + "/workflow")
+                and response.request.method == "PUT",
+                timeout=10000,
+            ) as workflow_response:
+                page.get_by_role("button", name="保存 Workflow").click()
+            assert workflow_response.value.status == 200, workflow_response.value.text()
+            expect(page.get_by_test_id("toast")).to_contain_text("Workflow 已保存", timeout=10000)
+
+            persisted = await page.evaluate("""async (projectId) => {
+                const token=localStorage.getItem('daep.web.access_token');
+                const response=await fetch('/api/v1/projects/'+projectId+'/workflow',{
+                    headers:{'Authorization':'Bearer '+token}
+                });
+                return await response.json();
+            }""", setup["projectId"])
+            custom = next(stage for stage in persisted["config"]["stages"] if stage["key"] == "CUSTOM_1")
+            assert custom["name"] == "集成测试", persisted
+            assert custom["approval_role"] == "reviewer", persisted
+            assert custom["sla_seconds"] == 14400, persisted
+            assert custom["next_keys"] == ["DONE"], persisted
+
+            await page.evaluate("(id) => openTask(id)", setup["taskId"])
+            modal = page.locator("#modalBody")
+            expect(modal).to_contain_text("允许的下一步")
+            expect(modal).to_contain_text("执行")
+            expect(modal.get_by_role("button", name="进入 执行")).to_be_visible()
+            with page.expect_response(
+                lambda response: response.url.endswith("/api/v1/tasks/" + setup["taskId"] + "/workflow-transition")
+                and response.request.method == "POST",
+                timeout=10000,
+            ) as transition_response:
+                modal.get_by_role("button", name="进入 执行").click()
+            assert transition_response.value.status == 200, transition_response.value.text()
+
+            current_task = await page.evaluate("""async (taskId) => {
+                const token=localStorage.getItem('daep.web.access_token');
+                const response=await fetch('/api/v1/tasks/'+taskId,{headers:{'Authorization':'Bearer '+token}});
+                return await response.json();
+            }""", setup["taskId"])
+            assert current_task["status"] == "IN_PROGRESS", current_task
+
+            page.locator("#governance button").filter(has_text="新增门禁").click()
+            expect(page.locator("#gateKey")).to_be_visible()
+            page.locator("#gateKey").fill("TEST_EVIDENCE")
+            page.locator("#gateApplies").select_option("CUSTOM_1")
+            page.locator('[data-gate-role="tester"]').check()
+            page.locator("#gateEvidence").check()
+            with page.expect_response(
+                lambda response: "/api/v1/projects/" + setup["projectId"] + "/gates/TEST_EVIDENCE" in response.url
+                and response.request.method == "PUT",
+                timeout=10000,
+            ) as gate_response:
+                page.get_by_role("button", name="保存 Gate").click()
+            assert gate_response.value.status == 200, gate_response.value.text()
+            expect(page.get_by_test_id("toast")).to_contain_text("项目 Gate 已保存", timeout=10000)
+
+            gate_data = await page.evaluate("""async (projectId) => {
+                const token=localStorage.getItem('daep.web.access_token');
+                const response=await fetch('/api/v1/projects/'+projectId+'/gates',{
+                    headers:{'Authorization':'Bearer '+token}
+                });
+                return await response.json();
+            }""", setup["projectId"])
+            gate = gate_data["gates"]["TEST_EVIDENCE"]["config"]
+            assert gate["applies_to"] == "CUSTOM_1", gate
+            assert gate["required_roles"] == ["tester"], gate
+            assert gate["required_evidence"] is True, gate
+
+            page.locator("#governance button").filter(has_text="设计 Workflow").click()
+            blocked_stage = page.locator(".wf-stage-card").filter(has_text="IN_PROGRESS")
+            blocked_stage.get_by_role("button", name="删除").click()
+            expect(page.get_by_test_id("toast")).to_contain_text("仍有任务处于该阶段", timeout=10000)
+        finally:
+            browser.close()
