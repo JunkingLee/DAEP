@@ -240,7 +240,7 @@ def test_workflow_designer_runtime_and_gate_configuration(daep_server):
                 });
                 return {projectId:project.id,taskId:task.id};
             }""")
-            await page.evaluate("(id) => selectProject(id)", setup["projectId"])
+            page.evaluate("(id) => selectProject(id)", setup["projectId"])
             page.locator('#nav button[data-page="governance"]').click()
             expect(page.locator("#governance.page.active")).to_be_visible(timeout=15000)
 
@@ -262,7 +262,7 @@ def test_workflow_designer_runtime_and_gate_configuration(daep_server):
             assert workflow_response.value.status == 200, workflow_response.value.text()
             expect(page.get_by_test_id("toast")).to_contain_text("Workflow 已保存", timeout=10000)
 
-            persisted = await page.evaluate("""async (projectId) => {
+            persisted = page.evaluate("""async (projectId) => {
                 const token=localStorage.getItem('daep.web.access_token');
                 const response=await fetch('/api/v1/projects/'+projectId+'/workflow',{
                     headers:{'Authorization':'Bearer '+token}
@@ -275,7 +275,7 @@ def test_workflow_designer_runtime_and_gate_configuration(daep_server):
             assert custom["sla_seconds"] == 14400, persisted
             assert custom["next_keys"] == ["DONE"], persisted
 
-            await page.evaluate("(id) => openTask(id)", setup["taskId"])
+            page.evaluate("(id) => openTask(id)", setup["taskId"])
             modal = page.locator("#modalBody")
             expect(modal).to_contain_text("允许的下一步")
             expect(modal).to_contain_text("执行")
@@ -288,7 +288,7 @@ def test_workflow_designer_runtime_and_gate_configuration(daep_server):
                 modal.get_by_role("button", name="进入 执行").click()
             assert transition_response.value.status == 200, transition_response.value.text()
 
-            current_task = await page.evaluate("""async (taskId) => {
+            current_task = page.evaluate("""async (taskId) => {
                 const token=localStorage.getItem('daep.web.access_token');
                 const response=await fetch('/api/v1/tasks/'+taskId,{headers:{'Authorization':'Bearer '+token}});
                 return await response.json();
@@ -310,7 +310,7 @@ def test_workflow_designer_runtime_and_gate_configuration(daep_server):
             assert gate_response.value.status == 200, gate_response.value.text()
             expect(page.get_by_test_id("toast")).to_contain_text("项目 Gate 已保存", timeout=10000)
 
-            gate_data = await page.evaluate("""async (projectId) => {
+            gate_data = page.evaluate("""async (projectId) => {
                 const token=localStorage.getItem('daep.web.access_token');
                 const response=await fetch('/api/v1/projects/'+projectId+'/gates',{
                     headers:{'Authorization':'Bearer '+token}
