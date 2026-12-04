@@ -79,7 +79,51 @@ def main():
         assert row["revoked_at"] is None, row
         assert events["n"] == 1, events
 
-    print("SEC-10 PostgreSQL expired Task Grant transition persistence passed")
+        # Collaboration Grant expiry materialization must persist state and audit.
+        collaboration_agent = _ok(client.post(
+            "/api/v1/agents", headers=owner_headers,
+            json={"name": "SEC10 collaboration expiry Agent", "description": "expiry materialization"},
+        ))
+        next_agent = _ok(client.post(
+            "/api/v1/agents", headers=owner_headers,
+            json={"name": "SEC10 collaboration next Agent", "description": "expiry trigger"},
+        ))
+        _ok(client.get(f"/api/v1/tasks/{task['id']}/collaboration-session",
+                       headers=owner_headers))
+        collaboration_grant = _ok(client.post(
+            f"/api/v1/tasks/{task['id']}/collaboration-grants",
+            headers=owner_headers,
+            json={"agent_id": collaboration_agent["agent"]["id"],
+                  "scopes": ["session.read"]},
+        ))
+        collaboration_grant_id = collaboration_grant["id"]
+        with conn() as db:
+            db.execute(
+                "UPDATE agent_collaboration_grants SET created_at=?,expires_at=? WHERE id=?",
+                ("1999-01-01T00:00:00+00:00", "2000-01-01T00:00:00+00:00",
+                 collaboration_grant_id),
+            )
+
+        _ok(client.post(
+            f"/api/v1/tasks/{task['id']}/collaboration-grants",
+            headers=owner_headers,
+            json={"agent_id": next_agent["agent"]["id"], "scopes": ["session.read"]},
+        ))
+        with conn() as db:
+            collaboration_row = db.execute(
+                "SELECT status,revoked_at FROM agent_collaboration_grants WHERE id=?",
+                (collaboration_grant_id,),
+            ).fetchone()
+            collaboration_events = db.execute(
+                "SELECT COUNT(*) n FROM events "
+                "WHERE event_type='agent.collaboration_grant.expired' AND payload LIKE ?",
+                (f'%"{collaboration_grant_id}"%',),
+            ).fetchone()
+        assert collaboration_row["status"] == "EXPIRED", collaboration_row
+        assert collaboration_row["revoked_at"] is None, collaboration_row
+        assert collaboration_events["n"] == 1, collaboration_events
+
+    print("SEC-10 PostgreSQL expired Task and Collaboration Grant persistence passed")
 
 
 if __name__ == "__main__":
