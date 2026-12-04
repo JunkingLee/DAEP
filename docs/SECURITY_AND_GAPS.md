@@ -31,7 +31,7 @@ This document distinguishes controls implemented in the RC9 codebase, controls e
 - Agent actors cannot review or approve delivery.
 - SEC-09 removes duplicate Agent review guards and adds a project governance role matrix: Member/Reviewer/Manager workflow reads are allowed, workflow mutation is restricted to Owner/Manager, and role-change decisions are restricted to independent project Owners/platform administrators.
 - SEC-09 serializes project role-change approval transitions using SQLite immediate transactions and PostgreSQL row locks, with conditional target-role and pending-approval updates to reject stale or duplicate decisions.
-- SEC-09 enumerates 156 route registrations across the four mounted Python API modules (149 HTTP endpoints and one WebSocket endpoint); Agent Identity, Collaboration and Notification route guards were source-reviewed, and the workflow/quality-policy role matrix now has automated positive/negative tests.
+- SEC-09 enumerates 150 route registrations across the four mounted Python API modules (149 HTTP endpoints and one WebSocket endpoint); Agent Identity, Collaboration and Notification route guards were source-reviewed, and the workflow/quality-policy role matrix now has automated positive/negative tests.
 - Worker-only endpoints require the dedicated Worker identity; all registered `/internal/v1/*` routes enforce `require_worker()`.
 
 ### Data and delivery
