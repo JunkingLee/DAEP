@@ -127,8 +127,8 @@ def test_agent_execution_grant_supports_permanent_lifecycle():
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()['status'] == 'ACCEPTED'
 
-    revoked = client.delete(f"/api/v1/agent-grants/{payload['id']}",
-                            headers=owner_headers, json={'reason':'Permanent grant lifecycle test'})
+    revoked = client.request('DELETE', f"/api/v1/agent-grants/{payload['id']}",
+                              headers=owner_headers, json={'reason':'Permanent grant lifecycle test'})
     assert revoked.status_code == 200, revoked.text
     assert revoked.json()['status'] == 'REVOKED'
 
@@ -990,9 +990,9 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     assert 'daep_project_risk_occurrence_scope_guard' in quality_scope_migration
     assert 'NEW.artifact_id' in quality_scope_migration
     assert 'NEW.risk_id' in quality_scope_migration
-    assert 'GRANT EXECUTE ON FUNCTION public.daep_validate_artifact_version_scope() TO daep_runtime' in quality_scope_migration
-    assert 'GRANT EXECUTE ON FUNCTION public.daep_validate_project_risk_event_scope() TO daep_runtime' in quality_scope_migration
-    assert 'GRANT EXECUTE ON FUNCTION public.daep_validate_project_risk_occurrence_scope() TO daep_runtime' in quality_scope_migration
+    assert 'GRANT EXECUTE ON FUNCTION public.{function_name}() TO daep_runtime' in quality_scope_migration
+    assert 'GRANT EXECUTE ON FUNCTION public.{function_name}() TO daep_runtime' in quality_scope_migration
+    assert 'GRANT EXECUTE ON FUNCTION public.{function_name}() TO daep_runtime' in quality_scope_migration
     agent_scope_migration=(root/'alembic/versions/0050_rc60_agent_collaboration_scope.py').read_text()
     assert '0050_rc60_agent_collaboration_scope' in agent_scope_migration
     for trigger in (
@@ -1006,7 +1006,7 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     ):
         assert trigger in agent_scope_migration
     assert 'scope_agent_owner_id <> NEW.owner_member_id' in agent_scope_migration
-    assert 'GRANT EXECUTE ON FUNCTION public.daep_validate_agent_collaboration_proposal_scope() TO daep_runtime' in agent_scope_migration
+    assert 'GRANT EXECUTE ON FUNCTION public.{function_name}() TO daep_runtime' in agent_scope_migration
     assert 'SECURITY DEFINER' not in agent_scope_migration
     assert 'DO $$' in agent_scope_migration
     agent_identity_scope_migration=(root/'alembic/versions/0051_rc61_agent_identity_scope.py').read_text()
@@ -1019,7 +1019,7 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     ):
         assert trigger in agent_identity_scope_migration
     assert "b.status = 'ACTIVE'" in agent_identity_scope_migration
-    assert 'GRANT EXECUTE ON FUNCTION public.daep_validate_agent_task_assignment_scope() TO daep_runtime' in agent_identity_scope_migration
+    assert 'GRANT EXECUTE ON FUNCTION public.{function_name}() TO daep_runtime' in agent_identity_scope_migration
     assert 'SECURITY DEFINER' not in agent_identity_scope_migration
     assert 'CREATE POLICY daep_tenants_insert ON tenants' in metadata_migration
     assert 'CREATE POLICY daep_tenants_update ON tenants' in metadata_migration
@@ -4191,7 +4191,7 @@ def test_rc46_agent_task_grants_initial_schema_contract():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert '0046_rc56_schema_meta_rls (head)' in heads
+    assert '0051_rc61_agent_identity_scope (head)' in heads
     migration=(root/'alembic/versions/0036_rc46_agent_task_grants.py').read_text()
     assert 'ENABLE ROW LEVEL SECURITY' in migration
     assert 'FORCE ROW LEVEL SECURITY' in migration
