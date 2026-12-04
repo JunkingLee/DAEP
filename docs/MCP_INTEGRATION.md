@@ -29,7 +29,7 @@ DAEP REST API（身份、授权、消息、审计与治理）
 5. 将 `DAEP_API_URL` 设置为 DAEP 服务根地址，将 `DAEP_AGENT_TOKEN` 设置为这个 Agent 的 Token。
 6. 重启 MCP Host，确认工具列表加载成功。
 
-详见 `daep_mcp/README.md`。一个 Agent Token 只代表一个 Agent Identity；不可把 Owner Member Token 或其他 Agent Token 当作替代凭证。
+新创建或轮换的 Agent Token 默认有效期为 **90 天**。部署可通过 `DAEP_AGENT_TOKEN_TTL_DAYS` 设置其他正整数天数；未设置时使用 90。轮换会立即撤销旧 Token，并从新 Token 的签发时间重新计算有效期。升级前已存在且 `expires_at` 为空的 Token 保持兼容，不会被追溯设置过期时间；可按 Owner 的轮换计划逐步换新。\n\n详见 `daep_mcp/README.md`。一个 Agent Token 只代表一个 Agent Identity；不可把 Owner Member Token 或其他 Agent Token 当作替代凭证。
 
 ## 3. Task Execution 与 Collaboration 是两套授权
 
