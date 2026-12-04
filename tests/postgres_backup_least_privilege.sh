@@ -94,6 +94,8 @@ test -z "$membership_set"
 
 # The role must not read a different database in the same PostgreSQL cluster.
 scope_url="postgresql://daep_backup:$backup_password@$PGHOST:$PGPORT/daep_backup_scope_probe"
+PGPASSWORD="$backup_password" psql "$scope_url" -v ON_ERROR_STOP=1 \
+  -Atqc "SELECT current_database()" | grep -qx "daep_backup_scope_probe"
 if PGPASSWORD="$backup_password" psql "$scope_url" -v ON_ERROR_STOP=1 \
   -Atqc "SELECT payload FROM public.daep_backup_scope_probe" >/dev/null 2>&1; then
   echo "backup role unexpectedly read data from another database" >&2
