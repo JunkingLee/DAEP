@@ -372,7 +372,7 @@ def test_unbinding_agent_from_project_revokes_execution_grants_and_assignments()
     assert grant.status_code == 200, grant.text
 
     assignment = client.post(
-        f"/api/v1/tasks/{task_id}/agents",
+        f"/api/v1/tasks/{task_id}/agent-assignments",
         headers=owner_headers,
         json={"agent_id": agent["id"]},
     )
