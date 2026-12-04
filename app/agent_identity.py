@@ -365,7 +365,9 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
     def unbind_agent(agent_id: str, project_id: str, authorization: str = Header(default='')):
         a=actor(authorization)
         _require_member_actor(a)
+        from app.main import begin_serialized_write, _lock_agent_policy_task
         with conn() as c:
+            begin_serialized_write(c)
             project=c.execute("SELECT tenant_id,status FROM projects WHERE id=?",(project_id,)).fetchone()
             if not project: raise HTTPException(404,'Project not found')
             if project['tenant_id'] != a.get('tenant_id','tenant-default'): raise HTTPException(403,'Tenant isolation violation')
@@ -379,6 +381,28 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
                 (agent_id,project['tenant_id'])).fetchone()
             if not agent:
                 raise HTTPException(404,'Agent not found')
+            # Serialize unbinding with new assignments by locking the binding
+            # row first. Assignment creation takes this same lock before its
+            # Task lock, so either it commits first and is revoked below, or
+            # it observes the deleted binding and is rejected.
+            binding_lock_sql="""SELECT id FROM agent_project_bindings
+                WHERE agent_id=? AND project_id=? AND tenant_id=?"""
+            if DATABASE_URL.startswith(('postgresql://','postgres://')):
+                binding_lock_sql += " FOR UPDATE"
+            c.execute(binding_lock_sql,(agent_id,project_id,project['tenant_id'])).fetchone()
+            affected_task_ids=[row['task_id'] for row in c.execute("""SELECT task_id FROM agent_task_assignments
+                    WHERE agent_id=? AND project_id=? AND tenant_id=? AND status IN ('ASSIGNED','ACCEPTED')
+                UNION SELECT task_id FROM agent_task_grants
+                    WHERE agent_id=? AND project_id=? AND tenant_id=? AND status IN ('AUTHORIZED','ACCEPTED')
+                UNION SELECT task_id FROM agent_collaboration_grants
+                    WHERE agent_id=? AND project_id=? AND tenant_id=? AND status IN ('AUTHORIZED','ACCEPTED')
+                ORDER BY task_id""",
+                (agent_id,project_id,project['tenant_id'],agent_id,project_id,project['tenant_id'],
+                 agent_id,project_id,project['tenant_id'])).fetchall()]
+            for affected_task_id in affected_task_ids:
+                _lock_agent_policy_task(c,affected_task_id)
+            # Re-read after acquiring locks; grant acceptance/revocation may
+            # have completed while this transaction was waiting.
             active_assignments=c.execute("""SELECT id,task_id FROM agent_task_assignments
                 WHERE agent_id=? AND project_id=? AND tenant_id=? AND status IN ('ASSIGNED','ACCEPTED')""",
                 (agent_id,project_id,project['tenant_id'])).fetchall()
