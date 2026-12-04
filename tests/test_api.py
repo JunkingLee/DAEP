@@ -982,6 +982,7 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     assert 'failed_artifact_version_id' in regression_scope_migration
     assert 'NEW.project_id' in regression_scope_migration
     assert "USING ERRCODE = '23514'" in regression_scope_migration
+    assert 'GRANT EXECUTE ON FUNCTION public.daep_validate_task_regression_scope() TO daep_runtime' in regression_scope_migration
     assert "current_user = 'daep_privileged_login' OR status = 'ACTIVE'" in metadata_migration
     assert 'CREATE POLICY daep_tenants_insert ON tenants' in metadata_migration
     assert 'CREATE POLICY daep_tenants_update ON tenants' in metadata_migration
