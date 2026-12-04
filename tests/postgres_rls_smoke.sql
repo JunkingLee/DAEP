@@ -982,6 +982,18 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN
     NULL;
   END;
+
+  BEGIN
+    INSERT INTO task_regressions(
+      id,tenant_id,project_id,task_id,failed_artifact_version_id,quality_check_key,status,created_at,updated_at
+    ) VALUES (
+      'rls-regression-cross-task','tenant-a','rls-probe-a','rls-task-b',
+      'rls-artifact-version-a','cross-task','REQUIRED',now()::text,now()::text
+    );
+    RAISE EXCEPTION 'Task regression scope guard accepted a cross-project Task link';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
 END
 $$;
 
