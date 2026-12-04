@@ -1857,6 +1857,7 @@ def remove_project_member(pid:str,member_id:str,authorization:str=Header(None)):
             'previous_role':target['role'],'removed_assignment_count':removed_assignments,
             'revoked_agent_binding_count':revoked_agent_bindings,
             'revoked_agent_assignment_count':revoked_agent_assignments,
+            'revoked_execution_grant_count':revoked_execution_grants,
             'revoked_collaboration_grant_count':revoked_collaboration_grants,
             'cancelled_work_package_count':cancelled_work_packages,
             'cancelled_message_count':cancelled_messages,
