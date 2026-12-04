@@ -382,6 +382,14 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
             active_assignments=c.execute("""SELECT id,task_id FROM agent_task_assignments
                 WHERE agent_id=? AND project_id=? AND tenant_id=? AND status IN ('ASSIGNED','ACCEPTED')""",
                 (agent_id,project_id,project['tenant_id'])).fetchall()
+            active_grants=c.execute("""SELECT id,task_id FROM agent_task_grants
+                WHERE agent_id=? AND project_id=? AND tenant_id=?
+                  AND status IN ('AUTHORIZED','ACCEPTED')""",
+                (agent_id,project_id,project['tenant_id'])).fetchall()
+            active_collaboration_grants=c.execute("""SELECT id,task_id,session_id FROM agent_collaboration_grants
+                WHERE agent_id=? AND project_id=? AND tenant_id=?
+                  AND status IN ('AUTHORIZED','ACCEPTED')""",
+                (agent_id,project_id,project['tenant_id'])).fetchall()
             ts=now()
             for assignment in active_assignments:
                 c.execute("""UPDATE agent_task_assignments
@@ -391,10 +399,34 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
                 event(c,'task.agent_assignment_revoked',a['id'],assignment['task_id'],{
                     'assignment_id':assignment['id'],'agent_id':agent_id,
                     'reason':'Agent unbound from project'})
+            for grant in active_grants:
+                changed=c.execute("""UPDATE agent_task_grants
+                    SET status='REVOKED',revoked_at=?,updated_at=?,revoked_by_member_id=?,
+                        revoke_reason='Agent unbound from project'
+                    WHERE id=? AND status IN ('AUTHORIZED','ACCEPTED')""",
+                    (ts,ts,a['id'],grant['id'])).rowcount
+                if changed:
+                    event(c,'agent.task_grant.revoked',a['id'],grant['task_id'],{
+                        'grant_id':grant['id'],'agent_id':agent_id,
+                        'reason':'Agent unbound from project'})
+            for grant in active_collaboration_grants:
+                changed=c.execute("""UPDATE agent_collaboration_grants
+                    SET status='REVOKED',revoked_at=?,updated_at=?,revoked_by_member_id=?,
+                        revoke_reason='Agent unbound from project'
+                    WHERE id=? AND status IN ('AUTHORIZED','ACCEPTED')""",
+                    (ts,ts,a['id'],grant['id'])).rowcount
+                if changed:
+                    event(c,'agent.collaboration_grant.revoked',a['id'],grant['task_id'],{
+                        'grant_id':grant['id'],'session_id':grant['session_id'],
+                        'agent_id':agent_id,'reason':'Agent unbound from project'})
             c.execute("DELETE FROM agent_project_bindings WHERE agent_id=? AND project_id=? AND tenant_id=?",(agent_id,project_id,project['tenant_id']))
             event(c,'agent.project.unbound',a['id'],None,{'agent_id':agent_id,'project_id':project_id,
-                'revoked_assignment_count':len(active_assignments)})
-            return {'status':'UNBOUND','revoked_assignment_count':len(active_assignments)}
+                'revoked_assignment_count':len(active_assignments),
+                'revoked_execution_grant_count':len(active_grants),
+                'revoked_collaboration_grant_count':len(active_collaboration_grants)})
+            return {'status':'UNBOUND','revoked_assignment_count':len(active_assignments),
+                'revoked_execution_grant_count':len(active_grants),
+                'revoked_collaboration_grant_count':len(active_collaboration_grants)}
 
     @app.get('/api/v1/mcp/context')
     def mcp_context(authorization: str = Header(default='')):
