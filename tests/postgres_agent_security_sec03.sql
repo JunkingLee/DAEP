@@ -26,10 +26,10 @@ VALUES (
 );
 
 INSERT INTO public.tasks (id, requirement_id, title, description, status, progress, created_at, updated_at)
-VALUES (
-  'sec03-task', 'sec03-requirement', 'SEC03 Task', '', 'READY', 0,
-  now()::text, now()::text
-);
+VALUES
+ ('sec03-task', 'sec03-requirement', 'SEC03 Task', '', 'READY', 0, now()::text, now()::text),
+ ('sec03-task-responsible', 'sec03-requirement', 'SEC03 Responsible Negative', '', 'READY', 0, now()::text, now()::text),
+ ('sec03-task-creator', 'sec03-requirement', 'SEC03 Creator Negative', '', 'READY', 0, now()::text, now()::text);
 
 DO $sec03_session_member_negative$
 DECLARE
