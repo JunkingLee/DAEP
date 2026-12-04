@@ -1954,23 +1954,32 @@ def decide_project_approval(pid:str,approval_id:str,b:dict,authorization:str=Hea
     decision=str(b.get('decision','')).upper(); reason=str(b.get('reason','')).strip()
     if decision not in ('APPROVE','REJECT') or not reason or len(reason)>1000: raise HTTPException(422,'decision must be APPROVE or REJECT and reason is required')
     with conn() as c:
+        begin_serialized_write(c)
         require_project_access(c,pid,a)
         if not is_admin(a):
             own=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,a['id'])).fetchone()
             if not own or own['role']!='owner': raise HTTPException(403,'Project owner approval required')
-        row=c.execute('SELECT * FROM project_approvals WHERE id=? AND project_id=?',(approval_id,pid)).fetchone()
+        approval_sql='SELECT * FROM project_approvals WHERE id=? AND project_id=?'
+        if DATABASE_URL.startswith(('postgresql://','postgres://')): approval_sql += ' FOR UPDATE'
+        row=c.execute(approval_sql,(approval_id,pid)).fetchone()
         if not row: raise HTTPException(404,'Approval not found')
         if row['status']!='PENDING': raise HTTPException(409,'Approval already decided')
         if row['requester_member_id']==a['id']: raise HTTPException(403,'Requester cannot approve their own request')
         payload=json.loads(row['payload'])
         if row['action']!='PROJECT_ROLE_CHANGE': raise HTTPException(409,'Unsupported approval action')
         if decision=='APPROVE':
-            current=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,payload['member_id'])).fetchone()
+            target_sql='SELECT role FROM project_members WHERE project_id=? AND member_id=?'
+            if DATABASE_URL.startswith(('postgresql://','postgres://')): target_sql += ' FOR UPDATE'
+            current=c.execute(target_sql,(pid,payload['member_id'])).fetchone()
             if not current or current['role']!=payload['previous_role']: raise HTTPException(409,'Target role changed since request; submit a new request')
-            c.execute('UPDATE project_members SET role=? WHERE project_id=? AND member_id=?',(payload['new_role'],pid,payload['member_id']))
+            changed=c.execute('UPDATE project_members SET role=? WHERE project_id=? AND member_id=? AND role=?',
+                (payload['new_role'],pid,payload['member_id'],payload['previous_role']))
+            if changed.rowcount!=1: raise HTTPException(409,'Target role changed while approval was being applied')
         stamp=now()
         approval_status='APPROVED' if decision=='APPROVE' else 'REJECTED'
-        c.execute('UPDATE project_approvals SET status=?,decided_by=?,decision_reason=?,decided_at=? WHERE id=? AND status=?',(approval_status,a['id'],reason,stamp,approval_id,'PENDING'))
+        changed=c.execute('UPDATE project_approvals SET status=?,decided_by=?,decision_reason=?,decided_at=? WHERE id=? AND status=?',
+            (approval_status,a['id'],reason,stamp,approval_id,'PENDING'))
+        if changed.rowcount!=1: raise HTTPException(409,'Approval was already decided')
         event(c,'project.role_change.'+('approved' if decision=='APPROVE' else 'rejected'),a['id'],None,{'approval_id':approval_id,'project_id':pid,**payload,'decision_reason':reason},tenant_override=row['tenant_id'])
         return {'approval_id':approval_id,'status':approval_status,'member_id':payload['member_id'],'role':payload['new_role'] if decision=='APPROVE' else payload['previous_role']}
 
