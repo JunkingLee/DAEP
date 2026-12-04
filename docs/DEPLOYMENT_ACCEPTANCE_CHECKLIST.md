@@ -28,9 +28,9 @@
 - Production Compose 配置与启动检查。
 
 最近一次基线：
-- 最新代码与备份安全验证 Run：[47294921816](https://github.com/JunkingLee/DAEP/actions/runs/47294921816)，HEAD `6bfe0586da1d46d75bca417de50395cc6ea8cfed`，八个 Job 全部成功；包含 PostgreSQL 17 迁移、备份最小权限、完整备份恢复、备份失败清理/校验/权限/时间戳冲突回归。
-- 前一轮数据库备份权限验证 Run：[47293997185](https://github.com/JunkingLee/DAEP/actions/runs/47293997185)，HEAD `c07150bead26a234237859c0deb19649c45d4d9c`，八个 Job 全部成功。
-- 上述结果证明 CI 环境中的自动化检查通过，不证明真实 OIDC Provider、外部 Agent Runtime、生产网络、密钥管理或实际 Worker 部署已验收。
+- 最新代码与备份安全验证 Run：[47295183242](https://github.com/JunkingLee/DAEP/actions/runs/47295183242)，HEAD `35e597d93be9f3dc16d6c9268390b6ba612506b9`，八个 Job 全部成功；覆盖 PostgreSQL 17 迁移、专用备份角色权限、完整备份恢复，以及备份失败清理、成功校验、文件权限和时间戳冲突回归。
+- 前一轮备份脚本原子发布验证 Run：[47294921816](https://github.com/JunkingLee/DAEP/actions/runs/47294921816)，HEAD `6bfe0586da1d46d75bca417de50395cc6ea8cfed`，八个 Job 全部成功。
+- 上述结果证明 CI 环境中的自动化检查通过，不证明真实 OIDC Provider、外部 Agent Runtime、生产网络、密钥管理、异地不可变备份或真实恢复演练已验收。
 
 ## 3. 部署配置与基础设施
 
