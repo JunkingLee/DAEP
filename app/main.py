@@ -889,8 +889,22 @@ def get_agent_task_execution_policy(task_id:str,authorization:str=Header(None)):
         raise HTTPException(403,'Member authentication required')
     with conn() as c:
         begin_serialized_write(c)
+        pid=task_project(c,task_id)
+        if not pid:
+            raise HTTPException(404,'Task not found')
+        # Keep the same lock order as project unbinding and task assignment:
+        # binding row first, then Task row. This prevents a new grant from
+        # being created after the Agent has been unbound.
+        binding_lock_sql="""SELECT id FROM agent_project_bindings
+            WHERE project_id=? AND agent_id=? AND status='ACTIVE'"""
+        if DATABASE_URL.startswith(('postgresql://','postgres://')):
+            binding_lock_sql += " FOR UPDATE"
+        if not c.execute(binding_lock_sql,(pid,agent_id)).fetchone():
+            raise HTTPException(409,'Agent must be actively bound to this project before authorization')
         _lock_agent_policy_task(c,task_id)
         task=_grant_task_context(c,task_id,a)
+        if task['project_id']!=pid:
+            raise HTTPException(409,'Task project changed during Agent authorization')
         policy=_ensure_agent_task_policy(c,task,a['id'])
         return _agent_policy_payload(policy)
 
