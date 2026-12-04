@@ -1012,6 +1012,7 @@ def list_my_agent_task_grants(authorization:str=Header(None)):
             (a.get('tenant_id','tenant-default'),a['id'])).fetchall()
         stamp=now()
         return {'items':[{**dict(row),'scope':json.loads(row['scope_json']),
+            'permanent':str(row['expires_at']).startswith('9999-12-31'),
             'effective_status':_grant_effective_status(row,stamp)} for row in rows]}
 
 @app.get('/api/v1/tasks/{task_id}/agent-grants')
@@ -1031,6 +1032,7 @@ def list_task_agent_grants(task_id:str,authorization:str=Header(None)):
             (task['project_tenant_id'],task_id,a['id'])).fetchall()
         stamp=now()
         return {'task_id':task_id,'items':[{**dict(row),'scope':json.loads(row['scope_json']),
+            'permanent':str(row['expires_at']).startswith('9999-12-31'),
             'effective_status':_grant_effective_status(row,stamp)} for row in rows]}
 
 @app.delete('/api/v1/agent-grants/{grant_id}')
@@ -1099,7 +1101,8 @@ def list_my_agent_task_grants_inbox(authorization:str=Header(None)):
             ORDER BY g.created_at DESC LIMIT 200""",
             (a.get('tenant_id','tenant-default'),a['agent_id'],stamp)).fetchall()
         return {'agent_id':a['agent_id'],'items':[{**dict(row),
-            'scope':json.loads(row['scope_json'])} for row in rows]}
+            'scope':json.loads(row['scope_json']),
+            'permanent':str(row['expires_at']).startswith('9999-12-31')} for row in rows]}
 
 @app.post('/api/v1/agent-grants/{grant_id}/accept')
 def accept_agent_task_grant(grant_id:str,authorization:str=Header(None)):
