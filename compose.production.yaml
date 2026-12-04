@@ -28,10 +28,12 @@ services:
         python -c "import app.main as m; m.bootstrap()"
         alembic upgrade head
         python deploy/postgres/finalize-roles.py
+        python deploy/postgres/ensure-backup-role.py
     environment:
       DAEP_ADMIN_TOKEN: ${DAEP_ADMIN_TOKEN:?Set DAEP_ADMIN_TOKEN}
       DATABASE_URL: postgresql://daep_bootstrap:${DAEP_POSTGRES_PASSWORD}@postgres:5432/daep
       DAEP_PRIVILEGED_DATABASE_URL: postgresql://daep_bootstrap:${DAEP_POSTGRES_PASSWORD}@postgres:5432/daep
+      DAEP_BACKUP_DB_PASSWORD: ${DAEP_BACKUP_DB_PASSWORD:?Set DAEP_BACKUP_DB_PASSWORD}
     depends_on:
       postgres:
         condition: service_healthy
