@@ -1088,6 +1088,33 @@ BEGIN
   EXCEPTION WHEN check_violation THEN
     NULL;
   END;
+  BEGIN
+    INSERT INTO agent_tokens(id,agent_id,tenant_id,token_hash,status,created_at)
+    VALUES ('rls-agent-token-cross-tenant','rls-agent-identity-a','tenant-b','hash-cross-tenant','ACTIVE',now()::text);
+    RAISE EXCEPTION 'Agent token accepted a tenant different from its Agent';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO agent_project_bindings(project_id,agent_id,tenant_id,role,work_function,status,created_at,updated_at)
+    VALUES ('rls-probe-a','rls-agent-identity-a','tenant-b','member','developer','ACTIVE',now()::text,now()::text);
+    RAISE EXCEPTION 'Agent project binding accepted a foreign tenant';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO agent_task_assignments(
+      id,task_id,project_id,agent_id,tenant_id,assigned_by_member_id,status,created_at,updated_at
+    ) VALUES (
+      'rls-agent-assignment-cross-project','rls-task-a','rls-probe-b','rls-agent-identity-a',
+      'tenant-a','rls-member-a','ASSIGNED',now()::text,now()::text
+    );
+    RAISE EXCEPTION 'Agent assignment accepted a task from a different project';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
 END
 $;
 
