@@ -1,0 +1,283 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>任务详情与交付证据 — DAEP Control Plane</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#166534',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#92400E',
+        'light-primary': '#2563EB',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#1D4ED8',
+        'light-on-primary-container': '#EFF6FF',
+        'light-secondary': '#7C3AED',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#F3E8FF',
+        'light-on-secondary-container': '#6B21A8',
+        'light-tertiary': '#943700',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#BC4800',
+        'light-on-tertiary-container': '#FFEDE6',
+        'light-error': '#DC2626',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFE4E6',
+        'light-on-error-container': '#BE123C',
+        'light-background': '#F8FAFC',
+        'light-on-background': '#1E293B',
+        'light-surface': '#F8FAFC',
+        'light-surface-dim': '#E2E8F0',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F1F5F9',
+        'light-surface-container': '#EEF2F6',
+        'light-surface-container-high': '#E2E8F0',
+        'light-surface-container-highest': '#CBD5E1',
+        'light-on-surface': '#1E293B',
+        'light-surface-variant': '#E2E8F0',
+        'light-on-surface-variant': '#475569',
+        'light-outline': '#64748B',
+        'light-outline-variant': '#E2E8F0',
+        'light-inverse-surface': '#1E293B',
+        'light-inverse-on-surface': '#F8FAFC',
+        'light-inverse-primary': '#93C5FD',
+        'dark-primary': '#B7C4FF',
+        'dark-on-primary': '#002682',
+        'dark-primary-container': '#1D4ED8',
+        'dark-on-primary-container': '#CAD3FF',
+        'dark-secondary': '#6CD3F7',
+        'dark-on-secondary': '#003543',
+        'dark-secondary-container': '#269DBE',
+        'dark-on-secondary-container': '#001F29',
+        'dark-tertiary': '#FFB59C',
+        'dark-on-tertiary': '#5C1900',
+        'dark-tertiary-container': '#A73400',
+        'dark-on-tertiary-container': '#FFC9B7',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#11131B',
+        'dark-on-background': '#E2E1ED',
+        'dark-surface': '#11131B',
+        'dark-surface-dim': '#11131B',
+        'dark-surface-bright': '#373942',
+        'dark-surface-container-lowest': '#0C0E16',
+        'dark-surface-container-low': '#1A1B23',
+        'dark-surface-container': '#1E1F27',
+        'dark-surface-container-high': '#282932',
+        'dark-surface-container-highest': '#33343D',
+        'dark-on-surface': '#E2E1ED',
+        'dark-surface-variant': '#434655',
+        'dark-on-surface-variant': '#C4C5D7',
+        'dark-outline': '#8E90A0',
+        'dark-outline-variant': '#434655',
+        'dark-inverse-surface': '#E2E1ED',
+        'dark-inverse-on-surface': '#2E3039',
+        'dark-inverse-primary': '#2151DA',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '10px',
+        'lg': '12px',
+        'xl': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'headline': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'title': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'body': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'label': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.35px', fontWeight: '600' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'headline-md': ['18px', { lineHeight: '26px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '500' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.25px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '200ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-light-surface-container text-light-on-surface font-body antialiased">
+  <main class="min-h-[1024px] flex items-center justify-center p-6 bg-light-surface-container" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <!-- Modal Dialog -->
+      <section role="dialog" aria-modal="true" aria-labelledby="modal-task-evidence-title" class="w-full max-w-[780px] bg-light-surface-container-lowest border border-light-outline-variant rounded-lg flex flex-col overflow-hidden">
+        <!-- Modal Header -->
+        <header class="px-6 py-4 border-b border-light-outline-variant flex items-center justify-between gap-4">
+          <div class="flex items-center gap-3">
+            <div class="w-9 h-9 rounded bg-light-surface-container-low border border-light-outline-variant text-light-primary flex items-center justify-center">
+              <span class="material-symbols-outlined text-[20px]" aria-hidden="true">fact_check</span>
+            </div>
+            <div>
+              <div class="flex items-center gap-2.5">
+                <h1 id="modal-task-evidence-title" class="font-headline text-headline-md text-light-on-surface" data-design-text-token="headline-md">WP-208 Outbox 租约失效自动恢复</h1>
+                <span data-component-id="badge-warning" data-component-type="badge" data-component-variant="warning" role="status" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-warning-container text-on-warning-container">
+                  <span class="material-symbols-outlined text-[14px]" aria-hidden="true">pending</span>
+                  <span class="font-label text-label-sm" data-design-text-token="label-sm">待评审</span>
+                </span>
+              </div>
+              <p class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">所属需求：REQ-041 可靠消息投递与恢复 · 责任人：陈思源 · codex-local-02</p>
+            </div>
+          </div>
+          <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="关闭弹窗" class="inline-flex items-center justify-center w-9 h-9 rounded bg-light-surface-container-lowest text-light-on-surface-variant border border-light-outline-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+          </button>
+        </header>
+
+        <!-- Modal Body -->
+        <div class="p-6 flex flex-col gap-5">
+          <!-- Summary Metrics -->
+          <div class="grid grid-cols-3 gap-4">
+            <div class="p-3.5 rounded bg-light-surface-container-low border border-light-outline-variant flex flex-col gap-1">
+              <span class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">最新交付版本</span>
+              <span class="font-mono text-title-md text-light-on-surface tabular-nums" data-design-text-token="title-md">v2 · sha:8f3a1c2</span>
+            </div>
+            <div class="p-3.5 rounded bg-light-surface-container-low border border-light-outline-variant flex flex-col gap-1">
+              <span class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">单元测试覆盖率</span>
+              <span class="font-headline text-title-md text-success tabular-nums" data-design-text-token="title-md">94.6% (达标)</span>
+            </div>
+            <div class="p-3.5 rounded bg-light-surface-container-low border border-light-outline-variant flex flex-col gap-1">
+              <span class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">失败用例 / 门禁</span>
+              <span class="font-headline text-title-md text-light-on-surface tabular-nums" data-design-text-token="title-md">0 失败 · 3 项通过</span>
+            </div>
+          </div>
+
+          <!-- Artifact Version & Quality Gate -->
+          <div class="flex flex-col gap-2.5">
+            <h2 class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">交付物版本与门禁校验</h2>
+            <div class="rounded border border-light-outline-variant divide-y divide-light-outline-variant">
+              <div class="px-4 py-3 flex items-center justify-between gap-4 bg-light-surface-container-lowest">
+                <div class="flex flex-col gap-0.5">
+                  <div class="flex items-center gap-2">
+                    <span class="font-mono text-mono-sm text-light-primary" data-design-text-token="mono-sm">v2 · git_commit</span>
+                    <span class="font-mono text-mono-sm text-light-on-surface-variant" data-design-text-token="mono-sm">sha:8f3a1c2e9d</span>
+                  </div>
+                  <p class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">实现租约超时扫描器并补充并发抢占锁集成测试</p>
+                </div>
+                <span data-component-id="badge-success" data-component-type="badge" data-component-variant="success" role="status" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container shrink-0">
+                  <span class="material-symbols-outlined text-[14px]" aria-hidden="true">check_circle</span>
+                  <span class="font-label text-label-sm" data-design-text-token="label-sm">SHA 已校验</span>
+                </span>
+              </div>
+
+              <div class="px-4 py-3 flex items-center justify-between gap-4 bg-light-surface-container-lowest">
+                <div class="flex flex-col gap-0.5">
+                  <span class="font-mono text-mono-sm text-light-primary" data-design-text-token="mono-sm">v2 · test_report</span>
+                  <p class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">pytest tests/outbox/test_lease_recovery.py · 28 passed, 0 failed</p>
+                </div>
+                <span data-component-id="badge-success" data-component-type="badge" data-component-variant="success" role="status" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container shrink-0">
+                  <span class="material-symbols-outlined text-[14px]" aria-hidden="true">check_circle</span>
+                  <span class="font-label text-label-sm" data-design-text-token="label-sm">门禁通过</span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Collaboration Event Timeline -->
+          <div class="flex flex-col gap-2.5">
+            <h2 class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">协作与审计时间线</h2>
+            <div class="p-4 rounded bg-light-surface-container-low border border-light-outline-variant flex flex-col gap-3">
+              <div class="flex items-center justify-between gap-4">
+                <div class="flex items-center gap-2">
+                  <span class="w-2 h-2 rounded-full bg-light-primary"></span>
+                  <span class="font-label text-label-lg text-light-on-surface" data-design-text-token="label-lg">codex-local-02 提交交付物 v2 并流转至待评审</span>
+                </div>
+                <span class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums" data-design-text-token="mono-sm">18:10</span>
+              </div>
+              <div class="flex items-center justify-between gap-4">
+                <div class="flex items-center gap-2">
+                  <span class="w-2 h-2 rounded-full bg-light-secondary"></span>
+                  <span class="font-label text-label-lg text-light-on-surface" data-design-text-token="label-lg">质量门禁引擎完成不可变快照校验（覆盖率 94.6%）</span>
+                </div>
+                <span class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums" data-design-text-token="mono-sm">18:11</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Review Comment -->
+          <div class="flex flex-col gap-1.5">
+            <label for="review-comment" class="font-label text-label-lg text-light-on-surface" data-design-text-token="label-lg">Reviewer 审核意见</label>
+            <input id="review-comment" type="text" placeholder="输入通过说明或退回修改原因（退回时必填）" class="w-full rounded bg-light-surface-container-lowest border border-light-outline-variant px-3 py-2 font-body text-body-sm text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary">
+          </div>
+        </div>
+
+        <!-- Modal Footer -->
+        <footer class="px-6 py-4 bg-light-surface-container-low border-t border-light-outline-variant flex items-center justify-between gap-4">
+          <span class="font-mono text-mono-sm text-light-on-surface-variant" data-design-text-token="mono-sm">确认审核后即可关闭任务</span>
+          <div class="flex items-center gap-3">
+            <button data-component-id="button-danger" data-component-type="button" data-component-variant="danger" type="button" class="inline-flex items-center justify-center gap-2 px-4 py-2 rounded bg-light-error-container text-light-on-error-container border border-light-outline-variant hover:opacity-90 transition-colors duration-state-change">
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">退回修改</span>
+            </button>
+            <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="inline-flex items-center justify-center gap-2 px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">verified</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">审核通过</span>
+            </button>
+          </div>
+        </footer>
+      </section>
+  </main>
+
+
+</body></html>

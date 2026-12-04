@@ -1,0 +1,244 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>项目交付质量策略 — DAEP Control Plane</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#166534',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#92400E',
+        'light-primary': '#2563EB',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#1D4ED8',
+        'light-on-primary-container': '#EFF6FF',
+        'light-secondary': '#7C3AED',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#F3E8FF',
+        'light-on-secondary-container': '#6B21A8',
+        'light-tertiary': '#943700',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#BC4800',
+        'light-on-tertiary-container': '#FFEDE6',
+        'light-error': '#DC2626',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFE4E6',
+        'light-on-error-container': '#BE123C',
+        'light-background': '#F8FAFC',
+        'light-on-background': '#1E293B',
+        'light-surface': '#F8FAFC',
+        'light-surface-dim': '#E2E8F0',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F1F5F9',
+        'light-surface-container': '#EEF2F6',
+        'light-surface-container-high': '#E2E8F0',
+        'light-surface-container-highest': '#CBD5E1',
+        'light-on-surface': '#1E293B',
+        'light-surface-variant': '#E2E8F0',
+        'light-on-surface-variant': '#475569',
+        'light-outline': '#64748B',
+        'light-outline-variant': '#E2E8F0',
+        'light-inverse-surface': '#1E293B',
+        'light-inverse-on-surface': '#F8FAFC',
+        'light-inverse-primary': '#93C5FD',
+        'dark-primary': '#B7C4FF',
+        'dark-on-primary': '#002682',
+        'dark-primary-container': '#1D4ED8',
+        'dark-on-primary-container': '#CAD3FF',
+        'dark-secondary': '#6CD3F7',
+        'dark-on-secondary': '#003543',
+        'dark-secondary-container': '#269DBE',
+        'dark-on-secondary-container': '#001F29',
+        'dark-tertiary': '#FFB59C',
+        'dark-on-tertiary': '#5C1900',
+        'dark-tertiary-container': '#A73400',
+        'dark-on-tertiary-container': '#FFC9B7',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#11131B',
+        'dark-on-background': '#E2E1ED',
+        'dark-surface': '#11131B',
+        'dark-surface-dim': '#11131B',
+        'dark-surface-bright': '#373942',
+        'dark-surface-container-lowest': '#0C0E16',
+        'dark-surface-container-low': '#1A1B23',
+        'dark-surface-container': '#1E1F27',
+        'dark-surface-container-high': '#282932',
+        'dark-surface-container-highest': '#33343D',
+        'dark-on-surface': '#E2E1ED',
+        'dark-surface-variant': '#434655',
+        'dark-on-surface-variant': '#C4C5D7',
+        'dark-outline': '#8E90A0',
+        'dark-outline-variant': '#434655',
+        'dark-inverse-surface': '#E2E1ED',
+        'dark-inverse-on-surface': '#2E3039',
+        'dark-inverse-primary': '#2151DA',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '10px',
+        'lg': '12px',
+        'xl': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'headline': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'title': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'body': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'label': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.35px', fontWeight: '600' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'headline-md': ['18px', { lineHeight: '26px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '500' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.25px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '200ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-light-surface-container text-light-on-surface font-body antialiased">
+  <main class="min-h-[1024px] flex items-center justify-center p-6 bg-light-surface-container" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <section role="dialog" aria-modal="true" aria-labelledby="modal-quality-policy-title" class="w-full max-w-[700px] bg-light-surface-container-lowest border border-light-outline-variant rounded-lg flex flex-col overflow-hidden">
+      <!-- Modal Header -->
+      <header class="px-6 py-4 border-b border-light-outline-variant flex items-center justify-between gap-4">
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 rounded bg-light-on-primary-container text-light-primary flex items-center justify-center">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">policy</span>
+          </div>
+          <div>
+            <h1 id="modal-quality-policy-title" class="font-headline text-headline-md text-light-on-surface" data-design-text-token="headline-md">项目交付质量策略</h1>
+            <p class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">配置 Work Package 提交时的自动门禁阈值与强制证据要求</p>
+          </div>
+        </div>
+        <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="关闭弹窗" class="inline-flex items-center justify-center w-9 h-9 rounded bg-light-surface-container-lowest text-light-on-surface-variant border border-light-outline-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+        </button>
+      </header>
+
+      <!-- Modal Body -->
+      <form class="p-6 flex flex-col gap-5">
+        <div class="px-4 py-3 rounded bg-light-surface-container-low border border-light-outline-variant flex items-start gap-2.5">
+          <span class="material-symbols-outlined text-[18px] text-light-primary mt-0.5" aria-hidden="true">info</span>
+          <p class="font-body text-body-sm text-light-on-surface-variant text-balance" data-design-text-token="body-sm">
+            规则在交付物提交时生成不可变快照；后续调整仅作用于新提交版本，不追溯改变历史版本。
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="flex flex-col gap-1.5">
+            <label for="qp-coverage" class="font-label text-label-lg text-light-on-surface" data-design-text-token="label-lg">最低测试覆盖率（%）</label>
+            <input id="qp-coverage" type="number" value="85.0" class="w-full rounded bg-light-surface-container-lowest border border-light-outline-variant px-3 py-2 font-mono text-body-md text-light-on-surface tabular-nums focus:border-light-primary focus:ring-1 focus:ring-light-primary">
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <label for="qp-failed" class="font-label text-label-lg text-light-on-surface" data-design-text-token="label-lg">最大允许失败用例数</label>
+            <input id="qp-failed" type="number" value="0" class="w-full rounded bg-light-surface-container-lowest border border-light-outline-variant px-3 py-2 font-mono text-body-md text-light-on-surface tabular-nums focus:border-light-primary focus:ring-1 focus:ring-light-primary">
+          </div>
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+          <label for="qp-types" class="font-label text-label-lg text-light-on-surface" data-design-text-token="label-lg">必需交付物类型（逗号分隔）</label>
+          <input id="qp-types" type="text" value="git_commit, test_report" class="w-full rounded bg-light-surface-container-lowest border border-light-outline-variant px-3 py-2 font-mono text-body-sm text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary">
+        </div>
+
+        <div class="flex flex-wrap items-center gap-6 p-3.5 rounded bg-light-surface-container-low border border-light-outline-variant">
+          <label class="inline-flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked class="rounded border-light-outline-variant text-light-primary focus:ring-light-primary">
+            <span class="font-body text-body-sm text-light-on-surface" data-design-text-token="body-sm">所有交付物必须提供有效 Commit SHA</span>
+          </label>
+          <label class="inline-flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked class="rounded border-light-outline-variant text-light-primary focus:ring-light-primary">
+            <span class="font-body text-body-sm text-light-on-surface" data-design-text-token="body-sm">必须提交自动化测试报告</span>
+          </label>
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+          <label for="qp-stages" class="font-label text-label-lg text-light-on-surface" data-design-text-token="label-lg">按 Workflow 阶段覆盖规则（JSON）</label>
+          <textarea id="qp-stages" rows="4" class="w-full rounded bg-light-surface-container-low border border-light-outline-variant px-3 py-2 font-mono text-mono-sm text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary">{
+  &#34;TEST&#34;: { &#34;min_coverage_percent&#34;: 90 },
+  &#34;REVIEW&#34;: { &#34;max_failed_tests&#34;: 0 }
+}</textarea>
+        </div>
+      </form>
+
+      <!-- Modal Footer -->
+      <footer class="px-6 py-4 bg-light-surface-container-low border-t border-light-outline-variant flex items-center justify-between gap-4">
+        <span class="font-mono text-mono-sm text-light-on-surface-variant" data-design-text-token="mono-sm">仅 Owner 与 Manager 可修改门禁策略</span>
+        <div class="flex items-center gap-3">
+          <button data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" class="inline-flex items-center justify-center gap-2 px-4 py-2 rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant hover:bg-light-surface-container-low transition-colors duration-state-change">
+            <span class="font-label text-label-lg" data-design-text-token="label-lg">取消</span>
+          </button>
+          <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="inline-flex items-center justify-center gap-2 px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>
+            <span class="font-label text-label-lg" data-design-text-token="label-lg">保存质量策略</span>
+          </button>
+        </div>
+      </footer>
+    </section>
+  </main>
+
+
+</body></html>
