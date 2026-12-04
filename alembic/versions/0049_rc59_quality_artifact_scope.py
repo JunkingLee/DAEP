@@ -35,7 +35,7 @@ def _install_guard(function_name, trigger_name, table_name, columns, body):
     """)
     op.execute(f"REVOKE ALL ON FUNCTION public.{function_name}() FROM PUBLIC")
     op.execute(f"""
-        DO $
+        DO $$
         BEGIN
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'daep_runtime') THEN
                 GRANT EXECUTE ON FUNCTION public.{function_name}() TO daep_runtime;
@@ -44,7 +44,7 @@ def _install_guard(function_name, trigger_name, table_name, columns, body):
                 GRANT EXECUTE ON FUNCTION public.{function_name}() TO daep_privileged_login;
             END IF;
         END
-        $;
+        $$;
     """)
 
 
