@@ -308,7 +308,7 @@ def test_execution_grant_is_revoked_when_member_is_disabled_after_agent_was_alre
     import app.main as main_module
 
     ensure_agent_schema(main_module.conn)
-    _, _, owner_token, task_id = setup_project_task()
+    _, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
 
     created = client.post("/api/v1/agents", headers=owner_headers, json={
