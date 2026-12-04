@@ -105,12 +105,15 @@
 | OPS-01 | 日志脱敏 | 检查 API、Worker、反向代理日志，不包含密码、Token、Cookie、Authorization Header 或敏感请求体 | 待执行 |
 | OPS-02 | 审计完整性 | 对 Grant 创建、接受、续期、撤销、过期及 Proposal 决策执行操作；确认审计记录包含正确主体、目标、Tenant、Task 和时间 | 待执行 |
 | OPS-03 | 权限负向测试 | 对关键 Member / Agent / Worker API 执行未认证、错误身份、跨租户、错误 Owner 和过期 Grant 请求，均按预期拒绝 | 待执行 |
-| OPS-04 | 备份 | 核实并留存批准的 RPO/RTO、备份频率/保留策略、静态与传输加密、KMS 密钥访问/轮换、最小权限、异地不可变副本、调度与失败告警证据；仅有本地 dump/checksum 不算通过 | 待执行 |
+| OPS-04 | 备份 | 核实批准的 RPO/RTO、加密/密钥、异地不可变副本、保留/告警；确认专用备份身份及其权限边界。当前 Compose 备份路径使用 daep_bootstrap 超级用户，未完成专用身份改造与 PostgreSQL 集成验证前不得宣称最小权限或 PASS | 待执行 |
 | OPS-05 | 恢复演练 | 在隔离环境执行一次备份恢复，验证 API、用户、Task、Grant、消息与审计数据可用 | 待执行 |
 | OPS-06 | 监控告警 | 为 API 错误率、Worker 停滞、Outbox DEAD、数据库容量与连接耗尽设置告警并验证告警可达 | 待执行 |
 
 
 OPS-04 补充：仓库的 `scripts/backup_postgres.sh` 目前只生成 dump、globals SQL 和 SHA-256 sidecar，并设置本机文件权限；加密、异地复制、不可变存储、保留清理、调度和告警必须由部署/备份平台落实。详细控制要求见 `docs/RC9_PRODUCTION_BACKUP_RESTORE_DRILL.md` 的“生产备份保护策略（OPS-04）”。
+
+
+OPS-04 权限边界补充：当前 `scripts/backup_postgres.sh` 在 Compose 模式下通过 `POSTGRES_USER` 执行 dump 与 globals 导出；生产配置的 `POSTGRES_USER` 为 `daep_bootstrap`，其首次初始化身份是 PostgreSQL 超级用户。该路径属于受控高权限运维操作，不是最小权限备份。详见 `docs/RC9_PRODUCTION_BACKUP_RESTORE_DRILL.md` 的“备份数据库身份与权限边界（重要）”。
 
 ## 9. 验收记录模板
 
