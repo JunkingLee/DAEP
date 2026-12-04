@@ -113,7 +113,7 @@
 OPS-04 补充：仓库的 `scripts/backup_postgres.sh` 目前只生成 dump、globals SQL 和 SHA-256 sidecar，并设置本机文件权限；加密、异地复制、不可变存储、保留清理、调度和告警必须由部署/备份平台落实。详细控制要求见 `docs/RC9_PRODUCTION_BACKUP_RESTORE_DRILL.md` 的“生产备份保护策略（OPS-04）”。
 
 
-OPS-04 权限边界补充：当前代码已通过专用 `daep_backup` 角色执行 Compose/直连备份；该角色为 NOSUPERUSER、NOCREATEDB、NOCREATEROLE、NOREPLICATION、BYPASSRLS，仅授予 pg_read_all_data 与 DAEP 数据库连接权限。globals 导出使用 `--no-role-passwords`。PostgreSQL 17 CI 已覆盖基本权限与租户数据完整性；生产 Secret 注入、备份平台控制和真实恢复演练仍待验收。详见 `docs/RC9_PRODUCTION_BACKUP_RESTORE_DRILL.md`。
+OPS-04 权限边界补充：当前代码已通过专用 `daep_backup` 角色执行 Compose/直连备份；该角色为 NOSUPERUSER、NOCREATEDB、NOCREATEROLE、NOREPLICATION、BYPASSRLS，不加入 `pg_read_all_data` 等集群级预定义数据角色，仅在 DAEP 数据库的 public schema 获得备份所需 SELECT 权限，并为 `daep_bootstrap` 后续创建的表/序列配置默认 SELECT。PostgreSQL 17 CI 覆盖租户数据完整性和跨数据库读取隔离；生产 Secret 注入、备份平台控制和真实恢复演练仍待验收。详见 `docs/RC9_PRODUCTION_BACKUP_RESTORE_DRILL.md`。
 
 ## 9. 验收记录模板
 
