@@ -217,6 +217,89 @@ def main():
         assert recovered["lease_owner"] is None and recovered["lease_token"] is None, recovered
         assert recovered["attempts"] == 3, recovered
 
+
+        # Concurrent Collaboration Grant renewal and revocation must serialize
+        # on the Task row. The only valid terminal state is REVOKED.
+        lifecycle_agent = _ok(client.post(
+            "/api/v1/agents", headers=owner_headers,
+            json={"name": "SEC10 collaboration race Agent", "description": "renew vs revoke"},
+        ))
+        lifecycle_grant = _ok(client.post(
+            f"/api/v1/tasks/{task['id']}/collaboration-grants",
+            headers=owner_headers,
+            json={"agent_id": lifecycle_agent["agent"]["id"], "scopes": ["session.read"]},
+        ))
+        lifecycle_id = lifecycle_grant["id"]
+        renew_response, revoke_collaboration_response = _race(
+            lambda: client.post(
+                f"/api/v1/collaboration-grants/{lifecycle_id}/renew",
+                headers=owner_headers, json={"expires_in_days": 30},
+            ),
+            lambda: client.request(
+                "DELETE", f"/api/v1/collaboration-grants/{lifecycle_id}",
+                headers=owner_headers, json={"reason": "SEC-10 concurrent revoke"},
+            ),
+        )
+        assert renew_response.status_code in (200, 409), renew_response.text
+        assert revoke_collaboration_response.status_code in (200, 409), revoke_collaboration_response.text
+        with conn() as db:
+            lifecycle_row = db.execute(
+                "SELECT status,revoked_at FROM agent_collaboration_grants WHERE id=?",
+                (lifecycle_id,),
+            ).fetchone()
+            lifecycle_events = db.execute(
+                "SELECT event_type,COUNT(*) n FROM events WHERE payload LIKE ? "
+                "AND event_type IN ('agent.collaboration_grant.renewed',"
+                "'agent.collaboration_grant.revoked','agent.collaboration_grant.expired') "
+                "GROUP BY event_type",
+                (f'%"grant_id": "{lifecycle_id}"%',),
+            ).fetchall()
+        assert lifecycle_row["status"] == "REVOKED", lifecycle_row
+        assert lifecycle_row["revoked_at"] is not None, lifecycle_row
+        lifecycle_counts = {row["event_type"]: row["n"] for row in lifecycle_events}
+        assert lifecycle_counts.get("agent.collaboration_grant.revoked") == 1, lifecycle_counts
+        assert lifecycle_counts.get("agent.collaboration_grant.expired", 0) == 0, lifecycle_counts
+        if renew_response.status_code == 200:
+            assert lifecycle_counts.get("agent.collaboration_grant.renewed") == 1, lifecycle_counts
+        else:
+            assert lifecycle_counts.get("agent.collaboration_grant.renewed", 0) == 0, lifecycle_counts
+
+        # Disabling an Agent Owner must revoke every active Collaboration Grant
+        # and leave a durable audit event before the owner account is disabled.
+        owner_disable_agent = _ok(client.post(
+            "/api/v1/agents", headers=owner_headers,
+            json={"name": "SEC10 owner disable Agent", "description": "owner lifecycle cleanup"},
+        ))
+        owner_disable_grant = _ok(client.post(
+            f"/api/v1/tasks/{task['id']}/collaboration-grants",
+            headers=owner_headers,
+            json={"agent_id": owner_disable_agent["agent"]["id"], "scopes": ["session.read"]},
+        ))
+        disabled_owner = _ok(client.post(
+            f"/api/v1/members/{owner['id']}/disable", headers=ADMIN, json={},
+        ))
+        assert disabled_owner["password_status"] == "DISABLED", disabled_owner
+        with conn() as db:
+            owner_disable_row = db.execute(
+                "SELECT status,revoked_at,revoke_reason FROM agent_collaboration_grants WHERE id=?",
+                (owner_disable_grant["id"],),
+            ).fetchone()
+            owner_disable_agent_row = db.execute(
+                "SELECT status FROM agents WHERE id=?",
+                (owner_disable_agent["agent"]["id"],),
+            ).fetchone()
+            owner_disable_events = db.execute(
+                "SELECT COUNT(*) n FROM events WHERE event_type='agent.collaboration_grant.revoked' "
+                "AND payload LIKE ? AND payload LIKE ?",
+                (f'%"grant_id": "{owner_disable_grant["id"]}"%',
+                 '%Agent owner account disabled%'),
+            ).fetchone()
+        assert owner_disable_row["status"] == "REVOKED", owner_disable_row
+        assert owner_disable_row["revoked_at"] is not None, owner_disable_row
+        assert owner_disable_row["revoke_reason"] == "Agent owner account disabled", owner_disable_row
+        assert owner_disable_agent_row["status"] == "DISABLED", owner_disable_agent_row
+        assert owner_disable_events["n"] == 1, owner_disable_events
+
     print("SEC-10 PostgreSQL Grant, Token and outbox recovery regressions passed")
 
 
