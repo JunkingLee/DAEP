@@ -353,7 +353,7 @@ def test_unbinding_agent_from_project_revokes_execution_grants_and_assignments()
     import app.main as main_module
 
     ensure_agent_schema(main_module.conn)
-    _, project_id, owner_token, task_id = setup_project_task()
+    project_id, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
 
     created = client.post("/api/v1/agents", headers=owner_headers, json={
