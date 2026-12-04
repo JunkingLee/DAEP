@@ -1,5 +1,5 @@
-import hashlib, secrets, uuid, json
-from datetime import datetime, timezone
+import hashlib, secrets, uuid, json, os
+from datetime import datetime, timedelta, timezone
 from fastapi import Header, HTTPException
 
 def now(): return datetime.now(timezone.utc).isoformat()
@@ -103,12 +103,28 @@ def _agent_owner(c, agent_id, a, is_admin):
         raise HTTPException(403,'Agent owner permission required')
     return row
 
+def _agent_token_expiry(timestamp):
+    """Return the default Agent Token expiry; legacy NULL expiries remain valid."""
+    raw_days = os.getenv('DAEP_AGENT_TOKEN_TTL_DAYS', '90')
+    try:
+        ttl_days = int(raw_days)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError('DAEP_AGENT_TOKEN_TTL_DAYS must be a positive integer') from exc
+    if ttl_days <= 0:
+        raise RuntimeError('DAEP_AGENT_TOKEN_TTL_DAYS must be a positive integer')
+    issued_at = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+    if issued_at.tzinfo is None:
+        issued_at = issued_at.replace(tzinfo=timezone.utc)
+    return (issued_at + timedelta(days=ttl_days)).isoformat()
+
+
 def _issue(c, agent_id, timestamp, tenant_id):
     raw=_token()
+    expires_at=_agent_token_expiry(timestamp)
     c.execute("UPDATE agent_tokens SET status='REVOKED',revoked_at=? WHERE agent_id=? AND status='ACTIVE'",(timestamp,agent_id))
     tid='agtok_'+uuid.uuid4().hex
-    c.execute("INSERT INTO agent_tokens(id,agent_id,tenant_id,token_hash,status,created_at) VALUES(?,?,?,?,?,?)",(tid,agent_id,tenant_id,_hash(raw),'ACTIVE',timestamp))
-    return raw,tid
+    c.execute("INSERT INTO agent_tokens(id,agent_id,tenant_id,token_hash,status,created_at,expires_at) VALUES(?,?,?,?,?,?,?)",(tid,agent_id,tenant_id,_hash(raw),'ACTIVE',timestamp,expires_at))
+    return raw,tid,expires_at
 
 def authenticate_agent_token(conn, raw_token):
     if not raw_token or not raw_token.startswith('daep_at_'):
@@ -214,10 +230,10 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
                 raise HTTPException(403,'Active Member account required')
             c.execute("INSERT INTO agents(id,owner_member_id,tenant_id,name,description,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
                       (aid,a['id'],a.get('tenant_id','tenant-default'),body.name,body.description,'ACTIVE',ts,ts))
-            raw,token_id=_issue(c,aid,ts,a.get('tenant_id','tenant-default'))
+            raw,token_id,expires_at=_issue(c,aid,ts,a.get('tenant_id','tenant-default'))
             event(c,'agent.created',a['id'],None,{'agent_id':aid,'name':body.name})
             event(c,'agent.token.issued',a['id'],None,{'agent_id':aid,'token_id':token_id})
-            return {'agent':dict(c.execute("SELECT id,name,description,status,owner_member_id,created_at,updated_at,last_seen_at FROM agents WHERE id=?",(aid,)).fetchone()),'token':raw,'token_id':token_id,'token_once':True}
+            return {'agent':dict(c.execute("SELECT id,name,description,status,owner_member_id,created_at,updated_at,last_seen_at FROM agents WHERE id=?",(aid,)).fetchone()),'token':raw,'token_id':token_id,'expires_at':expires_at,'token_once':True}
 
     @app.get('/api/v1/agents/{agent_id}')
     def get_agent(agent_id: str, authorization: str = Header(default='')):
@@ -312,9 +328,9 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
             begin_serialized_write(c)
             _lock_agent_identity(c, agent_id, a.get('tenant_id','tenant-default'))
             r=_agent_owner(c,agent_id,a,is_admin)
-            raw,token_id=_issue(c,agent_id,now(),r['tenant_id'])
+            raw,token_id,expires_at=_issue(c,agent_id,now(),r['tenant_id'])
             event(c,'agent.token.rotated',a['id'],None,{'agent_id':agent_id,'token_id':token_id})
-            return {'agent_id':agent_id,'token':raw,'token_id':token_id,'token_once':True}
+            return {'agent_id':agent_id,'token':raw,'token_id':token_id,'expires_at':expires_at,'token_once':True}
 
     @app.post('/api/v1/agents/{agent_id}/tokens/revoke')
     def revoke_agent_token(agent_id: str, authorization: str = Header(default='')):
