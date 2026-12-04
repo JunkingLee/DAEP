@@ -1,6 +1,8 @@
 """SEC-10 PostgreSQL regression for durable Task Grant expiration transitions."""
 import os
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -16,6 +18,20 @@ ADMIN = {"Authorization": f"Bearer {os.environ['DAEP_ADMIN_TOKEN']}"}
 def _ok(response, expected=200):
     assert response.status_code == expected, response.text
     return response.json()
+
+
+def _race(left, right):
+    barrier = threading.Barrier(3)
+
+    def run(fn):
+        barrier.wait(timeout=10)
+        return fn()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        left_future = pool.submit(run, left)
+        right_future = pool.submit(run, right)
+        barrier.wait(timeout=10)
+        return left_future.result(timeout=30), right_future.result(timeout=30)
 
 
 def main():
@@ -123,7 +139,39 @@ def main():
         assert collaboration_row["revoked_at"] is None, collaboration_row
         assert collaboration_events["n"] == 1, collaboration_events
 
-    print("SEC-10 PostgreSQL expired Task and Collaboration Grant persistence passed")
+        # Concurrent token rotation and revocation must serialize on the Agent row.
+        token_race_agent = _ok(client.post(
+            "/api/v1/agents", headers=owner_headers,
+            json={"name": "SEC10 token race Agent", "description": "rotation vs revoke"},
+        ))
+        token_race_id = token_race_agent["agent"]["id"]
+        initial_token = token_race_agent["token"]
+        rotate_response, revoke_response = _race(
+            lambda: client.post(f"/api/v1/agents/{token_race_id}/tokens/rotate",
+                                headers=owner_headers, json={}),
+            lambda: client.post(f"/api/v1/agents/{token_race_id}/tokens/revoke",
+                                headers=owner_headers, json={}),
+        )
+        assert rotate_response.status_code == 200, rotate_response.text
+        assert revoke_response.status_code == 200, revoke_response.text
+        rotated_token = rotate_response.json()["token"]
+        with conn() as db:
+            active_tokens = db.execute(
+                "SELECT COUNT(*) n FROM agent_tokens WHERE agent_id=? AND status='ACTIVE'",
+                (token_race_id,),
+            ).fetchone()["n"]
+        assert active_tokens in (0, 1), active_tokens
+        old_token_check = client.get(
+            "/api/v1/mcp/context", headers={"Authorization": f"Bearer {initial_token}"})
+        assert old_token_check.status_code == 401, old_token_check.text
+        rotated_token_check = client.get(
+            "/api/v1/mcp/context", headers={"Authorization": f"Bearer {rotated_token}"})
+        assert rotated_token_check.status_code in (200, 401), rotated_token_check.text
+        assert active_tokens == (1 if rotated_token_check.status_code == 200 else 0), (
+            active_tokens, rotated_token_check.status_code
+        )
+
+    print("SEC-10 PostgreSQL Grant expiry and Agent Token lifecycle regressions passed")
 
 
 if __name__ == "__main__":
