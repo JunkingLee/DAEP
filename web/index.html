@@ -736,10 +736,10 @@ function renderWorkflowDesigner(){
  openModal('Workflow Designer','<div class="wf-designer"><div class="notice">项目级流程编排。系统强制保留 REVIEW 审核阶段和交付 Gate；自定义流转不能绕过权限、交付证据或质量门禁。</div><div class="wf-toolbar"><span class="wf-enabled"><span class="badge green">运行中</span> Workflow 规则校验已启用</span><span class="muted small">'+stages.length+' / 30 个阶段</span><button class="btn secondary" type="button" onclick="openWorkflowTemplatePicker()">模板中心</button><button class="btn secondary" type="button" onclick="openSaveWorkflowTemplate()">保存为模板</button><button class="btn secondary" type="button" onclick="addWorkflowStage()">＋ 新增阶段</button></div><div class="wf-layout"><div class="wf-stage-list"><div class="wf-section-title">阶段列表 <span class="muted small">拖动以外可用上下按钮排序</span></div>'+(cards||'<div class="empty">尚无阶段</div>')+'</div><div class="wf-editor-column">'+editor+'</div></div><div class="wf-preview"><div class="wf-section-title">流程预览 <span class="muted small">按阶段顺序展示；分支关系见节点下方</span></div><div class="wf-graph">'+graph+'</div></div><div class="wf-footer"><span class="muted small">保存前将检查阶段名称、Key、流转目标、终态和系统必需阶段。</span><div class="actions"><button class="btn secondary" type="button" onclick="loadGovernance();closeModal()">取消</button><button class="btn" type="button" onclick="saveWorkflowDesigner()">保存 Workflow</button></div></div></div>');
 }
 function applyWorkflowStageEditor(){
- const stage=workflowConfig?.stages?.find(s=>s.key===workflowDesignerEditingKey);if(!stage)return;
- const name=$('wfEditName')?.value.trim();if(!name){toast('阶段名称不能为空');$('wfEditName')?.focus();return}
+ const stage=workflowConfig?.stages?.find(s=>s.key===workflowDesignerEditingKey);if(!stage)return false;
+ const name=$('wfEditName')?.value.trim();if(!name){toast('阶段名称不能为空');$('wfEditName')?.focus();return false}
  const hours=$('wfEditSla')?.value.trim();let seconds=null;
- if(hours!==''){const n=Number(hours);if(!Number.isFinite(n)||n<0||n>720){toast('SLA 必须在 0 到 720 小时之间');return}if(n>0&&n*3600<300){toast('SLA 最短为 5 分钟');return}seconds=n>0?Math.round(n*3600):null}
+ if(hours!==''){const n=Number(hours);if(!Number.isFinite(n)||n<0||n>720){toast('SLA 必须在 0 到 720 小时之间');return false}if(n>0&&n*3600<300){toast('SLA 最短为 5 分钟');return false}seconds=n>0?Math.round(n*3600):null}
  stage.name=name;stage.approval_role=$('wfEditRole').value;stage.sla_seconds=seconds;
  stage.next_keys=[...document.querySelectorAll('[data-wf-edge]:checked')].map(x=>x.getAttribute('data-wf-edge'));
  const parseJsonArray=id=>{try{const value=JSON.parse($(id)?.value||'[]');if(!Array.isArray(value))throw new Error('必须是 JSON 数组');return value}catch(e){throw new Error($(id)?.previousElementSibling?.textContent+'：'+e.message)}};
@@ -755,6 +755,7 @@ function applyWorkflowStageEditor(){
  stage.node_config=nodeConfig;
  if(stage.key==='DONE')stage.next_keys=[];
  renderWorkflowDesigner();
+ return true;
 }
 function addWorkflowStage(){
  if(!isManager())return;workflowDesignerNormalize();if(workflowConfig.stages.length>=30){toast('最多支持 30 个阶段');return}
@@ -796,7 +797,7 @@ function validateWorkflowDesigner(){
 async function saveWorkflowDesigner(){
  return runUiAction('saveWorkflowDesigner',async()=>{
   const selectionSeq=projectSelectionSeq,projectId=selectedProject;if(!projectId||!isManager())return;
-  if($('wfEditName'))applyWorkflowStageEditor();
+  if($('wfEditName')&&!applyWorkflowStageEditor())return;
   const errors=validateWorkflowDesigner();if(errors.length){toast('Workflow 配置有误：'+errors[0]);return}
   const payload={enabled:true,stages:workflowConfig.stages.map(s=>({...s,order:Number(s.order),next_keys:[...(s.next_keys||[])]}))};
   try{const saved=await api('/api/v1/projects/'+projectId+'/workflow',{method:'PUT',body:JSON.stringify(payload)});if(selectionSeq!==projectSelectionSeq||projectId!==selectedProject)return;workflowConfig=saved.config||payload;closeModal();await loadGovernance();if(selectionSeq===projectSelectionSeq&&projectId===selectedProject)toast('Workflow 已保存，流程配置审计记录已写入')}
