@@ -95,6 +95,13 @@ def upgrade():
                     USING ERRCODE = '23514';
             END IF;
         END LOOP;
+        IF NEW.revoked_by_member_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM public.members m
+             WHERE m.id = NEW.revoked_by_member_id AND m.tenant_id = NEW.tenant_id
+        ) THEN
+            RAISE EXCEPTION 'Task grant revoker does not belong to tenant'
+                USING ERRCODE = '23514';
+        END IF;
         """,
     )
 
