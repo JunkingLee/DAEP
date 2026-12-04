@@ -365,7 +365,7 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
     def unbind_agent(agent_id: str, project_id: str, authorization: str = Header(default='')):
         a=actor(authorization)
         _require_member_actor(a)
-        from app.main import begin_serialized_write, _lock_agent_policy_task
+        from app.main import begin_serialized_write, _lock_agent_policy_task, DATABASE_URL
         with conn() as c:
             begin_serialized_write(c)
             project=c.execute("SELECT tenant_id,status FROM projects WHERE id=?",(project_id,)).fetchone()
