@@ -292,6 +292,8 @@ jobs:
           bash -n scripts/verify_restored_postgres.sh
           python -m py_compile scripts/verify_production_compose.py
           bash -n scripts/production_smoke.sh
+      - name: Verify atomic PostgreSQL backup publication
+        run: bash tests/backup_postgres_atomic_publish.sh
       - name: Build production container
         run: docker build --tag daep:rc24-ci .
       - name: Verify non-root runtime
