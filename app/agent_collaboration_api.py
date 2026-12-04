@@ -19,6 +19,7 @@ COLLABORATION_SCOPES = {
 def register_agent_collaboration_routes(
     app, conn, actor, event, now, begin_serialized_write,
     lock_task, task_context, ensure_policy, database_url, notify_member,
+    lock_member_agent_grants,
 ):
     router = APIRouter()
 
@@ -98,6 +99,7 @@ def register_agent_collaboration_routes(
             raise HTTPException(422, "summary must be a string of at most 4000 characters")
         with conn() as c:
             begin_serialized_write(c)
+            lock_member_agent_grants(c, current["id"])
             lock_task(c, task_id)
             task, session = _member_task_session(c, task_id, current, now())
             if session["status"] == "CLOSED" and status != "CLOSED":

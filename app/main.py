@@ -805,6 +805,18 @@ def _lock_agent_policy_task(c, task_id):
     if not c.execute(sql,(task_id,)).fetchone():
         raise HTTPException(404,'Task not found')
 
+def _lock_member_agent_grants(c, member_id):
+    """Serialize Member disablement with Agent creation and grant authorization.
+
+    Every path that can create an owned Agent or grant acquires this transaction
+    advisory lock before taking any Task row lock. Member disablement follows the
+    same order, then locks all affected Tasks in sorted order before revocation.
+    SQLite write transactions are already serialized by begin_serialized_write.
+    """
+    if DATABASE_URL.startswith(('postgresql://','postgres://')):
+        c.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (member_id,))
+
+
 def _ensure_agent_task_policy(c, task, responsible_member_id, stamp=None, allow_takeover=False):
     stamp=stamp or now()
     c.execute("""INSERT INTO agent_task_execution_policies
@@ -892,6 +904,7 @@ def get_agent_task_execution_policy(task_id:str,authorization:str=Header(None)):
         raise HTTPException(403,'Member authentication required')
     with conn() as c:
         begin_serialized_write(c)
+        _lock_member_agent_grants(c,a['id'])
         _lock_agent_policy_task(c,task_id)
         task=_grant_task_context(c,task_id,a)
         policy=_ensure_agent_task_policy(c,task,a['id'])
@@ -1465,12 +1478,33 @@ def disable_member(member_id:str,authorization:str=Header(None)):
     if not is_admin(a): raise HTTPException(403,'Platform administrator required')
     if member_id==a['id']: raise HTTPException(409,'The active platform administrator cannot disable their own account')
     with conn() as c:
+        begin_serialized_write(c)
+        # Lock order is Member advisory lock -> sorted Task row locks. Grant
+        # creation takes the same advisory lock before its Task row lock.
+        _lock_member_agent_grants(c,member_id)
         target=c.execute('SELECT tenant_id FROM members WHERE id=?',(member_id,)).fetchone()
         if not target: raise HTTPException(404,'Member not found')
+        owned_agents=c.execute("SELECT id FROM agents WHERE owner_member_id=? AND tenant_id=? ORDER BY id",
+            (member_id,target['tenant_id'])).fetchall()
+        affected_tasks=c.execute("""SELECT task_id FROM agent_task_assignments
+                WHERE agent_id IN (SELECT id FROM agents WHERE owner_member_id=? AND tenant_id=?)
+                  AND status IN ('ASSIGNED','ACCEPTED')
+            UNION SELECT task_id FROM agent_task_grants
+                WHERE agent_id IN (SELECT id FROM agents WHERE owner_member_id=? AND tenant_id=?)
+                  AND status IN ('AUTHORIZED','ACCEPTED')
+            UNION SELECT task_id FROM agent_collaboration_grants
+                WHERE agent_id IN (SELECT id FROM agents WHERE owner_member_id=? AND tenant_id=?)
+                  AND status IN ('AUTHORIZED','ACCEPTED')
+            ORDER BY task_id""",
+            (member_id,target['tenant_id'],member_id,target['tenant_id'],member_id,target['tenant_id'])).fetchall()
+        for task_row in affected_tasks:
+            _lock_agent_policy_task(c,task_row['task_id'])
+        # Re-read after all locks: a grant operation that held the advisory lock
+        # first must have committed before this point and is included above.
+        owned_agents=c.execute("SELECT id FROM agents WHERE owner_member_id=? AND tenant_id=? ORDER BY id",
+            (member_id,target['tenant_id'])).fetchall()
         stamp=now()
         c.execute("UPDATE members SET password_status='DISABLED',token_status='REVOKED',token_revoked_at=? WHERE id=?",(stamp,member_id))
-        owned_agents=c.execute("SELECT id FROM agents WHERE owner_member_id=? AND tenant_id=?",
-            (member_id,target['tenant_id'])).fetchall()
         for agent_row in owned_agents:
             agent_id=agent_row['id']
             c.execute("UPDATE agents SET status='DISABLED',updated_at=? WHERE id=?",(stamp,agent_id))
@@ -4734,13 +4768,14 @@ def event(c,typ,member,task,payload,key=None,tenant_override=None):
         c.execute('INSERT INTO events(id,event_type,actor_member_id,task_id,payload,created_at,idempotency_key,tenant_id) VALUES(?,?,?,?,?,?,?,?)',(eid,typ,actor_member_id,task,payload_json,now(),key,tenant))
     return eid
 
-register_agent_routes(app, conn, actor, is_admin, require_project_access, event, now)
+register_agent_routes(app, conn, actor, is_admin, require_project_access, event, now,
+                      begin_serialized_write, _lock_member_agent_grants)
 
 from app.agent_collaboration_api import register_agent_collaboration_routes
 register_agent_collaboration_routes(
     app, conn, actor, event, now, begin_serialized_write,
     _lock_agent_policy_task, _grant_task_context, _ensure_agent_task_policy, DATABASE_URL,
-    enqueue_member_notification,
+    enqueue_member_notification, _lock_member_agent_grants,
 )
 
 from app.notification_governance_api import register_notification_governance_routes

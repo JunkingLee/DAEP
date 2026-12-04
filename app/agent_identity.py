@@ -171,7 +171,8 @@ def authenticate_agent_token(conn, raw_token):
             variable.reset(token)
     return dict(row)
 
-def register_agent_routes(app, conn, actor, is_admin, require_project_access, event, now):
+def register_agent_routes(app, conn, actor, is_admin, require_project_access, event, now,
+                         begin_serialized_write, lock_member_agent_grants):
 
     @app.get('/api/v1/agents')
     def list_agents(authorization: str = Header(default='')):
@@ -197,6 +198,11 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
         aid='agt_'+uuid.uuid4().hex[:16]
         ts=now()
         with conn() as c:
+            begin_serialized_write(c)
+            lock_member_agent_grants(c,a['id'])
+            member=c.execute("SELECT password_status FROM members WHERE id=?",(a['id'],)).fetchone()
+            if not member or member['password_status']!='ACTIVE':
+                raise HTTPException(403,'Active Member account required')
             c.execute("INSERT INTO agents(id,owner_member_id,tenant_id,name,description,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
                       (aid,a['id'],a.get('tenant_id','tenant-default'),body.name,body.description,'ACTIVE',ts,ts))
             raw,token_id=_issue(c,aid,ts,a.get('tenant_id','tenant-default'))
