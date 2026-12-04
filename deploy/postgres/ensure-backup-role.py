@@ -19,7 +19,7 @@ with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
         connection.execute(
             sql.SQL(
                 "ALTER ROLE {} WITH LOGIN PASSWORD {} NOSUPERUSER NOCREATEDB "
-                "NOCREATEROLE NOINHERIT NOREPLICATION BYPASSRLS"
+                "NOCREATEROLE INHERIT NOREPLICATION BYPASSRLS"
             ).format(role, password_literal)
         )
     else:
