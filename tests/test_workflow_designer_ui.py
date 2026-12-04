@@ -1,0 +1,67 @@
+from pathlib import Path
+
+
+HTML = Path("web/index.html").read_text(encoding="utf-8")
+MAIN = Path("app/main.py").read_text(encoding="utf-8")
+
+
+def test_workflow_designer_supports_full_stage_lifecycle_and_sla():
+    for marker in [
+        "function openGateDesigner(",
+        "function addWorkflowStage()",
+        "function moveWorkflowStage(",
+        "function removeWorkflowStage(",
+        "function applyWorkflowStageEditor()",
+        "function validateWorkflowDesigner()",
+        "function saveWorkflowDesigner()",
+        "wfEditSla",
+        "data-wf-edge",
+        "流程预览",
+        "系统治理阶段不可删除",
+    ]:
+        assert marker in HTML, f"missing Workflow Designer capability: {marker}"
+
+
+def test_workflow_runtime_only_offers_configured_next_stages():
+    assert "currentWorkflowStage?.next_keys" in HTML
+    assert "nextWorkflowStages.filter(s=>s.key!=='DONE')" in HTML
+    assert "允许的下一步" in HTML
+    assert "SLA " in HTML
+    assert "t.status==='READY'?stages.find(s=>s.key==='OPEN'):null" in HTML
+
+
+def test_project_gate_designer_exposes_policy_fields_and_locked_system_gates():
+    for marker in [
+        "function renderProjectGates()",
+        "function openProjectGateDesigner(",
+        "function saveProjectGate()",
+        "required_roles",
+        "required_evidence",
+        "required_all_tasks_done",
+        "applies_to",
+        "系统强制",
+        "系统强制 Gate 不允许修改",
+    ]:
+        assert marker in HTML, f"missing project Gate capability: {marker}"
+
+
+def test_workflow_backend_keeps_project_scope_and_system_governance():
+    for marker in [
+        "@app.get('/api/v1/projects/{pid}/workflow')",
+        "@app.put('/api/v1/projects/{pid}/workflow')",
+        "@app.get('/api/v1/projects/{pid}/gates')",
+        "@app.put('/api/v1/projects/{pid}/gates/{gate_key}')",
+        "Project manager or platform administrator required",
+        "System governance requires a REVIEW stage",
+        "System governance gate cannot be disabled or weakened",
+        "task.workflow.transitioned",
+        "project.workflow.updated",
+    ]:
+        assert marker in MAIN, f"missing Workflow backend contract: {marker}"
+
+
+def test_workflow_designer_is_responsive_and_does_not_offer_unsafe_disable_switch():
+    assert ".wf-layout{display:grid" in HTML
+    assert "@media(max-width:760px){.wf-layout" in HTML
+    assert "Workflow 规则校验已启用" in HTML
+    assert 'id="wfEnabled"' not in HTML
