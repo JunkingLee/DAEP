@@ -148,7 +148,7 @@ def test_workflow_api_integrates_typed_node_config_with_legacy_compatibility():
     assert "node_config:dict=Field(default_factory=dict)" in MAIN
     assert "validate_workflow_node_config(stage['key'],stage.get('node_config'))" in MAIN
     assert "validate_workflow_node_config(stage.get('key',''),stage.get('node_config'))" in MAIN
-    assert "'node_config':node_config" in MAIN
+    assert "normalized_stage['node_config']=node_config" in MAIN
     assert "Stored Workflow node configuration is invalid" in MAIN
     assert "Project manager or platform administrator required" in MAIN
 
