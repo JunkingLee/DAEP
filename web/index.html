@@ -744,8 +744,9 @@ function applyWorkflowStageEditor(){
  stage.next_keys=[...document.querySelectorAll('[data-wf-edge]:checked')].map(x=>x.getAttribute('data-wf-edge'));
  const parseJsonArray=id=>{try{const value=JSON.parse($(id)?.value||'[]');if(!Array.isArray(value))throw new Error('必须是 JSON 数组');return value}catch(e){throw new Error($(id)?.previousElementSibling?.textContent+'：'+e.message)}};
  const nodeType=stage.key==='DONE'?'SYSTEM':$('wfNodeType')?.value||'MANUAL';
- let nodeConfig={config_version:1,node_type:nodeType,timeout_seconds:Number($('wfNodeTimeout')?.value||3600),max_retries:Number($('wfNodeRetries')?.value||0),retry_delay_seconds:Number($('wfNodeRetryDelay')?.value||30),inputs:parseJsonArray('wfNodeInputs'),outputs:parseJsonArray('wfNodeOutputs')};
+ let nodeConfig;
  try{
+  nodeConfig={config_version:1,node_type:nodeType,timeout_seconds:Number($('wfNodeTimeout')?.value||3600),max_retries:Number($('wfNodeRetries')?.value||0),retry_delay_seconds:Number($('wfNodeRetryDelay')?.value||30),inputs:parseJsonArray('wfNodeInputs'),outputs:parseJsonArray('wfNodeOutputs')};
   if(nodeType==='AGENT')nodeConfig.agent_profile_key=$('wfAgentProfile')?.value.trim();
   if(nodeType==='SCRIPT')nodeConfig.script_registry_key=$('wfScriptRegistry')?.value.trim();
   if(nodeType==='CONDITION'){nodeConfig.condition_match=$('wfConditionMatch')?.value||'ALL';nodeConfig.condition_rules=parseJsonArray('wfConditionRules')}
