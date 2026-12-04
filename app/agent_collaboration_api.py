@@ -240,21 +240,48 @@ def register_agent_collaboration_routes(
             if agent["owner_member_id"] != current["id"]:
                 raise HTTPException(403, "Only the Agent Owner can authorize their own Agent")
             stamp = now()
-            c.execute(
-                """UPDATE agent_collaboration_grants SET status='EXPIRED',updated_at=?
-                   WHERE session_id=? AND status IN ('AUTHORIZED','ACCEPTED') AND expires_at<=?""",
-                (stamp, session["id"], stamp),
-            )
             existing = c.execute(
                 """SELECT id,status FROM agent_collaboration_grants
-                   WHERE session_id=? AND agent_id=? AND status IN ('AUTHORIZED','ACCEPTED')""",
-                (session["id"], agent_id),
+                   WHERE session_id=? AND agent_id=? AND status IN ('AUTHORIZED','ACCEPTED')
+                     AND expires_at>?""",
+                (session["id"], agent_id, stamp),
             ).fetchone()
             if existing:
                 raise HTTPException(409, detail={
                     "message": "This Agent already has an active collaboration grant",
                     "grant_id": existing["id"], "status": existing["status"],
                 })
+            expired_grants = c.execute(
+                """SELECT g.id,g.agent_id,g.owner_member_id,g.tenant_id,g.project_id,
+                          a.name agent_name
+                   FROM agent_collaboration_grants g
+                   JOIN agents a ON a.id=g.agent_id
+                   WHERE g.session_id=? AND g.status IN ('AUTHORIZED','ACCEPTED')
+                     AND g.expires_at<=?""",
+                (session["id"], stamp),
+            ).fetchall()
+            for expired_grant in expired_grants:
+                changed = c.execute(
+                    """UPDATE agent_collaboration_grants SET status='EXPIRED',updated_at=?
+                       WHERE id=? AND status IN ('AUTHORIZED','ACCEPTED') AND expires_at<=?""",
+                    (stamp, expired_grant["id"], stamp),
+                )
+                if changed.rowcount:
+                    event(
+                        c, "agent.collaboration_grant.expired",
+                        expired_grant["owner_member_id"], task_id,
+                        {"grant_id": expired_grant["id"],
+                         "agent_id": expired_grant["agent_id"],
+                         "source": "grant_creation_materialization"},
+                        tenant_override=expired_grant["tenant_id"],
+                    )
+                    notify_member(
+                        c, expired_grant["owner_member_id"], expired_grant["tenant_id"],
+                        task_id, expired_grant["project_id"],
+                        "AGENT_COLLABORATION_GRANT", "Agent 协作授权已过期",
+                        f"Agent「{expired_grant['agent_name']}」在 Task「{task_id}」的协作授权已过期。若仍需协作，请由你本人重新授权。",
+                        "HIGH", f"agent-collaboration-grant:expired:{expired_grant['id']}",
+                    )
             expires = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
             grant_id = "acg_" + uuid.uuid4().hex[:20]
             c.execute(
