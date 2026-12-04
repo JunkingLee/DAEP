@@ -15,6 +15,8 @@ backup_password="ci-backup-role-password"
 
 cleanup() {
   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "DROP TABLE IF EXISTS public.daep_backup_rls_probe" >/dev/null 2>&1 || true
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "DROP OWNED BY daep_backup" >/dev/null 2>&1 || true
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "REVOKE pg_read_all_data FROM daep_backup" >/dev/null 2>&1 || true
   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "DROP ROLE IF EXISTS daep_backup" >/dev/null 2>&1 || true
   rm -rf "$tmpdir"
 }
