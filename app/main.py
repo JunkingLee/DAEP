@@ -113,7 +113,15 @@ class WorkflowTemplateCreateIn(BaseModel):
     name:str=Field(min_length=1,max_length=120)
     description:str=Field(default='',max_length=1000)
     category:str=Field(default='custom',min_length=1,max_length=40)
-    visibility:str=Field(default='PRIVATE',pattern='^(PRIVATE|TENANT)
+    visibility:str=Field(default='PRIVATE',max_length=16)
+    stages:list[WorkflowStageIn]=Field(min_length=2,max_length=30)
+
+
+class WorkflowTemplateUpdateIn(WorkflowTemplateCreateIn):
+    expected_version:int=Field(ge=1)
+
+
+class GateConfigIn(BaseModel):
     enabled:bool=True
     required_roles:list[str]=Field(default_factory=list,max_length=10)
     required_evidence:bool=False
