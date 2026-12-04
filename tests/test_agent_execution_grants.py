@@ -538,3 +538,68 @@ def test_active_grant_materialization_persists_expiry_audit_once():
     assert row["status"] == "EXPIRED"
     assert row["revoked_at"] is None
     assert events == 1
+
+
+def test_agent_token_default_ttl_is_90_days_and_legacy_null_expiry_remains_valid(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+
+    monkeypatch.delenv("DAEP_AGENT_TOKEN_TTL_DAYS", raising=False)
+    ensure_agent_schema(main_module.conn)
+    _, _, owner_token, _ = setup_project_task()
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    created = client.post("/api/v1/agents", headers=owner_headers, json={
+        "name": "90 Day Token TTL Agent",
+        "description": "default expiry and legacy compatibility",
+    })
+    assert created.status_code == 200, created.text
+    created_body = created.json()
+    assert created_body["expires_at"]
+
+    with main_module.conn() as db:
+        issued = db.execute(
+            "SELECT created_at,expires_at,status FROM agent_tokens WHERE id=?",
+            (created_body["token_id"],),
+        ).fetchone()
+    issued_at = datetime.fromisoformat(issued["created_at"])
+    expires_at = datetime.fromisoformat(issued["expires_at"])
+    assert expires_at == issued_at + timedelta(days=90)
+    assert issued["status"] == "ACTIVE"
+
+    rotated = client.post(
+        f"/api/v1/agents/{created_body['agent']['id']}/tokens/rotate",
+        headers=owner_headers,
+    )
+    assert rotated.status_code == 200, rotated.text
+    rotated_body = rotated.json()
+    assert rotated_body["expires_at"]
+    with main_module.conn() as db:
+        rotated_row = db.execute(
+            "SELECT created_at,expires_at,status FROM agent_tokens WHERE id=?",
+            (rotated_body["token_id"],),
+        ).fetchone()
+        old_row = db.execute(
+            "SELECT status,revoked_at FROM agent_tokens WHERE id=?",
+            (created_body["token_id"],),
+        ).fetchone()
+    rotated_at = datetime.fromisoformat(rotated_row["created_at"])
+    rotated_expiry = datetime.fromisoformat(rotated_row["expires_at"])
+    assert rotated_expiry == rotated_at + timedelta(days=90)
+    assert rotated_row["status"] == "ACTIVE"
+    assert old_row["status"] == "REVOKED"
+    assert old_row["revoked_at"]
+
+    # Existing installations may contain non-expiring credentials issued
+    # before the 90-day policy. NULL remains an explicit legacy-compatible value.
+    with main_module.conn() as db:
+        db.execute(
+            "UPDATE agent_tokens SET expires_at=NULL WHERE id=?",
+            (rotated_body["token_id"],),
+        )
+    legacy_token_response = client.get(
+        "/api/v1/mcp/context",
+        headers={"Authorization": f"Bearer {rotated_body['token']}"},
+    )
+    assert legacy_token_response.status_code == 200, legacy_token_response.text
