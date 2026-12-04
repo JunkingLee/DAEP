@@ -973,6 +973,10 @@ def create_agent_task_grant(task_id:str, body:dict, authorization:str=Header(Non
         raise HTTPException(422,'requested_scope contains unsupported or duplicate actions')
     with conn() as c:
         begin_serialized_write(c)
+        _lock_member_agent_grants(c,a['id'])
+        member=c.execute("SELECT password_status FROM members WHERE id=?",(a['id'],)).fetchone()
+        if not member or member['password_status']!='ACTIVE':
+            raise HTTPException(403,'Active Member account required')
         _lock_agent_policy_task(c,task_id)
         task=_grant_task_context(c,task_id,a)
         policy=_ensure_agent_task_policy(c,task,a['id'])
