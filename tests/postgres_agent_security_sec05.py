@@ -39,24 +39,26 @@ def main():
 
     barrier = threading.Barrier(3)
 
-    def authorize():
-        with TestClient(app) as client:
+    # Start the app once so concurrent TestClient instances do not race through
+    # the application's startup schema/backfill routine. The two HTTP requests
+    # below still execute concurrently and each request obtains its own DB connection.
+    with TestClient(app) as client:
+        def authorize():
             barrier.wait(timeout=10)
             return client.post(f"/api/v1/tasks/{task['id']}/agent-grants",
                 headers=owner_headers, json={"agent_id": agent["id"],
                 "requested_scope": ["task.read"]})
 
-    def disable():
-        with TestClient(app) as client:
+        def disable():
             barrier.wait(timeout=10)
             return client.post(f"/api/v1/members/{member['id']}/disable", headers=ADMIN)
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        grant_future = pool.submit(authorize)
-        disable_future = pool.submit(disable)
-        barrier.wait(timeout=10)
-        grant_response = grant_future.result(timeout=30)
-        disable_response = disable_future.result(timeout=30)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            grant_future = pool.submit(authorize)
+            disable_future = pool.submit(disable)
+            barrier.wait(timeout=10)
+            grant_response = grant_future.result(timeout=30)
+            disable_response = disable_future.result(timeout=30)
 
     assert disable_response.status_code == 200, disable_response.text
     assert grant_response.status_code in (200, 403, 404), grant_response.text
