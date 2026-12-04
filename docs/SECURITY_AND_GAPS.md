@@ -47,11 +47,12 @@ The RC9 CI workflow includes:
 - Production Compose validation.
 - Blocking structural quality scan.
 
-The latest full CI run is `47276639296`, with all 8 jobs successful: Python 3.11/3.12/3.13, Browser E2E, PostgreSQL migrations/RLS (including Agent security regressions SEC-01 through SEC-06), container build, Production Compose and quality gate.
+The latest full CI run at this document revision is `47277227169`, with all 8 jobs successful: Python 3.11/3.12/3.13, Browser E2E, PostgreSQL migrations/RLS (including Agent security regressions SEC-01 through SEC-08), container build, Production Compose and quality gate.
 
 The PostgreSQL security regressions now include:
 - SEC-05: concurrent Member disable versus Task Grant authorization; no active Task Grant may survive Member disablement.
 - SEC-06: concurrent Collaboration Grant revocation versus Agent message writes and collaboration-history reads; requests after revocation are denied.
+- SEC-08: concurrent Task Execution Grant revocation versus Agent task reads and blocked-state writes; requests after revocation are denied.
 - SEC-07 adds cross-tenant negative coverage in the Python test suite for Collaboration Sessions, Collaboration Grants, message history, message creation and proposal reads/writes. This is application-level tenant isolation coverage; it does not replace production-role RLS verification or exhaustive resource-family testing.
 
 ## 3. Remaining Deployment / Security Acceptance
