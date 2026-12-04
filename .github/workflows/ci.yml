@@ -163,6 +163,12 @@ jobs:
         run: |
           psql "host=127.0.0.1 port=5432 user=postgres dbname=daep_ci" -v ON_ERROR_STOP=1 -f tests/postgres_agent_security_sec03.sql
 
+      - name: Run Agent security trigger negative regressions (SEC-04)
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql "host=127.0.0.1 port=5432 user=postgres dbname=daep_ci" -v ON_ERROR_STOP=1 -f tests/postgres_agent_security_sec04.sql
+
       - name: Verify restored-database invariants on migrated source
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_ci
