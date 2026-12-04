@@ -2342,6 +2342,8 @@ def create_workflow_template(b:WorkflowTemplateCreateIn,authorization:str=Header
     name=b.name.strip();category=b.category.strip().lower()
     if not name or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,39}',category):
         raise HTTPException(422,'Template name and category are invalid')
+    if b.visibility not in ('PRIVATE','TENANT'):
+        raise HTTPException(422,'Workflow template visibility must be PRIVATE or TENANT')
     if b.visibility=='TENANT' and not (is_admin(a) or a.get('role')=='manager'):
         raise HTTPException(403,'Tenant-wide templates require a manager or platform administrator')
     stages=validate_workflow_template_stages([x.model_dump() for x in b.stages])
@@ -2373,6 +2375,8 @@ def update_workflow_template(template_id:str,b:WorkflowTemplateUpdateIn,authoriz
     name=b.name.strip();category=b.category.strip().lower()
     if not name or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,39}',category):
         raise HTTPException(422,'Template name and category are invalid')
+    if b.visibility not in ('PRIVATE','TENANT'):
+        raise HTTPException(422,'Workflow template visibility must be PRIVATE or TENANT')
     if b.visibility=='TENANT' and not (is_admin(a) or a.get('role')=='manager'):
         raise HTTPException(403,'Tenant-wide templates require a manager or platform administrator')
     stages=validate_workflow_template_stages([x.model_dump() for x in b.stages])
