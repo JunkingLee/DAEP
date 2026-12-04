@@ -1,0 +1,65 @@
+# Workflow 与 Gate 使用说明
+
+## 中文
+
+DAEP Workflow 是项目级任务流转配置。项目 Owner / Manager 或平台管理员可以在「项目治理 → Workflow」中维护流程阶段和允许的流转关系。
+
+### 阶段配置
+
+- 阶段 Key：创建后保持稳定；建议使用大写字母、数字和下划线，例如 `IMPLEMENT`、`INTEGRATION_TEST`。
+- 阶段名称：面向团队成员显示的名称。
+- 排序：通过上移 / 下移调整展示顺序；排序值保存时由系统连续生成。
+- 审批角色：可选无需审批、审核人员、项目管理员或项目 Owner。离开该阶段时由后端校验角色。
+- SLA：可设置 5 分钟至 30 天的阶段时限；留空或设置为 0 表示不设时限。
+- 流转边：明确配置当前阶段可以进入的后继阶段，可建立分支或回退路径。
+
+### 系统治理约束
+
+- `REVIEW` 审核阶段必须保留。
+- `DONE` 完成阶段必须保留，并作为终态。
+- 系统强制 Gate（`REVIEW_REQUIRED`、`DELIVERY_EVIDENCE`）不可在项目配置中关闭或削弱。
+- 交付质量策略由独立的 Quality Policy 管理，不应通过普通 Gate 绕过。
+- 删除阶段前，界面会检查已加载的项目任务；仍有任务处于该阶段时必须先迁移任务。
+- 阶段 Key 不允许通过编辑器重命名，以免使已有任务状态失去映射。
+
+### 任务运行时
+
+任务详情会展示当前阶段、阶段 SLA 和允许的下一步。界面只展示配置图中明确允许的流转目标；最终权限、Gate、交付证据和质量策略仍由服务端执行。每次流转都会写入 `task.workflow.transitioned` 事件，配置变更写入 `project.workflow.updated` 事件。
+
+旧任务的 `READY` 状态继续兼容已有以 `OPEN` 为首阶段的流程配置。
+
+### SLA 当前边界
+
+当前版本保存并展示 SLA 时限，但尚未实现自动超时升级、超时通知或后台 SLA 扫描。SLA 目前是流程配置和人工跟踪依据，不应视为自动告警或强制阻断机制。
+
+## English
+
+DAEP Workflow is a project-scoped task transition graph. Project Owners / Managers and platform administrators can configure it under **Project Governance → Workflow**.
+
+### Stage configuration
+
+- **Key:** immutable after creation; use stable uppercase identifiers such as `IMPLEMENT` or `INTEGRATION_TEST`.
+- **Name:** human-readable stage label.
+- **Order:** reorder stages with the move-up / move-down controls; contiguous order values are generated on save.
+- **Approval role:** none, reviewer, manager, or owner. The backend checks the required role when leaving a stage.
+- **SLA:** configure a duration from 5 minutes to 30 days. Empty or zero means no SLA.
+- **Transitions:** explicitly define outgoing edges, including branches and rework paths.
+
+### Governance constraints
+
+- The `REVIEW` stage is mandatory.
+- The `DONE` stage is mandatory and terminal.
+- System gates (`REVIEW_REQUIRED`, `DELIVERY_EVIDENCE`) cannot be disabled or weakened by project configuration.
+- Artifact quality rules remain managed by the separate Quality Policy.
+- The UI prevents deleting a stage while a loaded project task is still in that status.
+- Stage keys cannot be renamed in the editor, preserving compatibility with existing task statuses.
+
+### Runtime behavior
+
+Task details show the current stage, configured SLA, and permitted next stages. The UI only offers transitions explicitly present in the graph. Authorization, gates, evidence requirements, and quality checks are enforced by the backend. Transitions emit `task.workflow.transitioned`; configuration changes emit `project.workflow.updated`.
+
+Legacy tasks in `READY` remain compatible with configurations whose initial stage is `OPEN`.
+
+### Current SLA limitation
+
+This release stores and displays SLA durations, but does not yet run automatic breach detection, escalation, notifications, or a background SLA scanner. SLA is currently configuration and manual tracking metadata, not an automatic alert or blocking mechanism.
