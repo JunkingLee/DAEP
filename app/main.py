@@ -866,10 +866,13 @@ def _close_task_agent_grants(c, task_id, target_status, actor_member_id, stamp=N
             'agent_id':grant['agent_id'],'reason':reason})
     return len(grants)
 
-def _revoke_task_agent_grants_for_assignee_change(c, task_id, actor_member_id, reason, stamp=None):
+def _revoke_task_agent_grants_for_assignee_change(c, task_id, actor_member_id, reason, stamp=None, assignee_member_id=None):
     stamp=stamp or now()
+    if not assignee_member_id:
+        return 0
     grants=c.execute("""SELECT id,agent_id FROM agent_task_grants
-        WHERE task_id=? AND status IN ('AUTHORIZED','ACCEPTED')""",(task_id,)).fetchall()
+        WHERE task_id=? AND human_assignee_member_id=?
+          AND status IN ('AUTHORIZED','ACCEPTED')""",(task_id,assignee_member_id)).fetchall()
     for grant in grants:
         c.execute("""UPDATE agent_task_grants SET status='REVOKED',revoked_at=?,updated_at=?,
             revoked_by_member_id=?,revoke_reason=?
@@ -1735,13 +1738,15 @@ def remove_project_member(pid:str,member_id:str,authorization:str=Header(None)):
             WHERE g.owner_member_id=? AND g.project_id=?
               AND g.status IN ('AUTHORIZED','ACCEPTED')
             ORDER BY task_id""",(member_id,pid,member_id,pid)).fetchall()]
+        revoked_execution_grants=0
         for affected_task_id in affected_task_ids:
             _lock_agent_policy_task(c,affected_task_id)
-            _revoke_task_agent_grants_for_assignee_change(c,affected_task_id,a['id'],'Human task assignee removed from project',now())
+            revoked_execution_grants += _revoke_task_agent_grants_for_assignee_change(
+                c,affected_task_id,a['id'],'Human task assignee removed from project',now(),
+                assignee_member_id=member_id)
         # Removing an Agent owner must also invalidate every active Execution Grant owned by that member,
         # even when the human task assignee is someone else. Project membership removal is a hard authorization boundary.
         stamp=now()
-        revoked_execution_grants=0
         owned_grants=c.execute("""SELECT id,task_id,agent_id FROM agent_task_grants
             WHERE tenant_id=? AND project_id=? AND owner_member_id=?
               AND status IN ('AUTHORIZED','ACCEPTED')""",(project['tenant_id'],pid,member_id)).fetchall()
@@ -3778,7 +3783,7 @@ def reassign_work_package(package_id:str,b:WorkPackageReassignIn,authorization:s
                     'takeover_reason':b.reason})
         from app.main import _lock_agent_policy_task
         _lock_agent_policy_task(c,package['child_task_id'])
-        _revoke_task_agent_grants_for_assignee_change(c,package['child_task_id'],a['id'],'Human task assignee changed',stamp)
+        _revoke_task_agent_grants_for_assignee_change(c,package['child_task_id'],a['id'],'Human task assignee changed',stamp,assignee_member_id=package['assignee_member_id'])
         c.execute('DELETE FROM assignments WHERE task_id=? AND member_id=?',(package['child_task_id'],package['assignee_member_id']))
         c.execute('INSERT OR IGNORE INTO assignments(task_id,member_id) VALUES(?,?)',(package['child_task_id'],b.assignee_member_id))
         c.execute('UPDATE task_work_packages SET assignee_member_id=?,agent_name=?,needs_attention=0,stalled_at=NULL,stall_reason=NULL,updated_at=? WHERE id=?',(b.assignee_member_id,agent_name,stamp,package_id))
