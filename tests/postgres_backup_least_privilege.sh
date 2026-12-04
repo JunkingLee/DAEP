@@ -20,11 +20,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+export DAEP_BACKUP_DB_PASSWORD="$backup_password"
+python deploy/postgres/ensure-backup-role.py
+# Provisioning must also be safe to repeat during routine deployments.
+python deploy/postgres/ensure-backup-role.py
+
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<SQL
-CREATE ROLE daep_backup LOGIN PASSWORD '$backup_password'
-  NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS;
-GRANT pg_read_all_data TO daep_backup;
-GRANT CONNECT ON DATABASE daep_ci TO daep_backup;
 CREATE TABLE public.daep_backup_rls_probe (
   tenant_id text NOT NULL,
   payload text NOT NULL
