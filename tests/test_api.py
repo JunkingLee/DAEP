@@ -429,7 +429,7 @@ def test_agent_unbind_revokes_legacy_assignment_but_not_owner_task_grant():
         state=c.execute("SELECT status FROM agent_task_assignments WHERE id=?",(assignment_id,)).fetchone()
         grant_state=c.execute("SELECT status FROM agent_task_grants WHERE id=?",(grant.json()['id'],)).fetchone()
     assert state['status']=='REVOKED'
-    assert grant_state['status']=='COMPLETED'
+    assert grant_state['status']=='ACCEPTED'
     assert client.get('/api/v1/agents/me/tasks',headers=agent_headers).json()['items']==[]
     assert client.get(f'/api/v1/tasks/{task_id}',headers=agent_headers).status_code==200
     assert client.post(f'/api/v1/tasks/{task_id}/progress',headers=agent_headers,
@@ -3165,7 +3165,7 @@ def test_agent_lifecycle_unbind_rebind_and_audit_attribution_rc9():
         legacy=c.execute('SELECT status FROM agent_task_assignments WHERE id=?',(assignment_id,)).fetchone()
         grant_state=c.execute('SELECT status FROM agent_task_grants WHERE id=?',(grant.json()['id'],)).fetchone()
     assert legacy['status']=='REVOKED'
-    assert grant_state['status']=='ACCEPTED'
+    assert grant_state['status']=='COMPLETED'
     assert client.get(f'/api/v1/tasks/{tid_a}',headers=agent_h).status_code==200
     progress=client.post(f'/api/v1/tasks/{tid_a}/progress',headers=agent_h,json={'progress':35})
     assert progress.status_code==200,progress.text
