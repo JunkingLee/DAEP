@@ -76,6 +76,29 @@ All currently registered `/internal/v1/*` routes invoke `require_worker()`. The 
 - Approval transitions are serialized: SQLite uses an immediate write transaction; PostgreSQL locks the approval and target membership rows. Role updates are conditional on the recorded previous role, and approval status updates must affect exactly one pending row.
 - Regression coverage verifies the role matrix, Manager approval denial, duplicate-decision rejection and successful/rejected approval paths.
 
+## Mounted API route inventory (SEC-09)
+
+The route inventory was enumerated from the mounted application source at this revision. It covers 149 HTTP routes plus one WebSocket endpoint (156 total route registrations):
+
+| Source module | HTTP routes | WebSocket | Authorization focus |
+|---|---:|---:|---|
+| `app/main.py` | 119 | 1 | Authentication, tenant/project access, project roles, task ownership/assignment, governance, delivery, admin and Worker boundaries |
+| `app/agent_identity.py` | 9 | 0 | Human-only Agent lifecycle administration, Agent ownership, tenant-scoped project binding, Agent-only MCP context |
+| `app/agent_collaboration_api.py` | 16 | 0 | Member-owned Session/Grant governance, Agent grant acceptance and scoped proposal/message operations |
+| `app/notification_governance_api.py` | 4 | 0 | Member-only notification preferences, recipient-scoped delivery and tenant-scoped audit |
+
+The route registration total includes `/ws/v1`; the 149 HTTP routes include health/auth and internal Worker endpoints. The routers are registered from `app/main.py` through the explicit registration functions at application startup/module initialization.
+
+SEC-09 source review confirms:
+- Agent Identity management endpoints enforce Member identity through `_require_member_actor()` directly or via `_agent_owner()`; Agent tokens do not inherit their Owner's project-management role.
+- Agent project binding is limited to human Owner/Manager project authority and the Agent Owner's consent; Agent governance roles are rejected.
+- Collaboration Session/Grant management is Member-only; Agent acceptance, proposal creation/withdrawal and message operations require the matching Agent identity and accepted Collaboration Grant scope.
+- Proposal decisions are limited to the Member who owns the Agent grant and are tenant/task/session bound.
+- Notification preferences, delivery views and audit endpoints require Member identity and scope records to the current recipient/tenant.
+- Project workflow and artifact quality-policy mutation are Owner/Manager-only; Reviewer and Member read access does not confer governance write access.
+
+The route inventory is complete for the four registered Python modules above. It is not equivalent to a fully exhaustive negative test for every route/role/resource combination; the remaining test gaps below must stay open.
+
 ## Regression evidence
 
 The focused Agent identity regression test verifies:
