@@ -26,6 +26,18 @@ DAEP Workflow 是项目级任务流转配置。项目 Owner / Manager 或平台�
 
 模板中心支持按场景分类、关键词搜索、卡片式流程预览和模板详情查看。每张模板卡片展示阶段数、审批节点数、SLA 配置数与主要阶段路径。\n\n模板预览会展示阶段、审批角色、SLA 和流转边。选择模板只会载入当前编辑器草稿，不会立即写入项目；检查后仍需显式点击「保存 Workflow」。如果当前项目存在状态不属于所选模板的任务，系统会阻止应用，要求先迁移这些任务，避免现有任务状态失去对应阶段。模板均保留 `REVIEW` 和 `DONE`，系统 Gate 与 Quality Policy 不会被模板覆盖。
 
+
+### 自定义 Workflow 模板
+
+自定义模板通过服务端 API 持久化，按租户隔离，不依赖浏览器本地存储：
+
+- `GET /api/v1/workflow-templates`：列出当前成员可见的模板。私有模板仅创建者和平台管理员可见；租户共享模板对同租户成员可见。
+- `POST /api/v1/workflow-templates`：创建模板。默认 `PRIVATE`；`TENANT` 共享模板仅平台管理员或全局 Manager 可创建。
+- `GET /api/v1/workflow-templates/{id}`、`PUT /api/v1/workflow-templates/{id}`、`DELETE /api/v1/workflow-templates/{id}`：读取、更新和软删除。更新必须提交 `expected_version`，避免覆盖并发修改。
+- `GET /api/v1/workflow-templates/{id}/export` 与 `POST /api/v1/workflow-templates/import`：使用带 `format`、`schema_version` 和 `template_version` 的 JSON 包导出/导入。导入后创建为当前用户的私有模板，不接受未知字段或脚本内容。
+
+模板数据仅包含阶段、审批角色、SLA 和显式流转边。服务端强制校验唯一 Stage Key、连续排序、合法流转目标、必需的 `REVIEW` / `DONE` 阶段及 `DONE` 终态；不允许模板携带或覆盖 Gate、Quality Policy 或可执行脚本。模板版本在每次更新时递增，导入格式当前为 schema version 1。删除采用软删除，审计事件记录创建、更新和删除操作。
+
 ### 系统治理约束
 
 - `REVIEW` 审核阶段必须保留。
