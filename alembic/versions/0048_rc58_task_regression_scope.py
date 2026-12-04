@@ -103,7 +103,7 @@ def upgrade():
         REVOKE ALL ON FUNCTION public.daep_validate_task_regression_scope() FROM PUBLIC
     """)
     op.execute("""
-        DO $
+        DO $$
         BEGIN
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'daep_runtime') THEN
                 GRANT EXECUTE ON FUNCTION public.daep_validate_task_regression_scope() TO daep_runtime;
@@ -112,14 +112,14 @@ def upgrade():
                 GRANT EXECUTE ON FUNCTION public.daep_validate_task_regression_scope() TO daep_privileged_login;
             END IF;
         END
-        $;
+        $$;
     """)
 
     # RC57 created this table after the common runtime table grants were
     # established. Grant only the normal DML surface needed by the API roles;
     # row visibility and writes remain constrained by FORCE RLS.
     op.execute("""
-        DO $
+        DO $$
         BEGIN
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'daep_runtime') THEN
                 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.task_regressions TO daep_runtime;
@@ -128,7 +128,7 @@ def upgrade():
                 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.task_regressions TO daep_privileged_login;
             END IF;
         END
-        $;
+        $$;
     """)
 
 
