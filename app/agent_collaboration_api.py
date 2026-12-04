@@ -971,6 +971,11 @@ def register_agent_collaboration_routes(
         if isinstance(limit, bool) or limit < 1 or limit > 100:
             raise HTTPException(422, "limit must be between 1 and 100")
         with conn() as c:
+            # Serialize Agent history reads with grant revocation/expiry. The
+            # revocation path locks this Task before changing the grant, so reads
+            # must take the same Task lock before checking CollaborationGrant.
+            begin_serialized_write(c)
+            lock_task(c, task_id)
             if current.get("actor_type") == "MEMBER":
                 session = _member_collaboration_history_session(c, task_id, current)
                 allowed_resources = None
