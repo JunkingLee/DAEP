@@ -925,6 +925,10 @@ def update_agent_task_execution_policy(task_id:str,body:dict,authorization:str=H
         raise HTTPException(422,'max_agents must be null or 1 when multiple Agents are disabled')
     with conn() as c:
         begin_serialized_write(c)
+        _lock_member_agent_grants(c,a['id'])
+        member=c.execute("SELECT password_status FROM members WHERE id=?",(a['id'],)).fetchone()
+        if not member or member['password_status']!='ACTIVE':
+            raise HTTPException(403,'Active Member account required')
         _lock_agent_policy_task(c,task_id)
         task=_grant_task_context(c,task_id,a)
         policy=_ensure_agent_task_policy(c,task,a['id'],allow_takeover=True)
