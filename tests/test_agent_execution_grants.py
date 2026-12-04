@@ -488,3 +488,52 @@ def test_agent_token_expiry_is_enforced_at_authentication_boundary():
         headers={"Authorization": f"Bearer {agent_token}"},
     )
     assert denied.status_code == 401, denied.text
+
+
+def test_active_grant_materialization_persists_expiry_audit_once():
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+    from datetime import datetime, timedelta, timezone
+
+    ensure_agent_schema(main_module.conn)
+    _, _, owner_token, task_id = setup_project_task()
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    def create_agent(name):
+        response = client.post("/api/v1/agents", headers=owner_headers, json={
+            "name": name, "description": "expiry materialization audit regression",
+        })
+        assert response.status_code == 200, response.text
+        return response.json()["agent"]["id"]
+
+    first_agent = create_agent("Expiry Materialization First Agent")
+    second_agent = create_agent("Expiry Materialization Second Agent")
+    first = client.post(f"/api/v1/tasks/{task_id}/agent-grants",
+                        headers=owner_headers, json={
+                            "agent_id": first_agent, "requested_scope": ["task.read"],
+                        })
+    assert first.status_code == 200, first.text
+    grant_id = first.json()["id"]
+
+    expired_at = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    with main_module.conn() as db:
+        db.execute("UPDATE agent_task_grants SET expires_at=? WHERE id=?",
+                   (expired_at, grant_id))
+
+    second = client.post(f"/api/v1/tasks/{task_id}/agent-grants",
+                         headers=owner_headers, json={
+                             "agent_id": second_agent, "requested_scope": ["task.read"],
+                         })
+    assert second.status_code == 200, second.text
+
+    with main_module.conn() as db:
+        row = db.execute("SELECT status,revoked_at FROM agent_task_grants WHERE id=?",
+                         (grant_id,)).fetchone()
+        events = db.execute(
+            "SELECT COUNT(*) AS n FROM events WHERE event_type='agent.task_grant.expired' "
+            "AND task_id=? AND payload LIKE ?",
+            (task_id, f"%{grant_id}%"),
+        ).fetchone()["n"]
+    assert row["status"] == "EXPIRED"
+    assert row["revoked_at"] is None
+    assert events == 1
