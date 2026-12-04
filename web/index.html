@@ -610,7 +610,7 @@ const WORKFLOW_TEMPLATES=[
   ['READY','任务拆解','none',3600,['IN_PROGRESS']],['IN_PROGRESS','Agent 执行','none',14400,['RESULT_VERIFY']],['RESULT_VERIFY','结果验证','none',3600,['REVIEW','IN_PROGRESS']],['REVIEW','人工审核','reviewer',86400,['DONE','IN_PROGRESS']],['DONE','交付完成','none',null,[]]]}
 ];
 function workflowTemplateStages(template){return template.stages.map((x,i)=>({key:x[0],name:x[1],order:i+1,approval_role:x[2],sla_seconds:x[3],next_keys:[...x[4]]}))}
-let workflowTemplateActiveCategory='全部',workflowCustomTemplates=[],workflowTemplateEditingId=null;
+let workflowTemplateActiveCategory='全部',workflowCustomTemplates=[],workflowTemplateEditingId=null,workflowTemplateEditingStages=[];
 function workflowTemplateCategories(){return ['全部',...new Set([...WORKFLOW_TEMPLATES,...workflowCustomTemplates].map(t=>t.category))]}
 function workflowTemplateAll(){return [...WORKFLOW_TEMPLATES,...workflowCustomTemplates]}
 function workflowTemplateFromApi(t){return {...t,source:'custom',stages:(t.stages||[]).map(x=>[x.key,x.name,x.approval_role,x.sla_seconds,x.next_keys||[]])}}
@@ -651,7 +651,7 @@ function applyWorkflowTemplate(id){
  const stages=workflowTemplateStages(t),keys=new Set(stages.map(s=>s.key));
  const incompatible=[...new Set(projectTasks.map(x=>String(x.status||'').toUpperCase()).filter(x=>x&&!keys.has(x)))];
  if(incompatible.length){toast('当前项目仍有任务处于模板不包含的阶段：'+incompatible.join('、')+'。请先迁移这些任务，再应用模板。');return}
- workflowConfig={enabled:true,stages};workflowDesignerEditingKey='READY';renderWorkflowDesigner();
+ workflowConfig={enabled:true,stages};workflowDesignerEditingKey=stages[0]?.key||null;renderWorkflowDesigner();
  toast('已载入「'+t.name+'」模板草稿，请检查后保存');
 }
 
@@ -661,6 +661,7 @@ function openSaveWorkflowTemplate(id=null){
  workflowDesignerNormalize();if($('wfEditName'))applyWorkflowStageEditor();
  workflowTemplateEditingId=id;
  const current=workflowCustomTemplates.find(t=>t.id===id);
+ workflowTemplateEditingStages=id?(current?.stages||[]).map((x,i)=>({key:x[0],name:x[1],order:i+1,approval_role:x[2],sla_seconds:x[3],next_keys:[...(x[4]||[])]})):workflowTemplatePayloadStages();
  const name=current?.name||'当前项目 Workflow',description=current?.description||'',category=current?.category||'custom',visibility=current?.visibility||'PRIVATE';
  openModal(id?'编辑自定义模板':'保存为自定义模板','<div class="field"><label for="wfTemplateName">模板名称</label><input id="wfTemplateName" maxlength="120" value="'+esc(name)+'"></div><div class="field"><label for="wfTemplateDescription">说明</label><textarea id="wfTemplateDescription" maxlength="1000" rows="3">'+esc(description)+'</textarea></div><div class="field"><label for="wfTemplateCategory">分类 Key</label><input id="wfTemplateCategory" maxlength="40" value="'+esc(category)+'"></div><div class="field"><label for="wfTemplateVisibility">可见范围</label><select id="wfTemplateVisibility"><option value="PRIVATE" '+(visibility==='PRIVATE'?'selected':'')+'>仅自己可见</option>'+(me?.role==='admin'||me?.role==='manager'?'<option value="TENANT" '+(visibility==='TENANT'?'selected':'')+'>当前租户共享</option>':'')+'</select></div><div class="notice">只保存阶段、审批角色、SLA 和流转关系；系统 Gate 与 Quality Policy 不会写入模板。</div><div class="actions"><button class="btn secondary" type="button" onclick="openWorkflowTemplatePicker()">取消</button><button class="btn" type="button" onclick="saveCustomWorkflowTemplate()">保存模板</button></div>');
 }
@@ -669,7 +670,7 @@ async function saveCustomWorkflowTemplate(){
   const name=$('wfTemplateName')?.value.trim(),description=$('wfTemplateDescription')?.value.trim()||'',category=$('wfTemplateCategory')?.value.trim().toLowerCase()||'custom',visibility=$('wfTemplateVisibility')?.value||'PRIVATE';
   if(!name||!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(category)){toast('请填写模板名称和有效分类 Key');return}
   const id=workflowTemplateEditingId,existing=workflowCustomTemplates.find(t=>t.id===id);
-  const payload={name,description,category,visibility,stages:workflowTemplatePayloadStages()};
+  const payload={name,description,category,visibility,stages:workflowTemplateEditingStages.map((x,i)=>({...x,order:i+1,next_keys:[...(x.next_keys||[])]}))};
   const saved=id?await api('/api/v1/workflow-templates/'+encodeURIComponent(id),{method:'PUT',body:JSON.stringify({...payload,expected_version:existing?.template_version||1})}):await api('/api/v1/workflow-templates',{method:'POST',body:JSON.stringify(payload)});
   if(!saved)return;toast(id?'自定义模板已更新':'自定义模板已保存');await openWorkflowTemplatePicker();
  });
