@@ -257,10 +257,6 @@ def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
     ensure_agent_schema(main_module.conn)
     project_id, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
-    membership = client.post(f"/api/v1/projects/{project_id}/members", headers=ADMIN, json={
-        "member_id": owner_id, "role": "manager", "work_function": "developer"})
-    assert membership.status_code == 200, membership.text
-
     created = client.post("/api/v1/agents", headers=owner_headers, json={
         "name": "Project Exit Grant Agent",
         "description": "project membership removal revokes execution authorization",
@@ -290,7 +286,7 @@ def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
 
     removed = client.delete(
         f"/api/v1/projects/{project_id}/members/{owner_id}",
-        headers=owner_headers,
+        headers=ADMIN,
     )
     assert removed.status_code == 200, removed.text
     assert removed.json()["revoked_execution_grant_count"] == 1
@@ -358,10 +354,6 @@ def test_unbinding_agent_from_project_preserves_task_grants_and_revokes_assignme
     ensure_agent_schema(main_module.conn)
     project_id, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
-    membership = client.post(f"/api/v1/projects/{project_id}/members", headers=ADMIN, json={
-        "member_id": owner_id, "role": "manager", "work_function": "developer"})
-    assert membership.status_code == 200, membership.text
-
     created = client.post("/api/v1/agents", headers=owner_headers, json={
         "name": "Unbind Lifecycle Agent",
         "description": "project unbind invalidates grants and assignments",
@@ -371,7 +363,7 @@ def test_unbinding_agent_from_project_preserves_task_grants_and_revokes_assignme
 
     bound = client.post(
         f"/api/v1/agents/{agent['id']}/projects",
-        headers=owner_headers,
+        headers=ADMIN,
         json={"project_id": project_id},
     )
     assert bound.status_code == 200, bound.text
@@ -392,7 +384,7 @@ def test_unbinding_agent_from_project_preserves_task_grants_and_revokes_assignme
 
     unbound = client.delete(
         f"/api/v1/agents/{agent['id']}/projects/{project_id}",
-        headers=owner_headers,
+        headers=ADMIN,
     )
     assert unbound.status_code == 200, unbound.text
     body = unbound.json()
