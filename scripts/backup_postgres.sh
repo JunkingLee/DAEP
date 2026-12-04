@@ -13,17 +13,26 @@ if [ -n "${DAEP_BACKUP_DATABASE_URL:-}" ]; then
   command -v pg_dumpall >/dev/null 2>&1 || { echo "pg_dumpall is required" >&2; exit 2; }
   command -v pg_restore >/dev/null 2>&1 || { echo "pg_restore is required" >&2; exit 2; }
   pg_dump --format=custom "$DAEP_BACKUP_DATABASE_URL" > "$file"
-  pg_dumpall --globals-only --dbname="$DAEP_BACKUP_DATABASE_URL" > "$globals"
+  pg_dumpall --globals-only --no-role-passwords --dbname="$DAEP_BACKUP_DATABASE_URL" > "$globals"
+  pg_restore --list "$file" >/dev/null
 else
-  docker compose -f "$compose" exec -T postgres sh -ec 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$file"
-  docker compose -f "$compose" exec -T postgres sh -ec 'pg_dumpall -U "$POSTGRES_USER" --globals-only' > "$globals"
+  : "${DAEP_BACKUP_DB_PASSWORD:?Set DAEP_BACKUP_DB_PASSWORD for the dedicated backup role}"
+  docker compose -f "$compose" exec -T postgres sh -ec '
+    export PGPASSWORD="$DAEP_BACKUP_DB_PASSWORD"
+    pg_dump -U daep_backup -d "$POSTGRES_DB" -Fc
+  ' > "$file"
+  docker compose -f "$compose" exec -T postgres sh -ec '
+    export PGPASSWORD="$DAEP_BACKUP_DB_PASSWORD"
+    pg_dumpall -U daep_backup -d "$POSTGRES_DB" --globals-only --no-role-passwords
+  ' > "$globals"
   docker compose -f "$compose" exec -T postgres pg_restore --list < "$file" >/dev/null
 fi
 
 test -s "$file"
 test -s "$globals"
-if [ -n "${DAEP_BACKUP_DATABASE_URL:-}" ]; then
-  pg_restore --list "$file" >/dev/null
+if grep -Eiq 'PASSWORD[[:space:]]+' "$globals"; then
+  echo "Globals export unexpectedly contains role password clauses" >&2
+  exit 2
 fi
 (cd "$DAEP_BACKUP_DIR" && sha256sum "$(basename "$file")" "$(basename "$globals")" > "$(basename "$file").sha256")
 chmod 600 "$file" "$globals" "$file.sha256"
