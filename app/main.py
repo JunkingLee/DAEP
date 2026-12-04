@@ -847,9 +847,19 @@ def _ensure_agent_task_policy(c, task, responsible_member_id, stamp=None, allow_
     return policy
 
 def _active_agent_grants(c, task_id, stamp):
-    c.execute("""UPDATE agent_task_grants SET status='EXPIRED',updated_at=?
+    # Materialize expiry and its audit record atomically. The task-level lock
+    # held by callers serializes this transition with grant creation/revocation.
+    expired=c.execute("""SELECT id,agent_id,owner_member_id,tenant_id FROM agent_task_grants
         WHERE task_id=? AND status IN ('AUTHORIZED','ACCEPTED') AND expires_at<=?""",
-        (stamp,task_id,stamp))
+        (task_id,stamp)).fetchall()
+    for grant in expired:
+        changed=c.execute("""UPDATE agent_task_grants SET status='EXPIRED',updated_at=?
+            WHERE id=? AND status IN ('AUTHORIZED','ACCEPTED') AND expires_at<=?""",
+            (stamp,grant['id'],stamp))
+        if changed.rowcount:
+            event(c,'agent.task_grant.expired',grant['owner_member_id'],task_id,{
+                'grant_id':grant['id'],'agent_id':grant['agent_id'],'source':'active_grant_materialization'},
+                tenant_override=grant['tenant_id'])
     return c.execute("""SELECT id,agent_id,status,expires_at FROM agent_task_grants
         WHERE task_id=? AND status IN ('AUTHORIZED','ACCEPTED') AND expires_at>?""",
         (task_id,stamp)).fetchall()
