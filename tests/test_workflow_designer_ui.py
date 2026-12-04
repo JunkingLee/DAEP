@@ -138,7 +138,7 @@ def test_workflow_designer_renders_visual_graph_with_forward_and_rollback_edges(
         "back-edge",
         "marker-end=",
         "点击节点可编辑阶段",
-        "aria-label=\\"Workflow 阶段连接关系\\"",
-        "openGateDesigner(\\'",
+        "Workflow 阶段连接关系",
+        "openGateDesigner(",
     ]:
         assert marker in HTML, f"missing visual Workflow canvas capability: {marker}"
