@@ -78,7 +78,7 @@ All currently registered `/internal/v1/*` routes invoke `require_worker()`. The 
 
 ## Mounted API route inventory (SEC-09)
 
-The route inventory was enumerated from the mounted application source at this revision. It covers 149 HTTP routes plus one WebSocket endpoint (156 total route registrations):
+The route inventory was enumerated from the mounted application source at this revision. It covers 149 HTTP routes plus one WebSocket endpoint (150 total route registrations):
 
 | Source module | HTTP routes | WebSocket | Authorization focus |
 |---|---:|---:|---|
