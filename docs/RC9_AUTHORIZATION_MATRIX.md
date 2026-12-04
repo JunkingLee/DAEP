@@ -68,6 +68,14 @@ All currently registered `/internal/v1/*` routes invoke `require_worker()`. The 
 - `POST /internal/v1/outbox/{outbox_id}/complete`
 - `POST /internal/v1/outbox/{outbox_id}/fail`
 
+### Project governance role matrix and approval integrity (SEC-09)
+
+- Project Member, Reviewer and Manager can read the project workflow when they are project members; only Owner/Manager can update workflow and project gate configuration.
+- Direct Owner role assignment is platform-administrator-only; direct Manager assignment by a Member is restricted to project Owners. Existing role changes must use the independent approval workflow.
+- Role-change approval is limited to a different project Owner or platform administrator; the requester cannot approve their own request. Managers cannot decide role-change approvals.
+- Approval transitions are serialized: SQLite uses an immediate write transaction; PostgreSQL locks the approval and target membership rows. Role updates are conditional on the recorded previous role, and approval status updates must affect exactly one pending row.
+- Regression coverage verifies the role matrix, Manager approval denial, duplicate-decision rejection and successful/rejected approval paths.
+
 ## Regression evidence
 
 The focused Agent identity regression test verifies:
@@ -84,13 +92,13 @@ Additional security regressions:
 - SEC-07 verifies cross-tenant isolation for Collaboration Sessions, Collaboration Grants, message history, message creation and proposal reads/writes, with positive controls for the owning Tenant's Agent.
 - SEC-08 exercises concurrent Task Execution Grant revocation versus Agent task reads and blocked-state writes on PostgreSQL; post-revocation requests are denied.
 
-Latest full CI run: `47277227169` — all 8 jobs passed, including Python 3.11/3.12/3.13, Browser E2E, PostgreSQL migrations/RLS and SEC-01 through SEC-08, Container Build, Production Compose and Quality Gate.
+Latest full CI run: `47278412161` — all 8 jobs passed, including Python 3.11/3.12/3.13, Browser E2E, PostgreSQL migrations/RLS, Container Build, Production Compose and Quality Gate. SEC-09 role-matrix and approval-integrity regressions are included in this run.
 
 ## Remaining verification
 
 The following still need dedicated negative tests or target-environment evidence:
 1. Exhaustive route inventory for every mounted router, including routes that use project-level read access by design.
-2. Complete Owner / Manager / Reviewer / Member permission matrix across every project governance and quality-policy endpoint.
+2. Complete Owner / Manager / Reviewer / Member permission matrix across every mounted project governance and quality-policy endpoint; SEC-09 adds the workflow/gate configuration and role-change approval paths, but does not yet prove every endpoint.
 3. Cross-Tenant attempts for every resource family, including historical/legacy rows and RLS behavior under production roles. SEC-07 covers the collaboration domain; it does not establish exhaustive coverage of all resource families.
 4. Expiry-boundary behavior for Task Execution Grants, including expiry concurrent with Agent read/write operations. SEC-08 covers explicit Owner revocation races; SEC-06 covers Collaboration Grant message read/write races.
 5. Real two-Member / two-Agent interoperability and deployment-specific OIDC, database backup/restore and penetration testing.
