@@ -151,3 +151,20 @@ def test_workflow_api_integrates_typed_node_config_with_legacy_compatibility():
     assert "'node_config':node_config" in MAIN
     assert "Stored Workflow node configuration is invalid" in MAIN
     assert "Project manager or platform administrator required" in MAIN
+
+
+def test_workflow_node_config_panel_supports_typed_nodes_and_artifact_contracts():
+    for marker in [
+        "function workflowNodeConfigForStage(",
+        "function renderWorkflowNodeConfigEditor(",
+        "wfNodeType",
+        "wfAgentProfile",
+        "wfScriptRegistry",
+        "wfConditionRules",
+        "wfSubworkflowId",
+        "wfNodeInputs",
+        "wfNodeOutputs",
+        "stage.node_config=nodeConfig",
+        "不执行表达式或脚本",
+    ]:
+        assert marker in HTML, f"missing Workflow node configuration UI: {marker}"
