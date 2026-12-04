@@ -42,6 +42,7 @@
 - `deploy/postgres/ensure-backup-role.py` 在每次生产 migrate 阶段幂等创建/更新该角色，因此已有数据卷升级后也会补齐角色并同步密码。
 - 该角色明确设置为 `NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT NOREPLICATION BYPASSRLS`，不加入 `pg_read_all_data` 等集群级预定义数据角色；仅在 DAEP 数据库的 `public` schema 获得 USAGE、现有表/序列的 SELECT，以及由 `daep_bootstrap` 创建的新表/序列的默认 SELECT 权限。不授予应用服务角色，也不使用 `daep_runtime` 或 `daep_privileged_login` 执行备份。
 - `BYPASSRLS` 是为了在启用 `FORCE ROW LEVEL SECURITY` 的租户表上导出完整数据。它是专用备份身份的明确能力，不代表该角色是超级用户。
+- **连接范围说明**：PostgreSQL 默认通常向 `PUBLIC` 授予数据库 `CONNECT` / `TEMPORARY`。当前配置显式授予 DAEP 数据库 `CONNECT`，但不会全局撤销 `PUBLIC` 的连接权限；因此在默认数据库 ACL 下，`daep_backup` 可能仍能连接同集群的其他数据库。本次权限边界保证它没有其他数据库的对象读取权限（CI 已验证能连接但不能读取测试表），不应将其描述为“无法连接其他数据库”。若部署要求连连接都禁止，应由 DBA 对目标数据库配置专属 ACL 或 `pg_hba.conf` 规则，避免为了单个账号全局撤销 `PUBLIC CONNECT` 而影响其他服务。
 - `scripts/backup_postgres.sh` 的 Compose 路径使用 `daep_backup`；直连路径要求 `DAEP_BACKUP_DATABASE_URL` 指向该专用角色。
 - globals 导出使用 `pg_dumpall --globals-only --no-role-passwords`，保留角色/权限清单但不导出角色密码 verifier。globals 文件仍属于敏感运维材料，必须加密并限制访问。
 
