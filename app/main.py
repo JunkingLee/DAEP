@@ -1185,7 +1185,14 @@ def assign_task_to_agent(task_id:str, body:dict, authorization:str=Header(None))
         if project['status']=='CLOSED': raise HTTPException(409,'Project is closed')
         agent=c.execute("SELECT id,status FROM agents WHERE id=? AND tenant_id=?",(agent_id,project['tenant_id'])).fetchone()
         if not agent or agent['status']!='ACTIVE': raise HTTPException(404,'Active Agent not found in this tenant')
-        binding=c.execute("SELECT 1 FROM agent_project_bindings WHERE project_id=? AND agent_id=? AND status='ACTIVE'",(pid,agent_id)).fetchone()
+        # Lock the project binding before the Task row. Agent unbinding
+        # takes the same lock order, preventing an assignment from being
+        # committed after the binding has been removed.
+        binding_lock_sql="""SELECT id FROM agent_project_bindings
+            WHERE project_id=? AND agent_id=? AND status='ACTIVE'"""
+        if DATABASE_URL.startswith(('postgresql://','postgres://')):
+            binding_lock_sql += " FOR UPDATE"
+        binding=c.execute(binding_lock_sql,(pid,agent_id)).fetchone()
         if not binding: raise HTTPException(409,'Agent must be actively bound to this project before assignment')
         task_lock_sql='SELECT id FROM tasks WHERE id=?'
         if DATABASE_URL.startswith(('postgresql://','postgres://')):
