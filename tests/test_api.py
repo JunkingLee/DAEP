@@ -1008,7 +1008,7 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     assert 'scope_agent_owner_id <> NEW.owner_member_id' in agent_scope_migration
     assert 'GRANT EXECUTE ON FUNCTION public.daep_validate_agent_collaboration_proposal_scope() TO daep_runtime' in agent_scope_migration
     assert 'SECURITY DEFINER' not in agent_scope_migration
-    assert 'DO $' in agent_scope_migration
+    assert 'DO $$' in agent_scope_migration
     agent_identity_scope_migration=(root/'alembic/versions/0051_rc61_agent_identity_scope.py').read_text()
     assert '0051_rc61_agent_identity_scope' in agent_identity_scope_migration
     for trigger in (
@@ -6241,7 +6241,6 @@ def test_agent_task_grant_revoke_vs_execution_read_has_no_deadlock_and_revokes_a
     with main_module.conn() as c:
         row=c.execute('SELECT status FROM agent_task_grants WHERE id=?',(grant_id,)).fetchone()
     assert row['status']=='REVOKED'
- in agent_scope_migration
     agent_identity_scope_migration=(root/'alembic/versions/0051_rc61_agent_identity_scope.py').read_text()
     assert '0051_rc61_agent_identity_scope' in agent_identity_scope_migration
     for trigger in (
