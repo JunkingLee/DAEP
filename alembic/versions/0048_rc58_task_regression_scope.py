@@ -102,6 +102,18 @@ def upgrade():
     op.execute("""
         REVOKE ALL ON FUNCTION public.daep_validate_task_regression_scope() FROM PUBLIC
     """)
+    op.execute("""
+        DO $
+        BEGIN
+            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'daep_runtime') THEN
+                GRANT EXECUTE ON FUNCTION public.daep_validate_task_regression_scope() TO daep_runtime;
+            END IF;
+            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'daep_privileged_login') THEN
+                GRANT EXECUTE ON FUNCTION public.daep_validate_task_regression_scope() TO daep_privileged_login;
+            END IF;
+        END
+        $;
+    """)
 
 
 def downgrade():
