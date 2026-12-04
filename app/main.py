@@ -1188,7 +1188,7 @@ def assign_task_to_agent(task_id:str, body:dict, authorization:str=Header(None))
         # Lock the project binding before the Task row. Agent unbinding
         # takes the same lock order, preventing an assignment from being
         # committed after the binding has been removed.
-        binding_lock_sql="""SELECT id FROM agent_project_bindings
+        binding_lock_sql="""SELECT agent_id FROM agent_project_bindings
             WHERE project_id=? AND agent_id=? AND status='ACTIVE'"""
         if DATABASE_URL.startswith(('postgresql://','postgres://')):
             binding_lock_sql += " FOR UPDATE"
