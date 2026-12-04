@@ -65,3 +65,26 @@ def test_workflow_designer_is_responsive_and_does_not_offer_unsafe_disable_switc
     assert "@media(max-width:760px){.wf-layout" in HTML
     assert "Workflow 规则校验已启用" in HTML
     assert 'id="wfEnabled"' not in HTML
+
+
+def test_builtin_workflow_template_catalog_and_safe_application():
+    for template_id in [
+        "software_delivery",
+        "project_management",
+        "approval",
+        "bug_fix",
+        "content_production",
+        "agent_automation",
+    ]:
+        assert "id:'" + template_id + "'" in HTML
+    for marker in [
+        "function openWorkflowTemplatePicker()",
+        "function previewWorkflowTemplate(",
+        "function applyWorkflowTemplate(",
+        "const incompatible=[...new Set(projectTasks",
+        "请先迁移这些任务，再应用模板",
+        "模板只替换当前编辑器中的 Workflow 草稿",
+        "openWorkflowTemplatePicker()",
+    ]:
+        assert marker in HTML, f"missing Workflow template capability: {marker}"
+    assert "REVIEW" in HTML and "DONE" in HTML
