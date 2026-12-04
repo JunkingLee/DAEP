@@ -89,7 +89,7 @@ def test_permanent_execution_grant_ignores_expiry_days_and_remains_active():
     inbox = client.get("/api/v1/agents/me/grants", headers=agent_headers)
     assert inbox.status_code == 200, inbox.text
     item = next(x for x in inbox.json()["items"] if x["grant_id"] == body["id"])
-    assert item["status"] == "ACCEPTED"
+    assert item["grant_status"] == "ACCEPTED"
     assert item["expires_at"].startswith("9999-12-31")
 
     revoked = client.request(
@@ -257,11 +257,9 @@ def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
     ensure_agent_schema(main_module.conn)
     project_id, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
-    with main_module.conn() as db:
-        db.execute(
-            "INSERT OR IGNORE INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,?,?)",
-            (project_id, owner_id, "manager", "developer", main_module.now()),
-        )
+    membership = client.post(f"/api/v1/projects/{project_id}/members", headers=ADMIN, json={
+        "member_id": owner_id, "role": "manager", "work_function": "developer"})
+    assert membership.status_code == 200, membership.text
 
     created = client.post("/api/v1/agents", headers=owner_headers, json={
         "name": "Project Exit Grant Agent",
@@ -353,18 +351,16 @@ def test_execution_grant_is_revoked_when_member_is_disabled_after_agent_was_alre
     assert row["revoke_reason"] == "Agent owner account disabled"
 
 
-def test_unbinding_agent_from_project_revokes_execution_grants_and_assignments():
+def test_unbinding_agent_from_project_preserves_task_grants_and_revokes_assignments():
     from app.agent_identity import ensure_agent_schema
     import app.main as main_module
 
     ensure_agent_schema(main_module.conn)
     project_id, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
-    with main_module.conn() as db:
-        db.execute(
-            "INSERT OR IGNORE INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,?,?)",
-            (project_id, owner_id, "manager", "developer", main_module.now()),
-        )
+    membership = client.post(f"/api/v1/projects/{project_id}/members", headers=ADMIN, json={
+        "member_id": owner_id, "role": "manager", "work_function": "developer"})
+    assert membership.status_code == 200, membership.text
 
     created = client.post("/api/v1/agents", headers=owner_headers, json={
         "name": "Unbind Lifecycle Agent",
@@ -400,7 +396,7 @@ def test_unbinding_agent_from_project_revokes_execution_grants_and_assignments()
     )
     assert unbound.status_code == 200, unbound.text
     body = unbound.json()
-    assert body["revoked_execution_grant_count"] == 1
+    assert body["revoked_execution_grant_count"] == 0
     assert body["revoked_assignment_count"] == 1
 
     # A removed project binding must not permit a subsequent Agent assignment.
@@ -420,7 +416,7 @@ def test_unbinding_agent_from_project_revokes_execution_grants_and_assignments()
             "SELECT status FROM agent_task_assignments WHERE id=?",
             (assignment.json()["id"],),
         ).fetchone()
-    assert grant_row["status"] == "REVOKED"
-    assert grant_row["revoke_reason"] == "Agent unbound from project"
-    assert grant_row["revoked_by_member_id"]
+    assert grant_row["status"] == "AUTHORIZED"
+    assert grant_row["revoke_reason"] is None
+    assert grant_row["revoked_by_member_id"] is None
     assert assignment_row["status"] == "REVOKED"
