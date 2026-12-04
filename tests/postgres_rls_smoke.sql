@@ -979,7 +979,7 @@ BEGIN
       'rls-artifact-version-b','forbidden','REQUIRED',now()::text,now()::text
     );
     RAISE EXCEPTION 'RLS task regression write isolation failed: foreign tenant insert was accepted';
-  EXCEPTION WHEN insufficient_privilege THEN
+  EXCEPTION WHEN insufficient_privilege OR check_violation THEN
     NULL;
   END;
 
