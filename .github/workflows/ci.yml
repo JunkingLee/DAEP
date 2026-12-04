@@ -211,6 +211,7 @@ jobs:
           PGHOST: 127.0.0.1
           PGPORT: "5432"
           PGUSER: postgres
+          DAEP_BACKUP_DB_PASSWORD: ci-backup-role-password
         run: bash tests/postgres_backup_least_privilege.sh
 
       - name: Exercise full PostgreSQL backup and restore round-trip
