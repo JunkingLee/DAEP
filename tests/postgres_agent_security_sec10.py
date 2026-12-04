@@ -264,6 +264,80 @@ def main():
         else:
             assert lifecycle_counts.get("agent.collaboration_grant.renewed", 0) == 0, lifecycle_counts
 
+        # Project-member removal and new Collaboration Grant authorization must
+        # share the Member advisory lock. A grant created first is revoked by
+        # removal; a removal committed first prevents the new grant.
+        removal_project = _ok(client.post(
+            "/api/v1/projects", headers=ADMIN,
+            json={"name": "SEC10 project removal race"},
+        ))
+        removal_owner = _ok(client.post(
+            "/api/v1/members", headers=ADMIN,
+            json={"name": "SEC10 project removal owner"},
+        ))
+        removal_headers = {"Authorization": f"Bearer {removal_owner['token']}"}
+        _ok(client.post(
+            f"/api/v1/projects/{removal_project['id']}/members",
+            headers=ADMIN, json={"member_id": removal_owner["id"], "role": "member"},
+        ))
+        removal_requirement = _ok(client.post(
+            "/api/v1/requirements", headers=ADMIN,
+            json={"project_id": removal_project["id"], "title": "SEC10 removal race requirement"},
+        ))
+        removal_task = _ok(client.post(
+            "/api/v1/tasks", headers=ADMIN,
+            json={"requirement_id": removal_requirement["id"],
+                  "title": "SEC10 removal race task",
+                  "assignee_member_ids": [removal_owner["id"]]},
+        ))
+        _ok(client.get(
+            f"/api/v1/tasks/{removal_task['id']}/collaboration-session",
+            headers=removal_headers,
+        ))
+        removal_agent = _ok(client.post(
+            "/api/v1/agents", headers=removal_headers,
+            json={"name": "SEC10 removal existing Agent", "description": "cleanup baseline"},
+        ))
+        existing_removal_grant = _ok(client.post(
+            f"/api/v1/tasks/{removal_task['id']}/collaboration-grants",
+            headers=removal_headers,
+            json={"agent_id": removal_agent["agent"]["id"], "scopes": ["session.read"]},
+        ))
+        race_new_agent = _ok(client.post(
+            "/api/v1/agents", headers=removal_headers,
+            json={"name": "SEC10 removal concurrent Agent", "description": "authorization race"},
+        ))
+        create_during_removal, remove_member_response = _race(
+            lambda: client.post(
+                f"/api/v1/tasks/{removal_task['id']}/collaboration-grants",
+                headers=removal_headers,
+                json={"agent_id": race_new_agent["agent"]["id"], "scopes": ["session.read"]},
+            ),
+            lambda: client.delete(
+                f"/api/v1/projects/{removal_project['id']}/members/{removal_owner['id']}",
+                headers=ADMIN,
+            ),
+        )
+        assert remove_member_response.status_code == 200, remove_member_response.text
+        assert create_during_removal.status_code in (200, 403, 404, 409), create_during_removal.text
+        with conn() as db:
+            removal_rows = db.execute(
+                "SELECT id,status,revoked_at,revoke_reason FROM agent_collaboration_grants "
+                "WHERE owner_member_id=? AND project_id=?",
+                (removal_owner["id"], removal_project["id"]),
+            ).fetchall()
+            removal_events = db.execute(
+                "SELECT COUNT(*) n FROM events WHERE event_type='agent.collaboration_grant.revoked' "
+                "AND payload LIKE ? AND payload LIKE ?",
+                (f'%"owner_member_id": "{removal_owner["id"]}"%',
+                 '%Agent Owner removed from project%'),
+            ).fetchone()
+        assert all(row["status"] == "REVOKED" and row["revoked_at"] is not None
+                   and row["revoke_reason"] == "Agent Owner removed from project"
+                   for row in removal_rows), removal_rows
+        assert len(removal_rows) in (1, 2), removal_rows
+        assert removal_events["n"] == len(removal_rows), removal_events
+
         # Disabling an Agent Owner must revoke every active Collaboration Grant
         # and leave a durable audit event before the owner account is disabled.
         owner_disable_agent = _ok(client.post(
