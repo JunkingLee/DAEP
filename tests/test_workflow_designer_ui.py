@@ -165,6 +165,7 @@ def test_workflow_node_config_panel_supports_typed_nodes_and_artifact_contracts(
         "wfNodeInputs",
         "wfNodeOutputs",
         "stage.node_config=nodeConfig",
+        "!applyWorkflowStageEditor()",
         "不执行表达式或脚本",
     ]:
         assert marker in HTML, f"missing Workflow node configuration UI: {marker}"
