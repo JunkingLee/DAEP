@@ -418,10 +418,7 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
                 'revoked_collaboration_grant_count':0})
             return {'status':'UNBOUND','revoked_assignment_count':len(active_assignments),
                 'revoked_execution_grant_count':0,
-                'revoked_collaboration_grant_count':0})
-            return {'status':'UNBOUND','revoked_assignment_count':len(active_assignments),
-                'revoked_execution_grant_count':len(active_grants),
-                'revoked_collaboration_grant_count':len(active_collaboration_grants)}
+                'revoked_collaboration_grant_count':0}
 
     @app.get('/api/v1/mcp/context')
     def mcp_context(authorization: str = Header(default='')):
