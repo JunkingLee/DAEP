@@ -659,25 +659,25 @@ INSERT INTO project_risk_events(
  id,tenant_id,project_id,task_id,artifact_version_id,risk_key,artifact_type,quality_check_key,
  title,description,severity,status,occurrence_count,first_seen_at,last_seen_at,created_at,updated_at
 ) VALUES
- ('rls-risk-a','tenant-a','rls-probe-a','rls-task-a','rls-artifact-version-a','risk-a','test_report','check-a',
+ ('rls-risk-a','tenant-a','rls-probe-a','rls-child-a','rls-artifact-version-a','risk-a','test_report','check-a',
   'A risk','A','LOW','OPEN',1,now()::text,now()::text,now()::text,now()::text),
- ('rls-risk-b','tenant-b','rls-probe-b','rls-task-b','rls-artifact-version-b','risk-b','test_report','check-b',
+ ('rls-risk-b','tenant-b','rls-probe-b','rls-child-b','rls-artifact-version-b','risk-b','test_report','check-b',
   'B risk','B','LOW','OPEN',1,now()::text,now()::text,now()::text,now()::text)
 ON CONFLICT (id) DO NOTHING;
 INSERT INTO task_regressions(
  id,tenant_id,project_id,task_id,failed_artifact_version_id,risk_id,quality_check_key,
  status,created_at,updated_at
 ) VALUES
- ('rls-regression-a','tenant-a','rls-probe-a','rls-task-a','rls-artifact-version-a','rls-risk-a','check-a',
+ ('rls-regression-a','tenant-a','rls-probe-a','rls-child-a','rls-artifact-version-a','rls-risk-a','check-a',
   'REQUIRED',now()::text,now()::text),
- ('rls-regression-b','tenant-b','rls-probe-b','rls-task-b','rls-artifact-version-b','rls-risk-b','check-b',
+ ('rls-regression-b','tenant-b','rls-probe-b','rls-child-b','rls-artifact-version-b','rls-risk-b','check-b',
   'REQUIRED',now()::text,now()::text)
 ON CONFLICT (id) DO NOTHING;
 INSERT INTO project_risk_occurrences(
  id,tenant_id,project_id,task_id,risk_id,artifact_version_id,quality_check_key,severity,message,occurred_at
 ) VALUES
- ('rls-risk-occurrence-a','tenant-a','rls-probe-a','rls-task-a','rls-risk-a','rls-artifact-version-a','check-a','LOW','A',now()::text),
- ('rls-risk-occurrence-b','tenant-b','rls-probe-b','rls-task-b','rls-risk-b','rls-artifact-version-b','check-b','LOW','B',now()::text)
+ ('rls-risk-occurrence-a','tenant-a','rls-probe-a','rls-child-a','rls-risk-a','rls-artifact-version-a','check-a','LOW','A',now()::text),
+ ('rls-risk-occurrence-b','tenant-b','rls-probe-b','rls-child-b','rls-risk-b','rls-artifact-version-b','check-b','LOW','B',now()::text)
 ON CONFLICT (id) DO NOTHING;
 INSERT INTO project_approvals(id,project_id,tenant_id,requester_member_id,action,payload,status,created_at) VALUES ('rls-approval-a','rls-probe-a','tenant-a','rls-member-a','PROJECT_ROLE_CHANGE','{}','PENDING',now()::text),('rls-approval-b','rls-probe-b','tenant-b','rls-member-b','PROJECT_ROLE_CHANGE','{}','PENDING',now()::text) ON CONFLICT (id) DO NOTHING;
 INSERT INTO messages(id,recipient_member_id,tenant_id,task_id,message_type,title,content,priority,status,created_at,acked_at)
@@ -994,8 +994,47 @@ BEGIN
   EXCEPTION WHEN check_violation THEN
     NULL;
   END;
+
+  -- A version cannot point at an Artifact belonging to another Task.
+  BEGIN
+    INSERT INTO artifact_versions(
+      id,artifact_id,task_id,version_number,actor_type,actor_member_id,tenant_id,review_status,created_at
+    ) VALUES (
+      'rls-artifact-version-cross-task','rls-artifact-a','rls-task-a',99,
+      'MEMBER','rls-member-a','tenant-a','PENDING',now()::text
+    );
+    RAISE EXCEPTION 'Artifact version scope guard accepted an Artifact from another Task';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- Risk events and occurrences must all point to the same Task.
+  BEGIN
+    INSERT INTO project_risk_events(
+      id,tenant_id,project_id,task_id,artifact_version_id,risk_key,artifact_type,quality_check_key,
+      title,description,first_seen_at,last_seen_at,created_at,updated_at
+    ) VALUES (
+      'rls-risk-cross-task','tenant-a','rls-probe-a','rls-task-a','rls-artifact-version-a',
+      'cross-task-risk','test_report','cross-task','Cross task','Invalid',now()::text,now()::text,now()::text,now()::text
+    );
+    RAISE EXCEPTION 'Risk event scope guard accepted an artifact from another Task';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO project_risk_occurrences(
+      id,tenant_id,project_id,task_id,risk_id,artifact_version_id,quality_check_key,severity,message,occurred_at
+    ) VALUES (
+      'rls-risk-occurrence-cross-task','tenant-a','rls-probe-a','rls-task-a',
+      'rls-risk-a','rls-artifact-version-a','cross-task','LOW','Invalid',now()::text
+    );
+    RAISE EXCEPTION 'Risk occurrence scope guard accepted a mismatched Task';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
 END
-$$;
+$;
 
 DO $function_default_acl_audit$
 DECLARE
