@@ -92,8 +92,8 @@ def test_permanent_execution_grant_ignores_expiry_days_and_remains_active():
     assert item["status"] == "ACCEPTED"
     assert item["expires_at"].startswith("9999-12-31")
 
-    revoked = client.delete(
-        f"/api/v1/agent-grants/{body['id']}",
+    revoked = client.request(
+        "DELETE", f"/api/v1/agent-grants/{body['id']}",
         headers=owner_headers,
         json={"reason": "Permanent grant active-state regression"},
     )
@@ -161,8 +161,8 @@ def test_execution_grant_accept_rejects_expired_and_revoked_grants():
 
     with main_module.conn() as db:
         db.execute(
-            "UPDATE agent_task_grants SET expires_at=? WHERE id=?",
-            ("2000-01-01T00:00:00+00:00", expired_id),
+            "UPDATE agent_task_grants SET created_at=?,expires_at=? WHERE id=?",
+            ("1999-01-01T00:00:00+00:00", "2000-01-01T00:00:00+00:00", expired_id),
         )
 
     expired_accept = client.post(
@@ -179,8 +179,8 @@ def test_execution_grant_accept_rejects_expired_and_revoked_grants():
     assert revoked.status_code == 200, revoked.text
     revoked_id = revoked.json()["id"]
 
-    revoke = client.delete(
-        f"/api/v1/agent-grants/{revoked_id}",
+    revoke = client.request(
+        "DELETE", f"/api/v1/agent-grants/{revoked_id}",
         headers=owner_headers,
         json={"reason": "boundary test"},
     )
@@ -200,8 +200,14 @@ def test_execution_grant_is_completed_when_task_review_is_approved():
     import app.main as main_module
 
     ensure_agent_schema(main_module.conn)
-    _, _, owner_token, task_id = setup_project_task()
+    project_id, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
+    reviewer = client.post("/api/v1/members", headers=ADMIN, json={"name": "Execution Grant Reviewer"})
+    assert reviewer.status_code == 200, reviewer.text
+    reviewer_headers = {"Authorization": f"Bearer {reviewer.json()['token']}"}
+    added = client.post(f"/api/v1/projects/{project_id}/members", headers=ADMIN, json={
+        "member_id": reviewer.json()["id"], "role": "reviewer"})
+    assert added.status_code == 200, added.text
 
     created = client.post("/api/v1/agents", headers=owner_headers, json={
         "name": "Execution Grant Completion Agent",
@@ -227,7 +233,7 @@ def test_execution_grant_is_completed_when_task_review_is_approved():
 
     approved = client.post(
         f"/api/v1/tasks/{task_id}/review",
-        headers=owner_headers,
+        headers=reviewer_headers,
         json={"decision": "APPROVE", "comment": "Execution grant lifecycle test"},
     )
     assert approved.status_code == 200, approved.text
@@ -249,7 +255,7 @@ def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
     import app.main as main_module
 
     ensure_agent_schema(main_module.conn)
-    _, project_id, owner_token, task_id = setup_project_task()
+    project_id, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
 
     created = client.post("/api/v1/agents", headers=owner_headers, json={
@@ -271,7 +277,7 @@ def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
     # Agent-owner authorization boundary rather than assignee removal.
     other = client.post("/api/v1/members", headers=ADMIN, json={"name": "Remaining Assignee"})
     assert other.status_code == 200, other.text
-    other_id = other.json()["member"]["id"]
+    other_id = other.json()["id"]
     with main_module.conn() as db:
         db.execute(
             "INSERT OR IGNORE INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,?,?)",
@@ -280,7 +286,7 @@ def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
         db.execute("INSERT OR IGNORE INTO assignments(task_id,member_id) VALUES(?,?)", (task_id, other_id))
 
     removed = client.delete(
-        f"/api/v1/projects/{project_id}/members/{created.json()['member_id']}",
+        f"/api/v1/projects/{project_id}/members/{owner_id}",
         headers=owner_headers,
     )
     assert removed.status_code == 200, removed.text
@@ -327,7 +333,7 @@ def test_execution_grant_is_revoked_when_member_is_disabled_after_agent_was_alre
         )
 
     disabled = client.post(
-        f"/api/v1/members/{created.json()['member_id']}/disable",
+        f"/api/v1/members/{owner_id}/disable",
         headers=ADMIN,
     )
     assert disabled.status_code == 200, disabled.text
