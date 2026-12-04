@@ -610,8 +610,11 @@ const WORKFLOW_TEMPLATES=[
   ['READY','任务拆解','none',3600,['IN_PROGRESS']],['IN_PROGRESS','Agent 执行','none',14400,['RESULT_VERIFY']],['RESULT_VERIFY','结果验证','none',3600,['REVIEW','IN_PROGRESS']],['REVIEW','人工审核','reviewer',86400,['DONE','IN_PROGRESS']],['DONE','交付完成','none',null,[]]]}
 ];
 function workflowTemplateStages(template){return template.stages.map((x,i)=>({key:x[0],name:x[1],order:i+1,approval_role:x[2],sla_seconds:x[3],next_keys:[...x[4]]}))}
-let workflowTemplateActiveCategory='全部';
-function workflowTemplateCategories(){return ['全部',...new Set(WORKFLOW_TEMPLATES.map(t=>t.category))]}
+let workflowTemplateActiveCategory='全部',workflowCustomTemplates=[],workflowTemplateEditingId=null;
+function workflowTemplateCategories(){return ['全部',...new Set([...WORKFLOW_TEMPLATES,...workflowCustomTemplates].map(t=>t.category))]}
+function workflowTemplateAll(){return [...WORKFLOW_TEMPLATES,...workflowCustomTemplates]}
+function workflowTemplateFromApi(t){return {...t,source:'custom',stages:(t.stages||[]).map(x=>[x.key,x.name,x.approval_role,x.sla_seconds,x.next_keys||[]])}}
+async function loadWorkflowCustomTemplates(){const seq=authSessionSeq;const rows=await api('/api/v1/workflow-templates');if(seq!==authSessionSeq)return;workflowCustomTemplates=(rows.items||[]).map(workflowTemplateFromApi)}
 function workflowTemplateCard(t){
  const approvals=t.stages.filter(s=>s[2]&&s[2]!=='none').length;
  const sla=t.stages.filter(s=>s[3]!=null).length;
@@ -620,17 +623,18 @@ function workflowTemplateCard(t){
 }
 function renderWorkflowTemplateCatalog(){
  const query=($('wfTemplateSearch')?.value||'').trim().toLowerCase();
- const filtered=WORKFLOW_TEMPLATES.filter(t=>(workflowTemplateActiveCategory==='全部'||t.category===workflowTemplateActiveCategory)&&(!query||[t.name,t.category,t.description,...t.stages.map(s=>s[1])].join(' ').toLowerCase().includes(query)));
+ const all=workflowTemplateAll();const filtered=all.filter(t=>(workflowTemplateActiveCategory==='全部'||t.category===workflowTemplateActiveCategory)&&(!query||[t.name,t.category,t.description,...t.stages.map(s=>s[1])].join(' ').toLowerCase().includes(query)));
  const categoryHtml=workflowTemplateCategories().map(c=>'<button type="button" class="wf-template-filter '+(c===workflowTemplateActiveCategory?'active':'')+'" aria-pressed="'+(c===workflowTemplateActiveCategory?'true':'false')+'" onclick="setWorkflowTemplateCategory(\''+esc(c)+'\')">'+esc(c)+'</button>').join('');
  const list=$('wfTemplateGrid');
  if($('wfTemplateFilters'))$('wfTemplateFilters').innerHTML=categoryHtml;
  if(list)list.innerHTML=filtered.map(workflowTemplateCard).join('')||'<div class="wf-template-empty"><b>没有找到匹配的模板</b><span>试试其他关键词或切换分类。</span></div>';
- const count=$('wfTemplateCount');if(count)count.textContent='显示 '+filtered.length+' / '+WORKFLOW_TEMPLATES.length+' 个模板';
+ const count=$('wfTemplateCount');if(count)count.textContent='显示 '+filtered.length+' / '+all.length+' 个模板';
 }
 function setWorkflowTemplateCategory(category){workflowTemplateActiveCategory=category;renderWorkflowTemplateCatalog()}
 function workflowTemplateSearchChanged(){renderWorkflowTemplateCatalog()}
-function openWorkflowTemplatePicker(){
+async function openWorkflowTemplatePicker(){
  if(!isManager()){toast('只有项目管理员可以应用 Workflow 模板');return}
+ try{await loadWorkflowCustomTemplates()}catch(e){showError(e);return}
  workflowTemplateActiveCategory='全部';
  const body='<div class="wf-template-center"><div class="wf-template-intro"><div><p>从成熟流程开始，按项目实际情况调整阶段、审批角色与流转关系。</p><span class="muted small">模板只作为配置起点，不会自动改变项目现有任务。</span></div><label class="wf-template-search"><span aria-hidden="true">⌕</span><input id="wfTemplateSearch" type="search" aria-label="搜索 Workflow 模板" placeholder="搜索模板名称、场景或阶段…" oninput="workflowTemplateSearchChanged()"></label></div><div class="wf-template-toolbar"><div id="wfTemplateFilters" class="wf-template-filters" aria-label="模板分类"></div><span id="wfTemplateCount" class="muted small"></span></div><div id="wfTemplateGrid" class="wf-template-grid"></div><div class="notice">应用模板前会检查现有任务状态兼容性。模板只载入当前编辑器草稿，仍需检查并显式保存；系统 REVIEW / DONE、Gate 与 Quality Policy 治理约束不会被模板覆盖。</div></div>';
  openModal('Workflow 模板中心',body);
@@ -638,12 +642,12 @@ function openWorkflowTemplatePicker(){
  renderWorkflowTemplateCatalog();
 }
 function previewWorkflowTemplate(id){
- const t=WORKFLOW_TEMPLATES.find(x=>x.id===id);if(!t)return;
+ const t=workflowTemplateAll().find(x=>x.id===id);if(!t)return;
  const rows=t.stages.map((s,i)=>'<div class="wf-template-detail-stage"><span class="wf-order">'+(i+1)+'</span><div><b>'+esc(s[1])+'</b><div class="muted small">'+esc(s[0])+' · '+esc(workflowStageLabel(s[2]))+' · SLA '+esc(workflowSlaLabel(s[3]))+'</div><div class="muted small">允许流向：'+esc(s[4].join('、')||'终态')+'</div></div></div>').join('');
  openModal('模板详情 · '+esc(t.name),'<div class="wf-template-detail"><div class="wf-template-detail-summary"><span class="wf-template-category">'+esc(t.category)+'</span><p>'+esc(t.description)+'</p><div class="wf-template-meta"><span>'+t.stages.length+' 个阶段</span><span>'+t.stages.filter(s=>s[2]!=='none').length+' 个审批节点</span></div></div><div class="wf-template-detail-list">'+rows+'</div><div class="notice">使用模板会替换当前编辑器中的阶段草稿，不会立即保存到项目。</div><div class="actions" style="justify-content:space-between;margin-top:14px"><button class="btn secondary" type="button" onclick="openWorkflowTemplatePicker()">返回模板中心</button><button class="btn" type="button" onclick="applyWorkflowTemplate(\''+t.id+'\')">使用此模板</button></div></div>');
 }
 function applyWorkflowTemplate(id){
- const t=WORKFLOW_TEMPLATES.find(x=>x.id===id);if(!t)return;
+ const t=workflowTemplateAll().find(x=>x.id===id);if(!t)return;
  const stages=workflowTemplateStages(t),keys=new Set(stages.map(s=>s.key));
  const incompatible=[...new Set(projectTasks.map(x=>String(x.status||'').toUpperCase()).filter(x=>x&&!keys.has(x)))];
  if(incompatible.length){toast('当前项目仍有任务处于模板不包含的阶段：'+incompatible.join('、')+'。请先迁移这些任务，再应用模板。');return}
@@ -651,6 +655,39 @@ function applyWorkflowTemplate(id){
  toast('已载入「'+t.name+'」模板草稿，请检查后保存');
 }
 
+function workflowTemplatePayloadStages(){workflowDesignerNormalize();return workflowConfig.stages.map((s,i)=>({key:s.key,name:s.name,order:i+1,approval_role:s.approval_role||'none',sla_seconds:s.sla_seconds??null,next_keys:[...(s.next_keys||[])]}))}
+function openSaveWorkflowTemplate(id=null){
+ if(!isManager()){toast('只有项目管理员可以保存 Workflow 模板');return}
+ workflowDesignerNormalize();if($('wfEditName'))applyWorkflowStageEditor();
+ workflowTemplateEditingId=id;
+ const current=workflowCustomTemplates.find(t=>t.id===id);
+ const name=current?.name||'当前项目 Workflow',description=current?.description||'',category=current?.category||'custom',visibility=current?.visibility||'PRIVATE';
+ openModal(id?'编辑自定义模板':'保存为自定义模板','<div class="field"><label for="wfTemplateName">模板名称</label><input id="wfTemplateName" maxlength="120" value="'+esc(name)+'"></div><div class="field"><label for="wfTemplateDescription">说明</label><textarea id="wfTemplateDescription" maxlength="1000" rows="3">'+esc(description)+'</textarea></div><div class="field"><label for="wfTemplateCategory">分类 Key</label><input id="wfTemplateCategory" maxlength="40" value="'+esc(category)+'"></div><div class="field"><label for="wfTemplateVisibility">可见范围</label><select id="wfTemplateVisibility"><option value="PRIVATE" '+(visibility==='PRIVATE'?'selected':'')+'>仅自己可见</option>'+(me?.role==='admin'||me?.role==='manager'?'<option value="TENANT" '+(visibility==='TENANT'?'selected':'')+'>当前租户共享</option>':'')+'</select></div><div class="notice">只保存阶段、审批角色、SLA 和流转关系；系统 Gate 与 Quality Policy 不会写入模板。</div><div class="actions"><button class="btn secondary" type="button" onclick="openWorkflowTemplatePicker()">取消</button><button class="btn" type="button" onclick="saveCustomWorkflowTemplate()">保存模板</button></div>');
+}
+async function saveCustomWorkflowTemplate(){
+ return runUiAction('saveCustomWorkflowTemplate',async()=>{
+  const name=$('wfTemplateName')?.value.trim(),description=$('wfTemplateDescription')?.value.trim()||'',category=$('wfTemplateCategory')?.value.trim().toLowerCase()||'custom',visibility=$('wfTemplateVisibility')?.value||'PRIVATE';
+  if(!name||!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(category)){toast('请填写模板名称和有效分类 Key');return}
+  const id=workflowTemplateEditingId,existing=workflowCustomTemplates.find(t=>t.id===id);
+  const payload={name,description,category,visibility,stages:workflowTemplatePayloadStages()};
+  const saved=id?await api('/api/v1/workflow-templates/'+encodeURIComponent(id),{method:'PUT',body:JSON.stringify({...payload,expected_version:existing?.template_version||1})}):await api('/api/v1/workflow-templates',{method:'POST',body:JSON.stringify(payload)});
+  if(!saved)return;toast(id?'自定义模板已更新':'自定义模板已保存');await openWorkflowTemplatePicker();
+ });
+}
+function editWorkflowTemplate(id){openSaveWorkflowTemplate(id)}
+async function deleteWorkflowTemplate(id){
+ const t=workflowCustomTemplates.find(x=>x.id===id);if(!t||t.owner_member_id!==me?.id)return;
+ if(!confirm('确定删除自定义模板「'+t.name+'」？'))return;
+ try{await api('/api/v1/workflow-templates/'+encodeURIComponent(id),{method:'DELETE'});toast('模板已删除');await openWorkflowTemplatePicker()}catch(e){showError(e)}
+}
+async function exportWorkflowTemplate(id){
+ try{const pkg=await api('/api/v1/workflow-templates/'+encodeURIComponent(id)+'/export');const blob=new Blob([JSON.stringify(pkg,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='workflow-template-'+id+'.json';document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);toast('模板 JSON 已导出')}catch(e){showError(e)}
+}
+function openImportWorkflowTemplate(){const input=$('wfTemplateImportFile');if(input)input.click()}
+async function importWorkflowTemplateFile(input){
+ const file=input?.files?.[0];if(!file)return;
+ try{const pkg=JSON.parse(await file.text());await api('/api/v1/workflow-templates/import',{method:'POST',body:JSON.stringify(pkg)});toast('模板导入成功，已保存为私有模板');await openWorkflowTemplatePicker()}catch(e){showError(e)}finally{if(input)input.value=''}
+}
 let workflowDesignerEditingKey=null;
 function workflowStageLabel(role){return ({none:'无需审批',reviewer:'审核人员',manager:'项目管理员',owner:'项目 Owner'})[role]||role||'无需审批'}
 function workflowSlaLabel(seconds){if(seconds==null||seconds==='')return '不设期限';const n=Number(seconds);if(!Number.isFinite(n)||n<=0)return '无效 SLA';if(n%86400===0)return (n/86400)+' 天';if(n%3600===0)return (n/3600)+' 小时';return Math.round(n/60)+' 分钟'}
@@ -664,7 +701,7 @@ function renderWorkflowDesigner(){
  const editor=editing?'<div class="wf-editor"><div class="wf-editor-head"><div><h3>阶段设置</h3><p class="muted small">阶段 Key 创建后保持不变，避免影响已有任务状态和历史记录。</p></div><span class="badge">'+esc(editing.key)+'</span></div><div class="grid"><div class="field span-6"><label for="wfEditName">阶段名称</label><input id="wfEditName" maxlength="120" value="'+esc(editing.name)+'" placeholder="例如：集成测试"></div><div class="field span-6"><label for="wfEditRole">离开阶段所需角色</label><select id="wfEditRole"><option value="none" '+(editing.approval_role==='none'?'selected':'')+'>无需审批</option><option value="reviewer" '+(editing.approval_role==='reviewer'?'selected':'')+'>审核人员</option><option value="manager" '+(editing.approval_role==='manager'?'selected':'')+'>项目管理员</option><option value="owner" '+(editing.approval_role==='owner'?'selected':'')+'>项目 Owner</option></select></div><div class="field span-6"><label for="wfEditSla">SLA 时限（小时）</label><input id="wfEditSla" type="number" min="0" max="720" step="0.5" value="'+(editing.sla_seconds==null?'':Number(editing.sla_seconds)/3600)+'" placeholder="留空表示不设期限"><small class="muted">最短 5 分钟，最长 30 天；0 或留空表示不设期限。</small></div><div class="field span-6"><label>阶段类型</label><div class="notice">'+(editing.key==='REVIEW'?'系统审核阶段 · 不可删除':editing.key==='DONE'?'最终完成阶段 · 不可配置后继': '项目自定义阶段')+'</div></div></div><div class="field"><label>允许流转到</label><div class="wf-edge-grid">'+edgeOptions+'</div><small class="muted">可配置分支与回退路径。DONE 为终态，不允许设置后继阶段。</small></div><div class="actions"><button class="btn" type="button" onclick="applyWorkflowStageEditor()">应用阶段设置</button></div></div>':'<div class="wf-editor empty">选择左侧阶段进行编辑，或新增一个阶段。</div>';
  const graph=stages.map(s=>'<div class="wf-graph-node '+(s.key==='DONE'?'done':s.key==='REVIEW'?'review':'')+'"><b>'+esc(s.name)+'</b><small>'+esc(s.key)+'</small><span>'+esc((s.next_keys||[]).length?('→ '+s.next_keys.join(' / ')):'终止节点')+'</span></div>').join('<span class="wf-graph-separator">›</span>');
  const enabled=workflowConfig.enabled!==false;
- openModal('Workflow Designer','<div class="wf-designer"><div class="notice">项目级流程编排。系统强制保留 REVIEW 审核阶段和交付 Gate；自定义流转不能绕过权限、交付证据或质量门禁。</div><div class="wf-toolbar"><span class="wf-enabled"><span class="badge green">运行中</span> Workflow 规则校验已启用</span><span class="muted small">'+stages.length+' / 30 个阶段</span><button class="btn secondary" type="button" onclick="openWorkflowTemplatePicker()">模板中心</button><button class="btn secondary" type="button" onclick="addWorkflowStage()">＋ 新增阶段</button></div><div class="wf-layout"><div class="wf-stage-list"><div class="wf-section-title">阶段列表 <span class="muted small">拖动以外可用上下按钮排序</span></div>'+(cards||'<div class="empty">尚无阶段</div>')+'</div><div class="wf-editor-column">'+editor+'</div></div><div class="wf-preview"><div class="wf-section-title">流程预览 <span class="muted small">按阶段顺序展示；分支关系见节点下方</span></div><div class="wf-graph">'+graph+'</div></div><div class="wf-footer"><span class="muted small">保存前将检查阶段名称、Key、流转目标、终态和系统必需阶段。</span><div class="actions"><button class="btn secondary" type="button" onclick="loadGovernance();closeModal()">取消</button><button class="btn" type="button" onclick="saveWorkflowDesigner()">保存 Workflow</button></div></div></div>');
+ openModal('Workflow Designer','<div class="wf-designer"><div class="notice">项目级流程编排。系统强制保留 REVIEW 审核阶段和交付 Gate；自定义流转不能绕过权限、交付证据或质量门禁。</div><div class="wf-toolbar"><span class="wf-enabled"><span class="badge green">运行中</span> Workflow 规则校验已启用</span><span class="muted small">'+stages.length+' / 30 个阶段</span><button class="btn secondary" type="button" onclick="openWorkflowTemplatePicker()">模板中心</button><button class="btn secondary" type="button" onclick="openSaveWorkflowTemplate()">保存为模板</button><button class="btn secondary" type="button" onclick="addWorkflowStage()">＋ 新增阶段</button></div><div class="wf-layout"><div class="wf-stage-list"><div class="wf-section-title">阶段列表 <span class="muted small">拖动以外可用上下按钮排序</span></div>'+(cards||'<div class="empty">尚无阶段</div>')+'</div><div class="wf-editor-column">'+editor+'</div></div><div class="wf-preview"><div class="wf-section-title">流程预览 <span class="muted small">按阶段顺序展示；分支关系见节点下方</span></div><div class="wf-graph">'+graph+'</div></div><div class="wf-footer"><span class="muted small">保存前将检查阶段名称、Key、流转目标、终态和系统必需阶段。</span><div class="actions"><button class="btn secondary" type="button" onclick="loadGovernance();closeModal()">取消</button><button class="btn" type="button" onclick="saveWorkflowDesigner()">保存 Workflow</button></div></div></div>');
 }
 function applyWorkflowStageEditor(){
  const stage=workflowConfig?.stages?.find(s=>s.key===workflowDesignerEditingKey);if(!stage)return;
