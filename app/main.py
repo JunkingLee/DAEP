@@ -1734,19 +1734,21 @@ def remove_project_member(pid:str,member_id:str,authorization:str=Header(None)):
             JOIN tasks t ON t.id=a.task_id JOIN requirements r ON r.id=t.requirement_id
             WHERE a.member_id=? AND r.project_id=?
             UNION
+            SELECT g.task_id FROM agent_task_grants g
+            WHERE g.owner_member_id=? AND g.project_id=?
+              AND g.status IN ('AUTHORIZED','ACCEPTED')
+            UNION
             SELECT g.task_id FROM agent_collaboration_grants g
             WHERE g.owner_member_id=? AND g.project_id=?
               AND g.status IN ('AUTHORIZED','ACCEPTED')
-            ORDER BY task_id""",(member_id,pid,member_id,pid)).fetchall()]
-        revoked_execution_grants=0
+            ORDER BY task_id""",(member_id,pid,member_id,pid,member_id,pid)).fetchall()]
         for affected_task_id in affected_task_ids:
             _lock_agent_policy_task(c,affected_task_id)
-            revoked_execution_grants += _revoke_task_agent_grants_for_assignee_change(
-                c,affected_task_id,a['id'],'Human task assignee removed from project',now(),
-                assignee_member_id=member_id)
-        # Removing an Agent owner must also invalidate every active Execution Grant owned by that member,
-        # even when the human task assignee is someone else. Project membership removal is a hard authorization boundary.
+
+        # Removing an Agent owner invalidates their explicit grants. Apply this
+        # reason first when that Member is also the human task assignee.
         stamp=now()
+        revoked_execution_grants=0
         owned_grants=c.execute("""SELECT id,task_id,agent_id FROM agent_task_grants
             WHERE tenant_id=? AND project_id=? AND owner_member_id=?
               AND status IN ('AUTHORIZED','ACCEPTED')""",(project['tenant_id'],pid,member_id)).fetchall()
@@ -1761,6 +1763,12 @@ def remove_project_member(pid:str,member_id:str,authorization:str=Header(None)):
                     'grant_id':grant['id'],'agent_id':grant['agent_id'],
                     'reason':'Agent Owner removed from project','owner_member_id':member_id},
                     tenant_override=project['tenant_id'])
+        # A departing human assignee also loses grants they authorized, but
+        # grants owned by a different Agent owner remain unaffected.
+        for affected_task_id in affected_task_ids:
+            revoked_execution_grants += _revoke_task_agent_grants_for_assignee_change(
+                c,affected_task_id,a['id'],'Human task assignee removed from project',stamp,
+                assignee_member_id=member_id)
         removed_assignments=c.execute("""
             DELETE FROM assignments
             WHERE member_id=? AND task_id IN (
