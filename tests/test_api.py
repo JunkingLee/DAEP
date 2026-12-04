@@ -6350,3 +6350,72 @@ def test_sec09_project_governance_role_matrix():
         json=workflow,
     )
     assert denied_agent_workflow.status_code == 403, denied_agent_workflow.text
+
+
+def test_custom_workflow_templates_are_versioned_scoped_and_safe_to_import_export():
+    stages = [
+        {'key':'OPEN','name':'待处理','order':1,'approval_role':'none',
+         'sla_seconds':3600,'next_keys':['REVIEW']},
+        {'key':'REVIEW','name':'审核','order':2,'approval_role':'reviewer',
+         'sla_seconds':7200,'next_keys':['DONE']},
+        {'key':'DONE','name':'完成','order':3,'approval_role':'none',
+         'sla_seconds':None,'next_keys':[]},
+    ]
+    created = client.post('/api/v1/workflow-templates', headers=ADMIN, json={
+        'name':'安全发布流程','description':'用于发布审批','category':'release',
+        'visibility':'TENANT','stages':stages})
+    assert created.status_code == 200, created.text
+    item = created.json()
+    template_id = item['id']
+    assert item['schema_version'] == 1
+    assert item['template_version'] == 1
+    assert item['visibility'] == 'TENANT'
+
+    listed = client.get('/api/v1/workflow-templates', headers=ADMIN)
+    assert listed.status_code == 200
+    assert any(x['id'] == template_id for x in listed.json()['items'])
+
+    exported = client.get(f'/api/v1/workflow-templates/{template_id}/export', headers=ADMIN)
+    assert exported.status_code == 200
+    package = exported.json()
+    assert package['format'] == 'daep.workflow-template'
+    assert package['schema_version'] == 1
+    assert package['template']['stages'] == stages
+
+    imported = client.post('/api/v1/workflow-templates/import', headers=ADMIN, json=package)
+    assert imported.status_code == 200, imported.text
+    imported_id = imported.json()['id']
+    assert imported_id != template_id
+    assert imported.json()['visibility'] == 'PRIVATE'
+
+    updated = client.put(f'/api/v1/workflow-templates/{template_id}', headers=ADMIN, json={
+        'name':'安全发布流程 v2','description':'更新后的发布审批','category':'release',
+        'visibility':'TENANT','expected_version':1,'stages':stages})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()['template_version'] == 2
+
+    stale = client.put(f'/api/v1/workflow-templates/{template_id}', headers=ADMIN, json={
+        'name':'过期编辑','description':'','category':'release',
+        'visibility':'TENANT','expected_version':1,'stages':stages})
+    assert stale.status_code == 409
+
+    invalid_graph = [dict(x) for x in stages]
+    invalid_graph[0]['next_keys'] = ['MISSING']
+    invalid = client.post('/api/v1/workflow-templates', headers=ADMIN, json={
+        'name':'无效流程','category':'release','visibility':'PRIVATE',
+        'stages':invalid_graph})
+    assert invalid.status_code == 422
+
+    unsafe_import = client.post('/api/v1/workflow-templates/import', headers=ADMIN, json={
+        **package, 'template': {**package['template'], 'script':'alert(1)'}})
+    assert unsafe_import.status_code == 422
+
+    deleted = client.delete(f'/api/v1/workflow-templates/{template_id}', headers=ADMIN)
+    assert deleted.status_code == 200
+    assert deleted.json()['deleted'] is True
+    assert client.get(f'/api/v1/workflow-templates/{template_id}', headers=ADMIN).status_code == 404
+
+    with sqlite3.connect(os.environ['DAEP_DB_PATH']) as db:
+        audit_types = {row[0] for row in db.execute(
+            "SELECT event_type FROM events WHERE event_type LIKE 'workflow.template.%'")}
+    assert {'workflow.template.created','workflow.template.updated','workflow.template.deleted'} <= audit_types
