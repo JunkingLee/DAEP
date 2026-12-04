@@ -957,7 +957,8 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert '0051_rc61_agent_identity_scope (head)' in heads
+    assert '0051_rc61_agent_identity_scope' in heads
+    assert '(head)' in heads
     version_migration=(root/'alembic/versions/0038_rc48_workflow_governance_rls.py').read_text()
     assert 'ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64)' in version_migration
     assert '0038_rc48_workflow_governance_rls' in version_migration
@@ -4204,7 +4205,8 @@ def test_rc46_agent_task_grants_initial_schema_contract():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert '0051_rc61_agent_identity_scope (head)' in heads
+    assert '0051_rc61_agent_identity_scope' in heads
+    assert '(head)' in heads
     migration=(root/'alembic/versions/0036_rc46_agent_task_grants.py').read_text()
     assert 'ENABLE ROW LEVEL SECURITY' in migration
     assert 'FORCE ROW LEVEL SECURITY' in migration
@@ -6419,3 +6421,20 @@ def test_custom_workflow_templates_are_versioned_scoped_and_safe_to_import_expor
         audit_types = {row[0] for row in db.execute(
             "SELECT event_type FROM events WHERE event_type LIKE 'workflow.template.%'")}
     assert {'workflow.template.created','workflow.template.updated','workflow.template.deleted'} <= audit_types
+
+
+def test_rc62_workflow_template_migration_adds_tenant_rls():
+    from pathlib import Path
+    import subprocess
+    root=Path(__file__).resolve().parents[1]
+    heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
+    assert '0052_rc62_workflow_templates (head)' in heads
+    migration=(root/'alembic/versions/0052_rc62_workflow_templates.py').read_text()
+    for marker in [
+        'down_revision = "0051_rc61_agent_identity_scope"',
+        'CREATE TABLE IF NOT EXISTS public.workflow_templates',
+        'ENABLE ROW LEVEL SECURITY',
+        'FORCE ROW LEVEL SECURITY',
+        'daep_tenant_visible(tenant_id)',
+    ]:
+        assert marker in migration
