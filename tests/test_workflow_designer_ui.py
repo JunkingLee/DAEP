@@ -88,3 +88,20 @@ def test_builtin_workflow_template_catalog_and_safe_application():
     ]:
         assert marker in HTML, f"missing Workflow template capability: {marker}"
     assert "REVIEW" in HTML and "DONE" in HTML
+
+
+
+def test_workflow_template_center_has_search_categories_and_responsive_catalog():
+    for marker in [
+        "workflowTemplateCategories()",
+        "renderWorkflowTemplateCatalog()",
+        "setWorkflowTemplateCategory(",
+        "wfTemplateSearch",
+        "wfTemplateFilters",
+        "wf-template-grid",
+        "查看详情",
+        "使用模板",
+        "workflow-template-modal",
+        "@media(max-width:760px){#modal.workflow-template-modal",
+    ]:
+        assert marker in HTML, f"missing Workflow template center UX: {marker}"
