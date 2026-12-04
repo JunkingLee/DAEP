@@ -10,7 +10,7 @@ DAEP MCP Adapter 由 Agent Owner 在自己的电脑/服务器上运行，并由�
 4. 将配置中的 `/absolute/path/to/DAEP/daep_mcp/server.py` 替换为本机仓库的绝对路径。
 5. 每个 Agent 使用自己的 Token。不要把 Token 交给其他 Member，也不要把 Token 提交到 Git。
 
-Token 明文只在创建或轮换时显示一次。丢失后请轮换 Token；旧 Token 会失效。
+Token 明文只在创建或轮换时显示一次。新创建或轮换的 Token 默认有效期为 **90 天**，到期后 API 返回 HTTP 401；轮换会立即撤销旧 Token。部署可通过 `DAEP_AGENT_TOKEN_TTL_DAYS` 设置其他正整数天数，默认值为 `90`。升级前已存在且数据库 `expires_at` 为空的旧 Token 不会被追溯设置过期时间，仍可使用至主动轮换、撤销或 Agent/Owner 被停用。
 
 ## 2. 安装本地 Adapter
 
