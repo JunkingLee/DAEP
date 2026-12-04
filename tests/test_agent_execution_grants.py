@@ -387,6 +387,14 @@ def test_unbinding_agent_from_project_revokes_execution_grants_and_assignments()
     assert body["revoked_execution_grant_count"] == 1
     assert body["revoked_assignment_count"] == 1
 
+    # A removed project binding must not permit a subsequent Agent assignment.
+    reassignment = client.post(
+        f"/api/v1/tasks/{task_id}/agent-assignments",
+        headers=owner_headers,
+        json={"agent_id": agent["id"]},
+    )
+    assert reassignment.status_code == 409, reassignment.text
+
     with main_module.conn() as db:
         grant_row = db.execute(
             "SELECT status,revoke_reason,revoked_by_member_id FROM agent_task_grants WHERE id=?",
