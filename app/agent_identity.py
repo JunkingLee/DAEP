@@ -232,7 +232,7 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
     @app.patch('/api/v1/agents/{agent_id}')
     def update_agent(agent_id: str, body: AgentUpdateIn, authorization: str = Header(default='')):
         a=actor(authorization)
-        from app.main import begin_serialized_write, _lock_agent_policy_task
+        from app.main import begin_serialized_write, _lock_agent_policy_task, DATABASE_URL
         with conn() as c:
             begin_serialized_write(c)
             r=_agent_owner(c,agent_id,a,is_admin)
@@ -385,7 +385,7 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
             # row first. Assignment creation takes this same lock before its
             # Task lock, so either it commits first and is revoked below, or
             # it observes the deleted binding and is rejected.
-            binding_lock_sql="""SELECT id FROM agent_project_bindings
+            binding_lock_sql="""SELECT agent_id FROM agent_project_bindings
                 WHERE agent_id=? AND project_id=? AND tenant_id=?"""
             if DATABASE_URL.startswith(('postgresql://','postgres://')):
                 binding_lock_sql += " FOR UPDATE"
