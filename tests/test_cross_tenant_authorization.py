@@ -176,6 +176,106 @@ def test_cross_tenant_project_requirement_task_agent_and_governance_are_isolated
     assert agent_a_token, agent_a.text
     headers_agent_a = {'Authorization': f'Bearer {agent_a_token}'}
 
+    # Collaboration Session and Collaboration Grant are independent authorization
+    # domains; knowing Tenant B's Task/Grant IDs must not expose them to Tenant A.
+    session_b = client.get(
+        f'/api/v1/tasks/{task_b_id}/collaboration-session', headers=headers_b
+    )
+    assert session_b.status_code == 200, session_b.text
+
+    collaboration_grant_b = client.post(
+        f'/api/v1/tasks/{task_b_id}/collaboration-grants',
+        headers=headers_b,
+        json={
+            'agent_id': agent_b_id,
+            'scopes': ['session.read', 'session.message.send', 'session.proposal.create'],
+        },
+    )
+    assert collaboration_grant_b.status_code == 200, collaboration_grant_b.text
+    collaboration_grant_b_id = collaboration_grant_b.json()['id']
+    accepted_collaboration_b = client.post(
+        f'/api/v1/collaboration-grants/{collaboration_grant_b_id}/accept',
+        headers=headers_agent_b,
+    )
+    assert accepted_collaboration_b.status_code == 200, accepted_collaboration_b.text
+
+    # Positive controls: the intended Tenant B Agent can read and write its own
+    # collaboration resources with the accepted, correctly scoped grant.
+    history_b = client.get(
+        f'/api/v1/tasks/{task_b_id}/collaboration-messages?grant_id={collaboration_grant_b_id}',
+        headers=headers_agent_b,
+    )
+    assert history_b.status_code == 200, history_b.text
+    proposal_b = client.post(
+        f'/api/v1/tasks/{task_b_id}/collaboration-proposals',
+        headers=headers_agent_b,
+        json={
+            'grant_id': collaboration_grant_b_id,
+            'proposal_type': 'HELP_REQUEST',
+            'payload': {'summary': 'Tenant B collaboration isolation fixture'},
+        },
+    )
+    assert proposal_b.status_code == 200, proposal_b.text
+
+    # Tenant A Member cannot inspect, create or revoke Tenant B collaboration grants.
+    for path in (
+        f'/api/v1/tasks/{task_b_id}/collaboration-session',
+        f'/api/v1/tasks/{task_b_id}/collaboration-grants',
+    ):
+        denied = client.get(path, headers=headers_a)
+        assert denied.status_code in (403, 404), (path, denied.status_code, denied.text)
+
+    denied_collaboration_grant_create = client.post(
+        f'/api/v1/tasks/{task_b_id}/collaboration-grants',
+        headers=headers_a,
+        json={'agent_id': agent_a.json()['agent']['id'], 'scopes': ['session.read']},
+    )
+    assert denied_collaboration_grant_create.status_code in (403, 404), denied_collaboration_grant_create.text
+
+    denied_collaboration_grant_revoke = client.request(
+        'DELETE', f'/api/v1/collaboration-grants/{collaboration_grant_b_id}',
+        headers=headers_a, json={'reason': 'cross-tenant revoke attempt'},
+    )
+    assert denied_collaboration_grant_revoke.status_code in (403, 404), denied_collaboration_grant_revoke.text
+
+    # Tenant A Agent cannot accept or consume Tenant B's Collaboration Grant,
+    # read Tenant B messages/proposals, or create a proposal in Tenant B's Task.
+    denied_collaboration_accept = client.post(
+        f'/api/v1/collaboration-grants/{collaboration_grant_b_id}/accept',
+        headers=headers_agent_a,
+    )
+    assert denied_collaboration_accept.status_code in (403, 404), denied_collaboration_accept.text
+
+    denied_collaboration_history = client.get(
+        f'/api/v1/tasks/{task_b_id}/collaboration-messages?grant_id={collaboration_grant_b_id}',
+        headers=headers_agent_a,
+    )
+    assert denied_collaboration_history.status_code in (403, 404), denied_collaboration_history.text
+
+    denied_collaboration_message = client.post(
+        f'/api/v1/tasks/{task_b_id}/collaboration-messages',
+        headers=headers_agent_a,
+        json={'grant_id': collaboration_grant_b_id, 'content': 'cross-tenant message attempt'},
+    )
+    assert denied_collaboration_message.status_code in (403, 404), denied_collaboration_message.text
+
+    denied_collaboration_proposals = client.get(
+        f'/api/v1/tasks/{task_b_id}/collaboration-proposals?grant_id={collaboration_grant_b_id}',
+        headers=headers_agent_a,
+    )
+    assert denied_collaboration_proposals.status_code in (403, 404), denied_collaboration_proposals.text
+
+    denied_collaboration_proposal_create = client.post(
+        f'/api/v1/tasks/{task_b_id}/collaboration-proposals',
+        headers=headers_agent_a,
+        json={
+            'grant_id': collaboration_grant_b_id,
+            'proposal_type': 'HELP_REQUEST',
+            'payload': {'summary': 'cross-tenant proposal attempt'},
+        },
+    )
+    assert denied_collaboration_proposal_create.status_code in (403, 404), denied_collaboration_proposal_create.text
+
     denied_grant_accept = client.post(f'/api/v1/agent-grants/{grant_b_id}/accept', headers=headers_agent_a)
     assert denied_grant_accept.status_code in (403, 404), denied_grant_accept.text
 
