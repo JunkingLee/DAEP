@@ -1008,7 +1008,19 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     assert 'scope_agent_owner_id <> NEW.owner_member_id' in agent_scope_migration
     assert 'GRANT EXECUTE ON FUNCTION public.daep_validate_agent_collaboration_proposal_scope() TO daep_runtime' in agent_scope_migration
     assert 'SECURITY DEFINER' not in agent_scope_migration
-    assert 'DO 
+    assert 'DO $' in agent_scope_migration
+    agent_identity_scope_migration=(root/'alembic/versions/0051_rc61_agent_identity_scope.py').read_text()
+    assert '0051_rc61_agent_identity_scope' in agent_identity_scope_migration
+    for trigger in (
+        'daep_agent_identity_scope_guard',
+        'daep_agent_token_scope_guard',
+        'daep_agent_project_binding_scope_guard',
+        'daep_agent_task_assignment_scope_guard',
+    ):
+        assert trigger in agent_identity_scope_migration
+    assert "b.status = 'ACTIVE'" in agent_identity_scope_migration
+    assert 'GRANT EXECUTE ON FUNCTION public.daep_validate_agent_task_assignment_scope() TO daep_runtime' in agent_identity_scope_migration
+    assert 'SECURITY DEFINER' not in agent_identity_scope_migration
     assert 'CREATE POLICY daep_tenants_insert ON tenants' in metadata_migration
     assert 'CREATE POLICY daep_tenants_update ON tenants' in metadata_migration
     assert 'CREATE POLICY daep_tenants_delete ON tenants' in metadata_migration
