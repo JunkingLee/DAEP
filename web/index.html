@@ -255,6 +255,41 @@ main.content{container-type:inline-size}
 
 .gate{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 12px;border:1px solid var(--line);border-radius:10px;margin:7px 0}.gate-copy{display:flex;flex-direction:column;gap:4px;min-width:0}.gate-actions{display:flex;align-items:center;gap:8px;flex:none}.gate-actions .btn{padding:7px 10px}
 
+
+/* Workflow template center — inspired by LoopForge's template catalog patterns. */
+#modal.workflow-template-modal .modal-card{width:min(1080px,96vw);max-height:90vh;padding:24px}
+.wf-template-center{display:flex;flex-direction:column;gap:16px}
+.wf-template-intro{display:flex;align-items:center;justify-content:space-between;gap:18px}
+.wf-template-intro p{margin:0 0 4px;font-weight:650;color:var(--ink)}
+.wf-template-search{display:flex;align-items:center;gap:8px;width:min(360px,100%);padding:0 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--muted)}
+.wf-template-search input{width:100%;min-width:0;height:38px;border:0;outline:0;background:transparent;color:var(--ink)}
+.wf-template-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.wf-template-filters{display:flex;gap:6px;flex-wrap:wrap}
+.wf-template-filter{padding:7px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--muted);font-size:12px}
+.wf-template-filter:hover{border-color:var(--brand);color:var(--brand)}
+.wf-template-filter.active{border-color:var(--brand);background:var(--brand-soft);color:var(--brand);font-weight:700}
+.wf-template-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.wf-template-card{display:flex;flex-direction:column;min-width:0;padding:16px;border:1px solid var(--line);border-radius:13px;background:var(--surface);transition:border-color .16s,box-shadow .16s}
+.wf-template-card:hover{border-color:#c5d2f7;box-shadow:var(--shadow-sm)}
+.wf-template-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.wf-template-icon{display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:var(--brand-soft);color:var(--brand);font-size:17px;font-weight:800}
+.wf-template-category{display:inline-flex;padding:4px 8px;border-radius:20px;background:var(--surface-3);color:var(--muted);font-size:11px}
+.wf-template-card h3{margin:12px 0 5px;font-size:15px}
+.wf-template-card p{min-height:40px;margin:0;color:var(--muted);font-size:12px;line-height:1.65}
+.wf-template-flow{display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden;margin:14px 0 10px;white-space:nowrap}
+.wf-template-step{max-width:120px;overflow:hidden;padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:var(--surface-2);font-size:10px;text-overflow:ellipsis}
+.wf-template-arrow{flex:none;color:var(--subtle)}.wf-template-more{flex:none;color:var(--muted);font-size:10px}
+.wf-template-meta{display:flex;gap:12px;flex-wrap:wrap;padding:9px 0;border-top:1px solid var(--line);color:var(--muted);font-size:11px}
+.wf-template-actions{display:flex;justify-content:flex-end;gap:7px;margin-top:auto;padding-top:10px}
+.wf-template-actions .btn{padding:7px 11px;font-size:12px}
+.wf-template-empty{grid-column:1/-1;display:flex;flex-direction:column;align-items:center;gap:5px;padding:42px 12px;border:1px dashed var(--line);border-radius:12px;color:var(--muted)}
+.wf-template-detail-summary{padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
+.wf-template-detail-summary p{margin:10px 0;color:var(--muted)}
+.wf-template-detail-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.wf-template-detail-stage{display:flex;align-items:flex-start;gap:10px;padding:11px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.wf-template-detail-stage>div{min-width:0}.wf-template-detail-stage b{display:block;margin:2px 0 4px}
+@media(max-width:760px){#modal.workflow-template-modal .modal-card{padding:16px}.wf-template-intro{align-items:stretch;flex-direction:column}.wf-template-search{width:100%}.wf-template-grid,.wf-template-detail-list{grid-template-columns:1fr}.wf-template-card p{min-height:0}}
+@media(prefers-reduced-motion:reduce){.wf-template-card{transition:none}}
 </style>
 </head>
 <body>
@@ -379,7 +414,7 @@ function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&l
 function toast(msg){$('toast').textContent=msg;$('toast').classList.remove('hidden');setTimeout(()=>$('toast').classList.add('hidden'),2400)}
 function showError(e){if(e?.name==='StaleSessionError'||e?.name==='AuthExpiredError')return;const msg=e?.status===403?'当前账号没有执行此操作的权限':e?.message||'操作失败';if($('authmsg'))$('authmsg').textContent=msg;toast(msg)}
 let modalLifecycleSeq=0,modalRequestSeq=0;let projectsRequestSeq=0,usersRequestSeq=0,inboxRequestSeq=0,notificationPrefsRequestSeq=0;
-function openModal(title,html){modalLifecycleSeq++;$('modalTitle').textContent=title;$('modalBody').innerHTML=html;$('modal').classList.remove('hidden');const first=$('modalBody').querySelector('input,select,textarea,button');first?.focus()}
+function openModal(title,html){modalLifecycleSeq++;$('modal').classList.remove('workflow-template-modal');$('modalTitle').textContent=title;$('modalBody').innerHTML=html;$('modal').classList.remove('hidden');const first=$('modalBody').querySelector('input,select,textarea,button');first?.focus()}
 const activeUiActions=new Set();
 async function runUiAction(key,work){if(activeUiActions.has(key))return;activeUiActions.add(key);const body=$('modalBody'),candidates=[...(body?.querySelectorAll('button[onclick]')||[]),...document.querySelectorAll('button[onclick]')],button=candidates.find(b=>(b.getAttribute('onclick')||'').includes(key+'(')&&!b.disabled&&b.offsetParent!==null);const wasDisabled=button?.disabled??false;if(button){button.disabled=true;button.setAttribute('aria-busy','true')}try{return await work()}catch(e){showError(e)}finally{activeUiActions.delete(key);if(button?.isConnected){button.disabled=wasDisabled;button.removeAttribute('aria-busy')}}}
 function closeModal(){modalLifecycleSeq++;$('modal').classList.add('hidden')}
@@ -575,15 +610,37 @@ const WORKFLOW_TEMPLATES=[
   ['READY','任务拆解','none',3600,['IN_PROGRESS']],['IN_PROGRESS','Agent 执行','none',14400,['RESULT_VERIFY']],['RESULT_VERIFY','结果验证','none',3600,['REVIEW','IN_PROGRESS']],['REVIEW','人工审核','reviewer',86400,['DONE','IN_PROGRESS']],['DONE','交付完成','none',null,[]]]}
 ];
 function workflowTemplateStages(template){return template.stages.map((x,i)=>({key:x[0],name:x[1],order:i+1,approval_role:x[2],sla_seconds:x[3],next_keys:[...x[4]]}))}
+let workflowTemplateActiveCategory='全部';
+function workflowTemplateCategories(){return ['全部',...new Set(WORKFLOW_TEMPLATES.map(t=>t.category))]}
+function workflowTemplateCard(t){
+ const approvals=t.stages.filter(s=>s[2]&&s[2]!=='none').length;
+ const sla=t.stages.filter(s=>s[3]!=null).length;
+ const preview=t.stages.slice(0,4).map(s=>'<span class="wf-template-step">'+esc(s[1])+'</span>').join('<span class="wf-template-arrow">›</span>');
+ return '<article class="wf-template-card"><div class="wf-template-card-head"><span class="wf-template-icon" aria-hidden="true">↗</span><span class="wf-template-category">'+esc(t.category)+'</span></div><h3>'+esc(t.name)+'</h3><p>'+esc(t.description)+'</p><div class="wf-template-flow" aria-label="流程阶段预览">'+preview+(t.stages.length>4?'<span class="wf-template-more">+'+(t.stages.length-4)+' 个阶段</span>':'')+'</div><div class="wf-template-meta"><span>'+t.stages.length+' 个阶段</span><span>'+approvals+' 个审批节点</span><span>'+sla+' 个 SLA</span></div><div class="wf-template-actions"><button class="btn secondary" type="button" onclick="previewWorkflowTemplate(\''+t.id+'\')">查看详情</button><button class="btn" type="button" onclick="applyWorkflowTemplate(\''+t.id+'\')">使用模板</button></div></article>';
+}
+function renderWorkflowTemplateCatalog(){
+ const query=($('wfTemplateSearch')?.value||'').trim().toLowerCase();
+ const filtered=WORKFLOW_TEMPLATES.filter(t=>(workflowTemplateActiveCategory==='全部'||t.category===workflowTemplateActiveCategory)&&(!query||[t.name,t.category,t.description,...t.stages.map(s=>s[1])].join(' ').toLowerCase().includes(query)));
+ const categoryHtml=workflowTemplateCategories().map(c=>'<button type="button" class="wf-template-filter '+(c===workflowTemplateActiveCategory?'active':'')+'" aria-pressed="'+(c===workflowTemplateActiveCategory?'true':'false')+'" onclick="setWorkflowTemplateCategory(\''+esc(c)+'\')">'+esc(c)+'</button>').join('');
+ const list=$('wfTemplateGrid');
+ if($('wfTemplateFilters'))$('wfTemplateFilters').innerHTML=categoryHtml;
+ if(list)list.innerHTML=filtered.map(workflowTemplateCard).join('')||'<div class="wf-template-empty"><b>没有找到匹配的模板</b><span>试试其他关键词或切换分类。</span></div>';
+ const count=$('wfTemplateCount');if(count)count.textContent='显示 '+filtered.length+' / '+WORKFLOW_TEMPLATES.length+' 个模板';
+}
+function setWorkflowTemplateCategory(category){workflowTemplateActiveCategory=category;renderWorkflowTemplateCatalog()}
+function workflowTemplateSearchChanged(){renderWorkflowTemplateCatalog()}
 function openWorkflowTemplatePicker(){
  if(!isManager()){toast('只有项目管理员可以应用 Workflow 模板');return}
- const cards=WORKFLOW_TEMPLATES.map(t=>'<article class="card" style="padding:14px"><div class="row" style="justify-content:space-between;align-items:center"><b>'+esc(t.name)+'</b><span class="badge">'+esc(t.category)+'</span></div><p class="muted small">'+esc(t.description)+'</p><div class="muted small">'+t.stages.length+' 个阶段 · '+esc(t.stages.map(s=>s[1]).join(' → '))+'</div><div class="actions" style="margin-top:10px"><button class="btn secondary" type="button" onclick="previewWorkflowTemplate(\''+t.id+'\')">预览流程</button><button class="btn" type="button" onclick="applyWorkflowTemplate(\''+t.id+'\')">使用此模板</button></div></article>').join('');
- openModal('Workflow 模板中心','<div class="notice">模板只替换当前编辑器中的 Workflow 草稿；确认后仍需点击「保存 Workflow」才会写入项目。系统 REVIEW / DONE 与 Gate 治理约束保持不变。</div><div class="grid" style="margin-top:12px">'+cards+'</div><div class="actions" style="justify-content:flex-end;margin-top:14px"><button class="btn secondary" type="button" onclick="closeModal()">关闭</button></div>');
+ workflowTemplateActiveCategory='全部';
+ const body='<div class="wf-template-center"><div class="wf-template-intro"><div><p>从成熟流程开始，按项目实际情况调整阶段、审批角色与流转关系。</p><span class="muted small">模板只作为配置起点，不会自动改变项目现有任务。</span></div><label class="wf-template-search"><span aria-hidden="true">⌕</span><input id="wfTemplateSearch" type="search" aria-label="搜索 Workflow 模板" placeholder="搜索模板名称、场景或阶段…" oninput="workflowTemplateSearchChanged()"></label></div><div class="wf-template-toolbar"><div id="wfTemplateFilters" class="wf-template-filters" aria-label="模板分类"></div><span id="wfTemplateCount" class="muted small"></span></div><div id="wfTemplateGrid" class="wf-template-grid"></div><div class="notice">应用模板前会检查现有任务状态兼容性。模板只载入当前编辑器草稿，仍需检查并显式保存；系统 REVIEW / DONE、Gate 与 Quality Policy 治理约束不会被模板覆盖。</div></div>';
+ openModal('Workflow 模板中心',body);
+ $('modal').classList.add('workflow-template-modal');
+ renderWorkflowTemplateCatalog();
 }
 function previewWorkflowTemplate(id){
  const t=WORKFLOW_TEMPLATES.find(x=>x.id===id);if(!t)return;
- const rows=t.stages.map((s,i)=>'<div class="wf-stage-card"><div class="wf-stage-main"><span class="wf-order">'+(i+1)+'</span><div class="wf-stage-copy"><b>'+esc(s[1])+'</b><div class="muted small">'+esc(s[0])+' · '+esc(workflowStageLabel(s[2]))+' · SLA '+esc(workflowSlaLabel(s[3]))+'</div><div class="muted small">流向：'+esc(s[4].join('、')||'终止')+'</div></div></div></div>').join('');
- openModal('模板预览 · '+esc(t.name),'<p class="muted">'+esc(t.description)+'</p><div class="wf-stage-list">'+rows+'</div><div class="actions" style="justify-content:flex-end;margin-top:14px"><button class="btn secondary" type="button" onclick="openWorkflowTemplatePicker()">返回模板库</button><button class="btn" type="button" onclick="applyWorkflowTemplate(\''+t.id+'\')">使用此模板</button></div>');
+ const rows=t.stages.map((s,i)=>'<div class="wf-template-detail-stage"><span class="wf-order">'+(i+1)+'</span><div><b>'+esc(s[1])+'</b><div class="muted small">'+esc(s[0])+' · '+esc(workflowStageLabel(s[2]))+' · SLA '+esc(workflowSlaLabel(s[3]))+'</div><div class="muted small">允许流向：'+esc(s[4].join('、')||'终态')+'</div></div></div>').join('');
+ openModal('模板详情 · '+esc(t.name),'<div class="wf-template-detail"><div class="wf-template-detail-summary"><span class="wf-template-category">'+esc(t.category)+'</span><p>'+esc(t.description)+'</p><div class="wf-template-meta"><span>'+t.stages.length+' 个阶段</span><span>'+t.stages.filter(s=>s[2]!=='none').length+' 个审批节点</span></div></div><div class="wf-template-detail-list">'+rows+'</div><div class="notice">使用模板会替换当前编辑器中的阶段草稿，不会立即保存到项目。</div><div class="actions" style="justify-content:space-between;margin-top:14px"><button class="btn secondary" type="button" onclick="openWorkflowTemplatePicker()">返回模板中心</button><button class="btn" type="button" onclick="applyWorkflowTemplate(\''+t.id+'\')">使用此模板</button></div></div>');
 }
 function applyWorkflowTemplate(id){
  const t=WORKFLOW_TEMPLATES.find(x=>x.id===id);if(!t)return;
