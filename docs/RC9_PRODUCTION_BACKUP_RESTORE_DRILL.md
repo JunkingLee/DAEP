@@ -21,6 +21,19 @@
 - 已获得数据库恢复授权
 - 已确认磁盘空间足够
 
+## 集群级角色与 globals SQL 处理（重要）
+
+`backup_postgres.sh` 会同时生成 custom-format 数据库 dump 和 `*-globals.sql`，并把两者的 SHA-256 写入同一个 sidecar。当前 `restore_postgres.sh` **只恢复数据库 dump，不会自动执行 globals SQL**。这是有意的安全边界：globals 文件可能包含角色属性、角色成员关系及密码 verifier，不能在目标集群上未经审查直接以高权限执行。
+
+执行恢复前按以下规则处理：
+
+1. **同一 PostgreSQL cluster 内恢复**：确认源数据库仍在该 cluster，且 `daep_bootstrap`、`daep_runtime`、`daep_privileged_login`、`daep_privileged`、`daep_schema_owner`、`daep_authenticator`、`daep_lifecycle_guard` 等所需角色已存在；不要重复导入 globals SQL。
+2. **恢复到独立 PostgreSQL cluster**：先通过受控的基础设施/数据库角色配置流程创建与当前版本匹配的 DAEP 角色及属性，再创建空目标数据库。应逐项审查 globals SQL，仅迁移明确批准的角色定义和成员关系；不得盲目恢复源集群的 SUPERUSER、CREATEDB、CREATEROLE、LOGIN、密码 verifier 或其他无关角色权限。
+3. 在目标数据库执行恢复后，必须运行本文件第 6 节的验证脚本。若角色缺失、Owner/ACL 不匹配或验证失败，应停止切换流量并修复目标环境，不得通过 `--no-owner`、`--no-privileges` 或把对象转交给高权限登录角色来绕过。
+4. globals SQL 与 dump 一样属于敏感备份材料：限制访问、加密存储、纳入保留策略，并验证 sidecar 中两个文件的 checksum。不得将其提交到 Git 或贴入工单。
+
+记录恢复目标属于“同一 cluster”还是“独立 cluster”、角色准备方式及审批证据；这属于 OPS-05 的必要证据。
+
 ## 1. 启动 Production Compose
 
 配置检查：
