@@ -957,7 +957,7 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert '0049_rc59_quality_artifact_scope (head)' in heads
+    assert '0050_rc60_agent_collaboration_scope (head)' in heads
     version_migration=(root/'alembic/versions/0038_rc48_workflow_governance_rls.py').read_text()
     assert 'ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64)' in version_migration
     assert '0038_rc48_workflow_governance_rls' in version_migration
@@ -993,6 +993,22 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     assert 'GRANT EXECUTE ON FUNCTION public.daep_validate_artifact_version_scope() TO daep_runtime' in quality_scope_migration
     assert 'GRANT EXECUTE ON FUNCTION public.daep_validate_project_risk_event_scope() TO daep_runtime' in quality_scope_migration
     assert 'GRANT EXECUTE ON FUNCTION public.daep_validate_project_risk_occurrence_scope() TO daep_runtime' in quality_scope_migration
+    agent_scope_migration=(root/'alembic/versions/0050_rc60_agent_collaboration_scope.py').read_text()
+    assert '0050_rc60_agent_collaboration_scope' in agent_scope_migration
+    for trigger in (
+        'daep_agent_task_grant_scope_guard',
+        'daep_agent_task_policy_scope_guard',
+        'daep_agent_task_contribution_scope_guard',
+        'daep_agent_collaboration_session_scope_guard',
+        'daep_agent_collaboration_grant_scope_guard',
+        'daep_agent_collaboration_message_scope_guard',
+        'daep_agent_collaboration_proposal_scope_guard',
+    ):
+        assert trigger in agent_scope_migration
+    assert 'scope_agent_owner_id <> NEW.owner_member_id' in agent_scope_migration
+    assert 'GRANT EXECUTE ON FUNCTION public.daep_validate_agent_collaboration_proposal_scope() TO daep_runtime' in agent_scope_migration
+    assert 'SECURITY DEFINER' not in agent_scope_migration
+    assert 'DO $' in agent_scope_migration
     assert "current_user = 'daep_privileged_login' OR status = 'ACTIVE'" in metadata_migration
     assert 'CREATE POLICY daep_tenants_insert ON tenants' in metadata_migration
     assert 'CREATE POLICY daep_tenants_update ON tenants' in metadata_migration
