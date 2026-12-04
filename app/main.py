@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.artifact_quality import assess_artifact_quality
+from app.workflow_node_schema import validate_workflow_node_config
 
 DB=os.getenv('DAEP_DB_PATH','/data/daep.db')
 ADMIN_TOKEN=os.getenv('DAEP_ADMIN_TOKEN','change-me-before-use')
@@ -106,6 +107,7 @@ class WorkflowStageIn(BaseModel):
     approval_role:str=Field(default='none',pattern='^(none|owner|manager|reviewer)$')
     sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)
     next_keys:list[str]=Field(default_factory=list,max_length=30)
+    node_config:dict=Field(default_factory=dict)
 class WorkflowConfigIn(BaseModel):
     stages:list[WorkflowStageIn]=Field(min_length=1,max_length=30)
     enabled:bool=True
@@ -2259,6 +2261,10 @@ def set_project_workflow(pid:str,b:WorkflowConfigIn,authorization:str=Header(Non
         if not any(x['key']=='REVIEW' for x in stages): raise HTTPException(422,'System governance requires a REVIEW stage')
         stage_keys={x['key'] for x in stages}
         for index,stage in enumerate(stages):
+            try:
+                stage['node_config']=validate_workflow_node_config(stage['key'],stage.get('node_config'))
+            except (ValueError, TypeError) as exc:
+                raise HTTPException(422,detail={'message':'Invalid Workflow node configuration','stage_key':stage['key'],'errors':str(exc)}) from exc
             raw_next=list(dict.fromkeys(str(x).strip().upper() for x in stage.get('next_keys',[])))
             unknown=[x for x in raw_next if x not in stage_keys]
             if unknown: raise HTTPException(422,detail={'message':'Workflow transition targets must reference configured stages','stage':stage['key'],'unknown_targets':unknown})
@@ -2295,8 +2301,13 @@ def validate_workflow_template_stages(stages):
             raise HTTPException(422,detail={'message':'Workflow SLA must be between 5 minutes and 30 days','stage_key':key})
         if not isinstance(next_keys,list) or len(next_keys)>30 or any(not isinstance(x,str) for x in next_keys):
             raise HTTPException(422,detail={'message':'Invalid Workflow transition targets','stage_key':key})
+        try:
+            node_config=validate_workflow_node_config(key,raw.get('node_config'))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(422,detail={'message':'Invalid Workflow node configuration','stage_key':key,'errors':str(exc)}) from exc
         normalized.append({'key':key,'name':name,'order':index,'approval_role':role,
-                           'sla_seconds':sla,'next_keys':list(dict.fromkeys(x.strip().upper() for x in next_keys if x.strip()))})
+                           'sla_seconds':sla,'next_keys':list(dict.fromkeys(x.strip().upper() for x in next_keys if x.strip())),
+                           'node_config':node_config})
     keys=[x['key'] for x in normalized]
     if len(set(keys))!=len(keys):
         raise HTTPException(422,'Workflow stage keys must be unique')
@@ -2471,6 +2482,10 @@ def project_workflow_config(c,pid):
     stages=cfg.get('stages',[])
     keys={x.get('key') for x in stages}
     for index,stage in enumerate(stages):
+        try:
+            stage['node_config']=validate_workflow_node_config(stage.get('key',''),stage.get('node_config'))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(422,detail={'message':'Invalid stored Workflow node configuration','stage_key':stage.get('key'),'errors':str(exc)}) from exc
         next_keys=stage.get('next_keys')
         if not isinstance(next_keys,list) or not next_keys:
             stage['next_keys']=[stages[index+1]['key']] if index+1<len(stages) else []
