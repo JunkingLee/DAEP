@@ -2246,8 +2246,14 @@ def get_project_workflow(pid:str,authorization:str=Header(None)):
     with conn() as c:
         require_project_access(c,pid,a)
         row=c.execute('SELECT config,updated_by,updated_at FROM project_workflows WHERE project_id=?',(pid,)).fetchone()
-        if row: return {'project_id':pid,'config':json.loads(row['config']),'updated_by':row['updated_by'],'updated_at':row['updated_at']}
-        return {'project_id':pid,'config':DEFAULT_PROJECT_WORKFLOW,'source':'system-default'}
+        cfg=json.loads(row['config']) if row else json.loads(json.dumps(DEFAULT_PROJECT_WORKFLOW))
+        for stage in cfg.get('stages',[]):
+            try:
+                stage['node_config']=validate_workflow_node_config(stage.get('key',''),stage.get('node_config'))
+            except (ValueError, TypeError) as exc:
+                raise HTTPException(500,detail={'message':'Stored Workflow node configuration is invalid','stage_key':stage.get('key')}) from exc
+        if row: return {'project_id':pid,'config':cfg,'updated_by':row['updated_by'],'updated_at':row['updated_at']}
+        return {'project_id':pid,'config':cfg,'source':'system-default'}
 
 @app.put('/api/v1/projects/{pid}/workflow')
 def set_project_workflow(pid:str,b:WorkflowConfigIn,authorization:str=Header(None)):
