@@ -392,27 +392,15 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
             c.execute(binding_lock_sql,(agent_id,project_id,project['tenant_id'])).fetchone()
             affected_task_ids=[row['task_id'] for row in c.execute("""SELECT task_id FROM agent_task_assignments
                     WHERE agent_id=? AND project_id=? AND tenant_id=? AND status IN ('ASSIGNED','ACCEPTED')
-                UNION SELECT task_id FROM agent_task_grants
-                    WHERE agent_id=? AND project_id=? AND tenant_id=? AND status IN ('AUTHORIZED','ACCEPTED')
-                UNION SELECT task_id FROM agent_collaboration_grants
-                    WHERE agent_id=? AND project_id=? AND tenant_id=? AND status IN ('AUTHORIZED','ACCEPTED')
                 ORDER BY task_id""",
-                (agent_id,project_id,project['tenant_id'],agent_id,project_id,project['tenant_id'],
-                 agent_id,project_id,project['tenant_id'])).fetchall()]
+                (agent_id,project_id,project['tenant_id'])).fetchall()]
             for affected_task_id in affected_task_ids:
                 _lock_agent_policy_task(c,affected_task_id)
-            # Re-read after acquiring locks; grant acceptance/revocation may
-            # have completed while this transaction was waiting.
+            # Project binding is discovery/legacy-assignment state only.
+            # Task Execution Grants and Collaboration Grants are independent,
+            # explicit task/session authorizations and survive this unbind.
             active_assignments=c.execute("""SELECT id,task_id FROM agent_task_assignments
                 WHERE agent_id=? AND project_id=? AND tenant_id=? AND status IN ('ASSIGNED','ACCEPTED')""",
-                (agent_id,project_id,project['tenant_id'])).fetchall()
-            active_grants=c.execute("""SELECT id,task_id FROM agent_task_grants
-                WHERE agent_id=? AND project_id=? AND tenant_id=?
-                  AND status IN ('AUTHORIZED','ACCEPTED')""",
-                (agent_id,project_id,project['tenant_id'])).fetchall()
-            active_collaboration_grants=c.execute("""SELECT id,task_id,session_id FROM agent_collaboration_grants
-                WHERE agent_id=? AND project_id=? AND tenant_id=?
-                  AND status IN ('AUTHORIZED','ACCEPTED')""",
                 (agent_id,project_id,project['tenant_id'])).fetchall()
             ts=now()
             for assignment in active_assignments:
@@ -423,31 +411,14 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
                 event(c,'task.agent_assignment_revoked',a['id'],assignment['task_id'],{
                     'assignment_id':assignment['id'],'agent_id':agent_id,
                     'reason':'Agent unbound from project'})
-            for grant in active_grants:
-                changed=c.execute("""UPDATE agent_task_grants
-                    SET status='REVOKED',revoked_at=?,updated_at=?,revoked_by_member_id=?,
-                        revoke_reason='Agent unbound from project'
-                    WHERE id=? AND status IN ('AUTHORIZED','ACCEPTED')""",
-                    (ts,ts,a['id'],grant['id'])).rowcount
-                if changed:
-                    event(c,'agent.task_grant.revoked',a['id'],grant['task_id'],{
-                        'grant_id':grant['id'],'agent_id':agent_id,
-                        'reason':'Agent unbound from project'})
-            for grant in active_collaboration_grants:
-                changed=c.execute("""UPDATE agent_collaboration_grants
-                    SET status='REVOKED',revoked_at=?,updated_at=?,revoked_by_member_id=?,
-                        revoke_reason='Agent unbound from project'
-                    WHERE id=? AND status IN ('AUTHORIZED','ACCEPTED')""",
-                    (ts,ts,a['id'],grant['id'])).rowcount
-                if changed:
-                    event(c,'agent.collaboration_grant.revoked',a['id'],grant['task_id'],{
-                        'grant_id':grant['id'],'session_id':grant['session_id'],
-                        'agent_id':agent_id,'reason':'Agent unbound from project'})
             c.execute("DELETE FROM agent_project_bindings WHERE agent_id=? AND project_id=? AND tenant_id=?",(agent_id,project_id,project['tenant_id']))
             event(c,'agent.project.unbound',a['id'],None,{'agent_id':agent_id,'project_id':project_id,
                 'revoked_assignment_count':len(active_assignments),
-                'revoked_execution_grant_count':len(active_grants),
-                'revoked_collaboration_grant_count':len(active_collaboration_grants)})
+                'revoked_execution_grant_count':0,
+                'revoked_collaboration_grant_count':0})
+            return {'status':'UNBOUND','revoked_assignment_count':len(active_assignments),
+                'revoked_execution_grant_count':0,
+                'revoked_collaboration_grant_count':0})
             return {'status':'UNBOUND','revoked_assignment_count':len(active_assignments),
                 'revoked_execution_grant_count':len(active_grants),
                 'revoked_collaboration_grant_count':len(active_collaboration_grants)}
