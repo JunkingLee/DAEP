@@ -394,7 +394,7 @@ def test_unbinding_agent_from_project_preserves_task_grants_and_revokes_assignme
     # A removed project binding must not permit a subsequent Agent assignment.
     reassignment = client.post(
         f"/api/v1/tasks/{task_id}/agent-assignments",
-        headers=owner_headers,
+        headers=ADMIN,
         json={"agent_id": agent["id"]},
     )
     assert reassignment.status_code == 409, reassignment.text
