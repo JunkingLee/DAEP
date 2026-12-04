@@ -7,6 +7,7 @@ services:
       POSTGRES_PASSWORD: ${DAEP_POSTGRES_PASSWORD:?Set DAEP_POSTGRES_PASSWORD}
       DAEP_RUNTIME_DB_PASSWORD: ${DAEP_RUNTIME_DB_PASSWORD:?Set DAEP_RUNTIME_DB_PASSWORD}
       DAEP_PRIVILEGED_DB_PASSWORD: ${DAEP_PRIVILEGED_DB_PASSWORD:?Set DAEP_PRIVILEGED_DB_PASSWORD}
+      DAEP_BACKUP_DB_PASSWORD: ${DAEP_BACKUP_DB_PASSWORD:?Set DAEP_BACKUP_DB_PASSWORD}
     volumes:
       - daep-postgres:/var/lib/postgresql/data
       - ./deploy/postgres/01-create-app-roles.sh:/docker-entrypoint-initdb.d/01-create-app-roles.sh:ro
