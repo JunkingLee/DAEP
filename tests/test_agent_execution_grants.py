@@ -603,3 +603,25 @@ def test_agent_token_default_ttl_is_90_days_and_legacy_null_expiry_remains_valid
         headers={"Authorization": f"Bearer {rotated_body['token']}"},
     )
     assert legacy_token_response.status_code == 200, legacy_token_response.text
+
+
+def test_agent_token_ttl_can_be_overridden_by_positive_day_count(monkeypatch):
+    from datetime import datetime, timedelta
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+
+    monkeypatch.setenv("DAEP_AGENT_TOKEN_TTL_DAYS", "30")
+    ensure_agent_schema(main_module.conn)
+    _, _, owner_token, _ = setup_project_task()
+    created = client.post("/api/v1/agents",
+                          headers={"Authorization": f"Bearer {owner_token}"},
+                          json={"name": "Configurable Token TTL Agent"})
+    assert created.status_code == 200, created.text
+    with main_module.conn() as db:
+        row = db.execute(
+            "SELECT created_at,expires_at FROM agent_tokens WHERE id=?",
+            (created.json()["token_id"],),
+        ).fetchone()
+    assert datetime.fromisoformat(row["expires_at"]) == (
+        datetime.fromisoformat(row["created_at"]) + timedelta(days=30)
+    )
