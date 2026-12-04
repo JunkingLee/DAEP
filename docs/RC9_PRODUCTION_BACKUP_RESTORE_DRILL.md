@@ -40,17 +40,17 @@
 
 - `daep_backup` 由 `deploy/postgres/01-create-app-roles.sh` 在全新 PostgreSQL 数据卷初始化时创建。
 - `deploy/postgres/ensure-backup-role.py` 在每次生产 migrate 阶段幂等创建/更新该角色，因此已有数据卷升级后也会补齐角色并同步密码。
-- 该角色明确设置为 `NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT NOREPLICATION BYPASSRLS`，仅授予 `pg_read_all_data` 和 DAEP 数据库的显式 CONNECT 权限；不授予应用服务角色，也不使用 `daep_runtime` 或 `daep_privileged_login` 执行备份。
+- 该角色明确设置为 `NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT NOREPLICATION BYPASSRLS`，不加入 `pg_read_all_data` 等集群级预定义数据角色；仅在 DAEP 数据库的 `public` schema 获得 USAGE、现有表/序列的 SELECT，以及由 `daep_bootstrap` 创建的新表/序列的默认 SELECT 权限。不授予应用服务角色，也不使用 `daep_runtime` 或 `daep_privileged_login` 执行备份。
 - `BYPASSRLS` 是为了在启用 `FORCE ROW LEVEL SECURITY` 的租户表上导出完整数据。它是专用备份身份的明确能力，不代表该角色是超级用户。
 - `scripts/backup_postgres.sh` 的 Compose 路径使用 `daep_backup`；直连路径要求 `DAEP_BACKUP_DATABASE_URL` 指向该专用角色。
 - globals 导出使用 `pg_dumpall --globals-only --no-role-passwords`，保留角色/权限清单但不导出角色密码 verifier。globals 文件仍属于敏感运维材料，必须加密并限制访问。
 
 **PostgreSQL 17 CI 已验证的范围**：
 
-1. 专用角色能够导出启用 FORCE RLS 的测试表中两个租户的数据。
+1. 专用角色能够导出启用 FORCE RLS 的测试表中两个租户的数据；在同一集群的另一个数据库中不能读取测试表数据。
 2. `pg_dumpall --globals-only --no-role-passwords` 能以该身份生成角色清单，且输出不含角色密码字段。
 3. 角色不能创建数据库或创建其他角色，且不是超级用户、不能创建数据库/角色、不能复制。
-4. 角色初始化脚本可重复执行；现有数据库卷可在 migrate 阶段补齐/更新角色。
+4. 角色初始化脚本可重复执行；现有数据库卷可在 migrate 阶段补齐/更新角色，并清除历史 `pg_read_all_data` / `pg_write_all_data` 成员关系。
 5. 完整备份/恢复 round-trip 与原有 PostgreSQL 17 安全回归仍在 CI 中执行。
 
 **尚未完成的生产验收**：
