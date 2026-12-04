@@ -1,0 +1,218 @@
+<script setup lang="ts">
+import { ref, watch } from 'vue';
+import { formatTime, taskStatusMeta } from '../../api';
+import ModalShell from '../ModalShell.vue';
+import StatusTag from '../StatusTag.vue';
+import { api, appState, isManager, isProjectClosed, refreshCurrentProject, showToast } from '../../store/appStore';
+
+interface AcceptanceReport {
+  requirement: {
+    id: string;
+    title: string;
+    description: string;
+    status: string;
+    created_at: string;
+  };
+  acceptance_criteria: string[];
+  tasks: Array<{
+    id: string;
+    title: string;
+    status: string;
+    progress: number;
+    artifact_count: number;
+    latest_artifact_review_status: string | null;
+  }>;
+  missing_task_ids: string[];
+  ready_for_acceptance: boolean;
+}
+
+const loading = ref(false);
+const submitting = ref(false);
+const report = ref<AcceptanceReport | null>(null);
+const checkedIndexes = ref<number[]>([]);
+const comment = ref('');
+
+async function loadReport(rid: string) {
+  loading.value = true;
+  try {
+    const data = await api<AcceptanceReport>(`/api/v1/requirements/${rid}/acceptance-report`);
+    report.value = data;
+    checkedIndexes.value = data.acceptance_criteria.map((_, i) => i);
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '加载验收报告失败', 'error');
+  } finally {
+    loading.value = false;
+  }
+}
+
+watch(
+  () => appState.activeRequirementId,
+  (rid) => {
+    if (rid) {
+      comment.value = '';
+      loadReport(rid);
+    } else {
+      report.value = null;
+    }
+  },
+  { immediate: true }
+);
+
+function toggleCriterion(idx: number) {
+  const pos = checkedIndexes.value.indexOf(idx);
+  if (pos >= 0) checkedIndexes.value.splice(pos, 1);
+  else checkedIndexes.value.push(idx);
+}
+
+async function submitDecision(decision: 'APPROVE' | 'REJECT') {
+  const rid = appState.activeRequirementId;
+  if (!rid || isProjectClosed.value) return;
+  submitting.value = true;
+  try {
+    await api(`/api/v1/requirements/${rid}/acceptance`, {
+      method: 'POST',
+      body: JSON.stringify({
+        decision,
+        comment: comment.value,
+        verified_criteria_indexes: checkedIndexes.value,
+      }),
+    });
+    await refreshCurrentProject();
+    appState.activeRequirementId = null;
+    showToast(decision === 'APPROVE' ? '需求已验收通过' : '需求已标记为驳回', 'success');
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '提交验收失败', 'error');
+  } finally {
+    submitting.value = false;
+  }
+}
+</script>
+
+<template>
+  <ModalShell
+    :open="Boolean(appState.activeRequirementId)"
+    :title="report?.requirement.title || '需求交付验收报告'"
+    :subtitle="report ? `需求 ID: ${report.requirement.id} · 创建于 ${formatTime(report.requirement.created_at)}` : '正在生成验收报告…'"
+    max-width-class="max-w-3xl"
+    @close="appState.activeRequirementId = null"
+  >
+    <div v-if="loading && !report" class="py-10 text-center text-[13px] text-light-on-surface-variant">
+      正在汇总子任务完成状态与交付物证据…
+    </div>
+
+    <div v-else-if="report" class="space-y-5">
+      <div class="p-4 rounded-lg border border-light-outline-variant bg-light-surface-container-low/40 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2">
+          <StatusTag
+            :label="report.requirement.status"
+            :tone="report.requirement.status === 'ACCEPTED' ? 'success' : report.requirement.status === 'REJECTED' ? 'error' : 'primary'"
+          />
+          <StatusTag
+            :label="report.ready_for_acceptance ? '满足验收条件' : '仍有未完结子任务或缺少交付物'"
+            :tone="report.ready_for_acceptance ? 'success' : 'warning'"
+          />
+        </div>
+        <span class="text-[12px] font-mono tabular-nums text-light-on-surface-variant">
+          关联任务 {{ report.tasks.length }} 个 · 缺口 {{ report.missing_task_ids.length }} 个
+        </span>
+      </div>
+
+      <div v-if="report.requirement.description" class="text-[13px] text-light-on-surface-variant whitespace-pre-line">
+        {{ report.requirement.description }}
+      </div>
+
+      <!-- Acceptance Criteria Checklist -->
+      <section class="space-y-2">
+        <h3 class="text-[14px] font-semibold text-light-on-surface">验收标准核对清单</h3>
+        <div v-if="!report.acceptance_criteria.length" class="text-[12px] text-light-on-surface-variant">
+          该需求未定义结构化验收标准条目。
+        </div>
+        <div v-else class="space-y-1.5">
+          <label
+            v-for="(item, idx) in report.acceptance_criteria"
+            :key="idx"
+            class="flex items-start gap-2.5 p-3 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px] cursor-pointer"
+          >
+            <input
+              type="checkbox"
+              :disabled="!isManager || isProjectClosed"
+              :checked="checkedIndexes.includes(idx)"
+              class="mt-0.5 accent-light-primary"
+              @change="toggleCriterion(idx)"
+            />
+            <span>{{ item }}</span>
+          </label>
+        </div>
+      </section>
+
+      <!-- Linked Tasks Table -->
+      <section class="space-y-2">
+        <h3 class="text-[14px] font-semibold text-light-on-surface">关联任务与交付证据</h3>
+        <div v-if="!report.tasks.length" class="text-[12px] text-light-on-surface-variant">暂无关联任务。</div>
+        <div v-else class="border border-light-outline-variant rounded-lg overflow-hidden">
+          <table class="w-full text-left border-collapse text-[13px]">
+            <thead>
+              <tr class="border-b border-light-outline-variant bg-light-surface-container-low text-[12px] text-light-on-surface-variant">
+                <th class="py-2 px-3 font-medium">任务</th>
+                <th class="py-2 px-3 font-medium">状态</th>
+                <th class="py-2 px-3 font-medium">交付物数</th>
+                <th class="py-2 px-3 font-medium">最新审核</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-light-outline-variant">
+              <tr v-for="t in report.tasks" :key="t.id">
+                <td class="py-2 px-3">
+                  <button
+                    type="button"
+                    class="font-medium text-light-primary hover:underline text-left"
+                    @click="appState.activeRequirementId = null; appState.activeTaskId = t.id"
+                  >
+                    {{ t.title }}
+                  </button>
+                </td>
+                <td class="py-2 px-3">
+                  <StatusTag :label="taskStatusMeta(t.status).label" :tone="taskStatusMeta(t.status).tone" />
+                </td>
+                <td class="py-2 px-3 font-mono tabular-nums">{{ t.artifact_count }}</td>
+                <td class="py-2 px-3 font-mono text-[12px]">{{ t.latest_artifact_review_status || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Decision Controls -->
+      <section v-if="isManager" class="pt-4 border-t border-light-outline-variant space-y-3">
+        <p v-if="isProjectClosed" class="text-[12px] text-warning">
+          当前项目已收口（CLOSED），需求验收报告处于只读查看模式。
+        </p>
+        <template v-else>
+          <textarea
+            v-model="comment"
+            rows="2"
+            placeholder="填写需求验收意见或驳回原因…"
+            class="w-full px-3 py-2 rounded border border-light-outline-variant text-[13px]"
+          />
+          <div class="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              :disabled="submitting"
+              class="h-9 px-4 rounded bg-light-error-container text-light-on-error-container border border-light-error/20 text-[13px] font-medium"
+              @click="submitDecision('REJECT')"
+            >
+              驳回验收
+            </button>
+            <button
+              type="button"
+              :disabled="submitting"
+              class="h-9 px-4 rounded bg-success text-on-success text-[13px] font-medium"
+              @click="submitDecision('APPROVE')"
+            >
+              {{ submitting ? '提交中…' : '验收通过 (ACCEPT)' }}
+            </button>
+          </div>
+        </template>
+      </section>
+    </div>
+  </ModalShell>
+</template>

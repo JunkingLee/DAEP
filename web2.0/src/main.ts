@@ -1,0 +1,7 @@
+import './style.css';
+import { createApp } from 'vue';
+import App from './App.vue';
+import { restoreSession } from './store/appStore';
+
+createApp(App).mount('#app');
+restoreSession();

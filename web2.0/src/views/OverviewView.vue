@@ -1,0 +1,366 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import { projectRoleLabel, taskStatusMeta, workFunctionLabel } from '../api';
+import StatusTag from '../components/StatusTag.vue';
+import {
+  api,
+  appState,
+  currentProject,
+  currentProjectRole,
+  isAdmin,
+  isManager,
+  loadProjects,
+  navigateTo,
+  selectProject,
+  showToast,
+} from '../store/appStore';
+
+const lifecycleOpen = ref<'close' | 'reopen' | null>(null);
+const lifecycleReason = ref('');
+const lifecycleBusy = ref(false);
+
+const closed = computed(() => currentProject.value?.status === 'CLOSED');
+const totalTasks = computed(() => appState.tasks.length);
+const doneTasks = computed(() => appState.tasks.filter((t) => t.status === 'DONE').length);
+const reviewTasks = computed(() => appState.tasks.filter((t) => t.status === 'REVIEW').length);
+const blockedTasks = computed(() => appState.tasks.filter((t) => t.status === 'BLOCKED').length);
+const activeTasks = computed(() => appState.tasks.filter((t) => t.status === 'IN_PROGRESS').length);
+const avgProgress = computed(() => {
+  if (!totalTasks.value) return 0;
+  return Math.round(appState.tasks.reduce((sum, t) => sum + (Number(t.progress) || 0), 0) / totalTasks.value);
+});
+const atRiskPackages = computed(() =>
+  appState.workHealthItems.filter((w) => ['OVERDUE', 'BLOCKED_DEPENDENCY', 'STALLED'].includes(w.risk_state)).length
+);
+
+const statusDistribution = computed(() => {
+  const wfStages = [...(appState.workflow?.stages || [])].sort((a, b) => a.order - b.order);
+  const keys = wfStages.length ? wfStages.map((s) => s.key) : ['READY', 'IN_PROGRESS', 'BLOCKED', 'REVIEW', 'DONE'];
+  if (!keys.includes('BLOCKED')) {
+    const rIdx = keys.indexOf('REVIEW');
+    keys.splice(rIdx >= 0 ? rIdx : keys.length, 0, 'BLOCKED');
+  }
+  return keys.map((k) => {
+    const count = appState.tasks.filter((t) => t.status === k).length;
+    const pct = totalTasks.value ? Math.round((count * 100) / totalTasks.value) : 0;
+    return { key: k, count, pct, ...taskStatusMeta(k, wfStages) };
+  });
+});
+
+const recentTasks = computed(() => {
+  const q = appState.searchQuery.trim().toLowerCase();
+  const list = q
+    ? appState.tasks.filter((t) => t.title.toLowerCase().includes(q) || t.id.toLowerCase().includes(q))
+    : appState.tasks;
+  return list.slice(0, 6);
+});
+
+function openLifecycle(mode: 'close' | 'reopen') {
+  lifecycleOpen.value = mode;
+  lifecycleReason.value =
+    mode === 'close' ? '全部需求已验收，交付证据与审核已完成' : 'Owner 批准继续处理新的交付事项';
+}
+
+async function submitLifecycle() {
+  if (!currentProject.value) return;
+  const reason = lifecycleReason.value.trim();
+  if (reason.length < 10) {
+    showToast('原因至少需要 10 个字符', 'error');
+    return;
+  }
+  lifecycleBusy.value = true;
+  try {
+    const pid = currentProject.value.id;
+    await api(`/api/v1/projects/${pid}/${lifecycleOpen.value}`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+    const mode = lifecycleOpen.value;
+    lifecycleOpen.value = null;
+    await loadProjects();
+    await selectProject(pid);
+    showToast(mode === 'close' ? '项目已收口，写入操作已冻结' : '项目已重新开放', 'success');
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '操作失败', 'error');
+  } finally {
+    lifecycleBusy.value = false;
+  }
+}
+</script>
+
+<template>
+  <div v-if="!currentProject" class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-10 text-center flex flex-col items-center gap-3">
+    <span class="material-symbols-outlined text-[32px] text-light-outline" aria-hidden="true">folder_off</span>
+    <h2 class="text-[18px] font-semibold text-light-on-surface">尚未选择项目</h2>
+    <p class="text-[14px] text-light-on-surface-variant max-w-md">前往“我的项目”选择一个工程项目，或创建新项目以开启多 Agent 协作。</p>
+    <button
+      type="button"
+      class="mt-1 px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container text-[13px] font-medium"
+      @click="navigateTo('portfolio')"
+    >
+      查看项目组合
+    </button>
+  </div>
+
+  <div v-else class="flex flex-col gap-6">
+    <!-- Project Hero Header -->
+    <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div class="flex items-start gap-4 min-w-0">
+        <div class="w-12 h-12 rounded-lg bg-light-primary text-light-on-primary flex items-center justify-center text-[18px] font-semibold shrink-0">
+          {{ currentProject.name.slice(0, 1).toUpperCase() }}
+        </div>
+        <div class="min-w-0 flex flex-col gap-1">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h1 class="text-[24px] leading-[32px] font-semibold text-light-on-surface truncate">
+              项目总览 · {{ currentProject.name }}
+            </h1>
+            <StatusTag
+              :label="closed ? '已收口 (CLOSED)' : '进行中 (ACTIVE)'"
+              :tone="closed ? 'warning' : 'success'"
+              :icon="closed ? 'lock' : 'check_circle'"
+            />
+          </div>
+          <p class="text-[13px] text-light-on-surface-variant flex flex-wrap items-center gap-2">
+            <span class="font-mono">{{ currentProject.id }}</span>
+            <span aria-hidden="true">·</span>
+            <span>{{ currentProject.description || '当前项目已接入 DAEP 控制平面治理与交付链路' }}</span>
+            <span aria-hidden="true">·</span>
+            <span class="tabular-nums">健康度 {{ appState.workHealthScore ?? '—' }}</span>
+          </p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+        <button
+          v-if="!closed && isManager"
+          type="button"
+          class="px-3.5 py-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low text-[13px] font-medium whitespace-nowrap shrink-0"
+          @click="openLifecycle('close')"
+        >
+          项目收口
+        </button>
+        <button
+          v-if="closed && (currentProjectRole === 'owner' || isAdmin)"
+          type="button"
+          class="px-3.5 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container text-[13px] font-medium whitespace-nowrap shrink-0"
+          @click="openLifecycle('reopen')"
+        >
+          重新开放项目
+        </button>
+        <button
+          type="button"
+          class="px-3.5 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          @click="navigateTo('work')"
+        >
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">view_kanban</span>
+          <span>进入任务看板</span>
+        </button>
+      </div>
+    </section>
+
+    <div
+      v-if="closed"
+      class="p-3.5 rounded-lg border border-warning/30 bg-warning-container text-on-warning-container text-[13px] flex items-center gap-2"
+    >
+      <span class="material-symbols-outlined text-[18px]" aria-hidden="true">lock</span>
+      <span>当前项目已收口（CLOSED），所有写入与状态变更操作均已冻结，仅项目 Owner 或系统管理员可重新开放。</span>
+    </div>
+
+    <!-- Project Close / Reopen Inline Confirmation Panel -->
+    <section
+      v-if="lifecycleOpen"
+      class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-3"
+    >
+      <div class="flex items-center justify-between">
+        <h2 class="text-[15px] font-semibold text-light-on-surface">
+          {{ lifecycleOpen === 'close' ? '确认项目收口（冻结写入）' : '确认重新开放项目' }}
+        </h2>
+        <button type="button" class="text-[13px] text-light-on-surface-variant hover:text-light-on-surface" @click="lifecycleOpen = null">
+          取消
+        </button>
+      </div>
+      <div class="flex flex-col sm:flex-row gap-3">
+        <input
+          v-model="lifecycleReason"
+          type="text"
+          placeholder="请输入原因（至少 10 个字符）"
+          class="flex-1 rounded border border-light-outline-variant px-3.5 py-2 text-[14px] focus:border-light-primary focus:outline-none"
+        />
+        <button
+          type="button"
+          :disabled="lifecycleBusy"
+          class="px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container text-[13px] font-medium whitespace-nowrap shrink-0"
+          @click="submitLifecycle"
+        >
+          {{ lifecycleBusy ? '提交中…' : lifecycleOpen === 'close' ? '执行项目收口' : '确认重新开放' }}
+        </button>
+      </div>
+    </section>
+
+    <!-- 4-Column KPI Row -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-1.5">
+        <span class="text-[13px] text-light-on-surface-variant">需求总数</span>
+        <span class="text-[28px] leading-[34px] font-semibold text-light-on-surface tabular-nums">{{ appState.requirements.length }}</span>
+        <span class="text-[12px] text-light-on-surface-variant tabular-nums">
+          已验收 {{ appState.requirements.filter((r) => r.status === 'ACCEPTED').length }} 项
+        </span>
+      </div>
+      <div class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-1.5">
+        <span class="text-[13px] text-light-on-surface-variant">任务完成度</span>
+        <span class="text-[28px] leading-[34px] font-semibold text-light-on-surface tabular-nums">{{ totalTasks ? `${avgProgress}%` : '—' }}</span>
+        <span class="text-[12px] text-light-on-surface-variant tabular-nums">{{ doneTasks }} / {{ totalTasks }} 个任务已完成</span>
+      </div>
+      <div class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-1.5">
+        <span class="text-[13px] text-light-on-surface-variant">待审核 / 阻塞</span>
+        <span class="text-[28px] leading-[34px] font-semibold text-light-on-surface tabular-nums">{{ reviewTasks + blockedTasks }}</span>
+        <span class="text-[12px] text-light-on-surface-variant tabular-nums">待审 {{ reviewTasks }} · 阻塞 {{ blockedTasks }}</span>
+      </div>
+      <div class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-1.5">
+        <span class="text-[13px] text-light-on-surface-variant">风险 Work Package</span>
+        <span class="text-[28px] leading-[34px] font-semibold text-light-on-surface tabular-nums">{{ atRiskPackages }}</span>
+        <span class="text-[12px] text-light-on-surface-variant tabular-nums">共 {{ appState.workHealthItems.length }} 个活跃工作包</span>
+      </div>
+    </section>
+
+    <!-- 2-Column Split -->
+    <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+      <!-- Left 8 Cols -->
+      <div class="xl:col-span-8 flex flex-col gap-6">
+        <!-- Delivery Progress & Stage Breakdown -->
+        <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-4">
+          <header class="flex items-center justify-between gap-3">
+            <div>
+              <h2 class="text-[18px] font-semibold text-light-on-surface">交付阶段分布与完成门禁</h2>
+              <p class="text-[13px] text-light-on-surface-variant">实时聚合当前项目全部任务阶段占比</p>
+            </div>
+            <StatusTag
+              :label="String((appState.governanceSummary as { completion_gate?: string })?.completion_gate || 'OPEN')"
+              :tone="(appState.governanceSummary as { completion_gate?: string })?.completion_gate === 'SATISFIED' ? 'success' : 'primary'"
+              icon="verified"
+            />
+          </header>
+
+          <div class="flex flex-col gap-2">
+            <div class="flex items-center justify-between text-[13px]">
+              <span class="text-light-on-surface-variant">整体交付加权进度</span>
+              <span class="font-mono font-medium text-light-on-surface tabular-nums">{{ avgProgress }}%</span>
+            </div>
+            <div class="h-2 rounded-full bg-light-surface-container-low overflow-hidden">
+              <div class="h-full bg-light-primary rounded-full transition-all duration-200" :style="{ width: `${avgProgress}%` }" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2">
+            <div
+              v-for="stage in statusDistribution"
+              :key="stage.key"
+              class="p-3 rounded bg-light-surface-container-low border border-light-outline-variant flex flex-col gap-1"
+            >
+              <span class="text-[12px] text-light-on-surface-variant">{{ stage.label }}</span>
+              <span class="text-[20px] font-semibold text-light-on-surface tabular-nums">{{ stage.count }}</span>
+              <span class="font-mono text-[11px] text-light-on-surface-variant tabular-nums">{{ stage.pct }}%</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Recent Tasks -->
+        <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden">
+          <header class="px-5 py-4 border-b border-light-outline-variant flex items-center justify-between">
+            <h2 class="text-[18px] font-semibold text-light-on-surface">最近任务与交付状态</h2>
+            <button type="button" class="text-[13px] font-medium text-light-primary hover:underline" @click="navigateTo('work')">
+              全部任务
+            </button>
+          </header>
+          <div v-if="!recentTasks.length" class="p-8 text-center text-[14px] text-light-on-surface-variant">
+            {{ appState.searchQuery.trim() ? '无匹配的任务记录。' : '当前项目暂无任务，可在“工作与看板”中创建需求与任务。' }}
+          </div>
+          <div v-else class="divide-y divide-light-outline-variant">
+            <div
+              v-for="t in recentTasks"
+              :key="t.id"
+              class="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-light-surface-container-low cursor-pointer transition-colors duration-100"
+              @click="appState.activeTaskId = t.id"
+            >
+              <div class="min-w-0 flex flex-col gap-0.5">
+                <div class="text-[14px] font-medium text-light-on-surface truncate">{{ t.title }}</div>
+                <div class="text-[12px] text-light-on-surface-variant flex items-center gap-2">
+                  <span class="font-mono">{{ t.id }}</span>
+                  <span aria-hidden="true">·</span>
+                  <span class="tabular-nums">{{ t.progress }}%</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{{ (t.assignees || []).map((a) => a.name).join('、') || '待分配' }}</span>
+                </div>
+              </div>
+              <StatusTag
+                :label="taskStatusMeta(t.status, appState.workflow?.stages).label"
+                :tone="taskStatusMeta(t.status, appState.workflow?.stages).tone"
+                :icon="taskStatusMeta(t.status, appState.workflow?.stages).icon"
+              />
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right 4 Cols -->
+      <div class="xl:col-span-4 flex flex-col gap-6">
+        <!-- Attention Matters -->
+        <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-3">
+          <h2 class="text-[18px] font-semibold text-light-on-surface">待处理事项</h2>
+          <div class="flex flex-col gap-2.5">
+            <div v-if="reviewTasks" class="p-3 rounded bg-light-surface-container-low border border-light-outline-variant flex items-center justify-between">
+              <span class="text-[13px] text-light-on-surface">待审核任务</span>
+              <StatusTag :label="`${reviewTasks} 项待审`" tone="warning" icon="rate_review" />
+            </div>
+            <div v-if="blockedTasks" class="p-3 rounded bg-light-surface-container-low border border-light-outline-variant flex items-center justify-between">
+              <span class="text-[13px] text-light-on-surface">阻塞任务</span>
+              <StatusTag :label="`${blockedTasks} 项阻塞`" tone="error" icon="block" />
+            </div>
+            <div v-if="activeTasks" class="p-3 rounded bg-light-surface-container-low border border-light-outline-variant flex items-center justify-between">
+              <span class="text-[13px] text-light-on-surface">进行中任务</span>
+              <StatusTag :label="`${activeTasks} 项推进中`" tone="primary" icon="pending" />
+            </div>
+            <div v-if="!reviewTasks && !blockedTasks && !activeTasks" class="py-4 text-center text-[13px] text-light-on-surface-variant">
+              暂无需要立即介入的事项
+            </div>
+          </div>
+        </section>
+
+        <!-- Members & Local Agent Ownership -->
+        <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-4">
+          <header class="flex items-center justify-between gap-2">
+            <h2 class="text-[18px] font-semibold text-light-on-surface">项目成员 ({{ appState.projectMembers.length }})</h2>
+            <button
+              v-if="isManager"
+              type="button"
+              class="px-3 py-1.5 rounded border border-light-outline-variant text-[12px] font-medium text-light-on-surface hover:bg-light-surface-container-low whitespace-nowrap shrink-0"
+              @click="appState.modals.projectMembers = true"
+            >
+              管理成员
+            </button>
+          </header>
+
+          <div v-if="!appState.projectMembers.length" class="text-[13px] text-light-on-surface-variant">
+            暂无成员数据
+          </div>
+          <div v-else class="divide-y divide-light-outline-variant">
+            <div v-for="m in appState.projectMembers" :key="m.id" class="py-2.5 flex items-center justify-between gap-3">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <div class="w-8 h-8 rounded-full bg-light-on-primary-container text-light-primary flex items-center justify-center text-[13px] font-semibold shrink-0">
+                  {{ m.name.slice(0, 1).toUpperCase() }}
+                </div>
+                <div class="min-w-0">
+                  <div class="text-[13px] font-medium text-light-on-surface truncate">{{ m.name }}</div>
+                  <div class="text-[12px] text-light-on-surface-variant truncate">
+                    {{ projectRoleLabel(m.project_role) }} · {{ workFunctionLabel(m.work_function) }}
+                  </div>
+                </div>
+              </div>
+              <span class="font-mono text-[11px] text-light-on-surface-variant shrink-0">{{ m.username }}</span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+</template>
