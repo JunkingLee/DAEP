@@ -2311,9 +2311,13 @@ def validate_workflow_template_stages(stages):
             node_config=validate_workflow_node_config(key,raw.get('node_config'))
         except (ValueError, TypeError) as exc:
             raise HTTPException(422,detail={'message':'Invalid Workflow node configuration','stage_key':key,'errors':str(exc)}) from exc
-        normalized.append({'key':key,'name':name,'order':index,'approval_role':role,
-                           'sla_seconds':sla,'next_keys':list(dict.fromkeys(x.strip().upper() for x in next_keys if x.strip())),
-                           'node_config':node_config})
+        normalized_stage={'key':key,'name':name,'order':index,'approval_role':role,
+                          'sla_seconds':sla,'next_keys':list(dict.fromkeys(x.strip().upper() for x in next_keys if x.strip()))}
+        # Keep schema-v1 exports byte-for-byte compatible for legacy stages; persist
+        # node_config only when the author explicitly supplied node configuration.
+        if raw.get('node_config'):
+            normalized_stage['node_config']=node_config
+        normalized.append(normalized_stage)
     keys=[x['key'] for x in normalized]
     if len(set(keys))!=len(keys):
         raise HTTPException(422,'Workflow stage keys must be unique')
