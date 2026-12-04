@@ -1,4 +1,4 @@
-"""Idempotently provision the isolated PostgreSQL backup login."""
+"""Provision a database-scoped PostgreSQL backup login."""
 import os
 
 import psycopg
@@ -23,8 +23,7 @@ with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
                 "NOCREATEROLE INHERIT NOREPLICATION BYPASSRLS"
             ).format(role, password_literal)
         )
-        # Existing installations may have accumulated memberships over time.
-        # Remove every inherited capability before applying the one approved grant.
+        # Remove inherited cluster-wide capabilities from legacy installations.
         memberships = connection.execute(
             """
             SELECT parent.rolname
@@ -47,9 +46,28 @@ with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
                 "NOCREATEROLE INHERIT NOREPLICATION BYPASSRLS"
             ).format(role, password_literal)
         )
+
+    # Keep read access inside the application database. Do not grant the
+    # cluster-wide pg_read_all_data predefined role.
     connection.execute(
         sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
             sql.Identifier(database), role
         )
     )
-    connection.execute("GRANT pg_read_all_data TO daep_backup")
+    connection.execute("GRANT USAGE ON SCHEMA public TO daep_backup")
+    connection.execute(
+        "GRANT SELECT ON ALL TABLES IN SCHEMA public TO daep_backup"
+    )
+    connection.execute(
+        "GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO daep_backup"
+    )
+    # Production migrations create objects as daep_bootstrap before ownership
+    # is transferred to daep_schema_owner. Cover future migration-created data.
+    connection.execute(
+        "ALTER DEFAULT PRIVILEGES FOR ROLE daep_bootstrap IN SCHEMA public "
+        "GRANT SELECT ON TABLES TO daep_backup"
+    )
+    connection.execute(
+        "ALTER DEFAULT PRIVILEGES FOR ROLE daep_bootstrap IN SCHEMA public "
+        "GRANT SELECT ON SEQUENCES TO daep_backup"
+    )
