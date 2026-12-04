@@ -126,3 +126,19 @@ def test_custom_workflow_template_catalog_is_connected_to_persistent_api():
         assert marker in HTML, f"missing custom Workflow template UI integration: {marker}"
     assert "Promise.all((rows.items||[]).map(x=>api('/api/v1/workflow-templates/'" in HTML
     assert "workflowTemplateAll().find(x=>x.id===id)" in HTML
+
+
+def test_workflow_designer_renders_visual_graph_with_forward_and_rollback_edges():
+    for marker in [
+        "function renderWorkflowGraph(stages)",
+        "wf-graph-canvas",
+        "wf-graph-links",
+        "wf-canvas-node",
+        "wfArrowBack",
+        "back-edge",
+        "marker-end=",
+        "点击节点可编辑阶段",
+        "aria-label=\\"Workflow 阶段连接关系\\"",
+        "openGateDesigner(\\'",
+    ]:
+        assert marker in HTML, f"missing visual Workflow canvas capability: {marker}"
