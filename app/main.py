@@ -1067,6 +1067,8 @@ def revoke_agent_task_grant(grant_id:str,body:dict=None,authorization:str=Header
     reason=str((body or {}).get('reason','')).strip()
     if len(reason)>1000:
         raise HTTPException(422,'reason must be at most 1000 characters')
+    expired=False
+    result=None
     with conn() as c:
         begin_serialized_write(c)
         lookup=c.execute('SELECT task_id FROM agent_task_grants WHERE id=? AND tenant_id=?',
@@ -1084,15 +1086,25 @@ def revoke_agent_task_grant(grant_id:str,body:dict=None,authorization:str=Header
             raise HTTPException(409,'Agent grant is no longer active')
         stamp=now()
         if row['expires_at']<=stamp:
-            c.execute("UPDATE agent_task_grants SET status='EXPIRED',updated_at=? WHERE id=?",(stamp,grant_id))
-            raise HTTPException(409,'Agent grant has expired')
-        c.execute("""UPDATE agent_task_grants SET status='REVOKED',revoked_at=?,updated_at=?,
-            revoked_by_member_id=?,revoke_reason=? WHERE id=? AND status IN ('AUTHORIZED','ACCEPTED')""",
-            (stamp,stamp,a['id'],reason or None,grant_id))
-        event(c,'agent.task_grant.revoked',a['id'],row['task_id'],{
-            'grant_id':grant_id,'agent_id':row['agent_id'],'reason':reason or 'Owner revoked grant'},
-            tenant_override=row['tenant_id'])
-        return {'id':grant_id,'status':'REVOKED','revoked_at':stamp,'revoked_by_member_id':a['id']}
+            # Commit the EXPIRED transition before returning the expected 409.
+            # Raising inside this connection context would roll the transaction back.
+            c.execute("""UPDATE agent_task_grants SET status='EXPIRED',updated_at=?
+                WHERE id=? AND status IN ('AUTHORIZED','ACCEPTED')""",(stamp,grant_id))
+            event(c,'agent.task_grant.expired',a['id'],row['task_id'],{
+                'grant_id':grant_id,'agent_id':row['agent_id'],'source':'revoke_attempt'},
+                tenant_override=row['tenant_id'])
+            expired=True
+        else:
+            c.execute("""UPDATE agent_task_grants SET status='REVOKED',revoked_at=?,updated_at=?,
+                revoked_by_member_id=?,revoke_reason=? WHERE id=? AND status IN ('AUTHORIZED','ACCEPTED')""",
+                (stamp,stamp,a['id'],reason or None,grant_id))
+            event(c,'agent.task_grant.revoked',a['id'],row['task_id'],{
+                'grant_id':grant_id,'agent_id':row['agent_id'],'reason':reason or 'Owner revoked grant'},
+                tenant_override=row['tenant_id'])
+            result={'id':grant_id,'status':'REVOKED','revoked_at':stamp,'revoked_by_member_id':a['id']}
+    if expired:
+        raise HTTPException(409,'Agent grant has expired')
+    return result
 
 @app.get('/api/v1/agents/me/grants')
 def list_my_agent_task_grants_inbox(authorization:str=Header(None)):
