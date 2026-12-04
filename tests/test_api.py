@@ -1534,6 +1534,12 @@ def test_rc20_role_change_requires_independent_owner_approval_and_audit_export()
     assert nonowner.status_code==403
     approved=client.post(f'/api/v1/projects/{pid}/approvals/{approval_id}/decision',headers=owner_h,json={'decision':'APPROVE','reason':'Approved for project governance'})
     assert approved.status_code==200 and approved.json()['status']=='APPROVED'
+    duplicate_decision=client.post(
+        f'/api/v1/projects/{pid}/approvals/{approval_id}/decision',
+        headers=owner_h,
+        json={'decision':'APPROVE','reason':'Duplicate decision must be rejected'},
+    )
+    assert duplicate_decision.status_code==409, duplicate_decision.text
     members=client.get(f'/api/v1/projects/{pid}/members',headers=ADMIN).json()
     assert next(x for x in members if x['id']==member_id)['project_role']=='manager'
     third=client.post('/api/v1/members',headers=ADMIN,json={'name':'Third project member'}).json()
@@ -1544,6 +1550,12 @@ def test_rc20_role_change_requires_independent_owner_approval_and_audit_export()
     rejected_req=client.post(f'/api/v1/projects/{pid}/role-change-requests',headers=manager_h,json={'member_id':third['id'],'new_role':'reviewer','reason':'Request reviewer access'})
     assert rejected_req.status_code==200
     rejected_id=rejected_req.json()['approval_id']
+    manager_decision=client.post(
+        f'/api/v1/projects/{pid}/approvals/{rejected_id}/decision',
+        headers=manager_h,
+        json={'decision':'APPROVE','reason':'Manager must not approve role changes'},
+    )
+    assert manager_decision.status_code==403, manager_decision.text
     rejected=client.post(f'/api/v1/projects/{pid}/approvals/{rejected_id}/decision',headers=owner_h,json={'decision':'REJECT','reason':'Not required at this time'})
     assert rejected.status_code==200 and rejected.json()['status']=='REJECTED'
     audit=client.get(f'/api/v1/projects/{pid}/audit',headers=ADMIN)
