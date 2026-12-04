@@ -1033,6 +1033,61 @@ BEGIN
   EXCEPTION WHEN check_violation THEN
     NULL;
   END;
+  -- Agent grants must not misstate the Agent owner or authorize a foreign Member.
+  BEGIN
+    INSERT INTO agent_task_grants(
+      id,tenant_id,project_id,task_id,agent_id,owner_member_id,human_assignee_member_id,
+      authorized_by_member_id,scope_json,status,created_at,updated_at,expires_at
+    ) VALUES (
+      'rls-agent-grant-wrong-owner','tenant-a','rls-probe-a','rls-task-a',
+      'rls-agent-identity-a','rls-member-b','rls-member-a','rls-member-a',
+      '["task.read"]','AUTHORIZED',now()::text,now()::text,(now()+interval '30 days')::text
+    );
+    RAISE EXCEPTION 'Agent task grant accepted an incorrect Agent owner';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO agent_collaboration_grants(
+      id,tenant_id,project_id,task_id,session_id,agent_id,owner_member_id,authorized_by_member_id,
+      scopes_json,resource_scope_json,status,created_at,updated_at,expires_at
+    ) VALUES (
+      'rls-collab-grant-cross-session','tenant-a','rls-probe-a','rls-task-a',
+      'rls-session-b','rls-agent-identity-a','rls-member-a','rls-member-a',
+      '["collaboration.message.read"]','{}','AUTHORIZED',now()::text,now()::text,(now()+interval '30 days')::text
+    );
+    RAISE EXCEPTION 'Collaboration grant accepted a Session from another Task and Tenant';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO agent_collaboration_messages(
+      id,tenant_id,project_id,task_id,session_id,author_type,author_member_id,
+      content,metadata_json,created_at
+    ) VALUES (
+      'rls-collab-message-foreign-member','tenant-a','rls-probe-a','rls-task-a',
+      'rls-session-a','MEMBER','rls-member-b','Invalid author','{}',now()::text
+    );
+    RAISE EXCEPTION 'Collaboration message accepted a foreign tenant Member';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO agent_collaboration_proposals(
+      id,tenant_id,project_id,task_id,session_id,proposal_type,proposed_by_agent_id,owner_member_id,
+      collaboration_grant_id,payload_json,status,created_at
+    ) VALUES (
+      'rls-collab-proposal-wrong-owner','tenant-a','rls-probe-a','rls-task-a',
+      'rls-session-a','HELP_REQUEST','rls-agent-identity-a','rls-member-b',
+      'rls-collab-grant-a','{}','PENDING',now()::text
+    );
+    RAISE EXCEPTION 'Collaboration proposal accepted an incorrect Agent owner';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
 END
 $;
 
