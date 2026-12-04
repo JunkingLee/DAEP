@@ -822,10 +822,10 @@ def _ensure_agent_task_policy(c, task, responsible_member_id, stamp=None, allow_
     c.execute("""INSERT INTO agent_task_execution_policies
         (id,tenant_id,project_id,task_id,responsible_member_id,allow_multiple_agents,
          max_agents,collaboration_mode,policy_version,created_at,updated_at)
-        VALUES(?,?,?,?,?,0,NULL,'TEAM',1,?,?)
+        VALUES(?,?,?,?,?,?,NULL,'TEAM',1,?,?)
         ON CONFLICT(task_id) DO NOTHING""",
         ('atp_'+uuid.uuid4().hex[:20],task['project_tenant_id'],task['project_id'],
-         task['task_id'],responsible_member_id,stamp,stamp))
+         task['task_id'],responsible_member_id,False,stamp,stamp))
     sql="""SELECT id,tenant_id,project_id,task_id,responsible_member_id,
         allow_multiple_agents,max_agents,collaboration_mode,policy_version,created_at,updated_at
         FROM agent_task_execution_policies WHERE task_id=? AND tenant_id=?"""
