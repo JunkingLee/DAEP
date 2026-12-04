@@ -412,3 +412,79 @@ def test_unbinding_agent_from_project_preserves_task_grants_and_revokes_assignme
     assert grant_row["revoke_reason"] is None
     assert grant_row["revoked_by_member_id"] is None
     assert assignment_row["status"] == "REVOKED"
+
+
+
+def test_execution_grant_expired_revoke_commits_expiration_and_audit_event():
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+
+    ensure_agent_schema(main_module.conn)
+    _, _, owner_token, task_id = setup_project_task()
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    created = client.post("/api/v1/agents", headers=owner_headers, json={
+        "name": "Expired Revoke Commit Agent",
+        "description": "SEC-10 expired grant transition persistence",
+    })
+    assert created.status_code == 200, created.text
+    grant = client.post(
+        f"/api/v1/tasks/{task_id}/agent-grants",
+        headers=owner_headers,
+        json={"agent_id": created.json()["agent"]["id"], "requested_scope": ["task.read"]},
+    )
+    assert grant.status_code == 200, grant.text
+    grant_id = grant.json()["id"]
+
+    with main_module.conn() as db:
+        db.execute(
+            "UPDATE agent_task_grants SET created_at=?,expires_at=? WHERE id=?",
+            ("1999-01-01T00:00:00+00:00", "2000-01-01T00:00:00+00:00", grant_id),
+        )
+
+    denied = client.request(
+        "DELETE", f"/api/v1/agent-grants/{grant_id}",
+        headers=owner_headers,
+        json={"reason": "SEC-10 expired revoke transition"},
+    )
+    assert denied.status_code == 409, denied.text
+
+    with main_module.conn() as db:
+        row = db.execute(
+            "SELECT status,revoked_at FROM agent_task_grants WHERE id=?", (grant_id,)
+        ).fetchone()
+        events = db.execute(
+            "SELECT COUNT(*) FROM events WHERE event_type='agent.task_grant.expired' "
+            "AND payload LIKE ?",
+            (f'%"{grant_id}"%',),
+        ).fetchone()[0]
+    assert row["status"] == "EXPIRED"
+    assert row["revoked_at"] is None
+    assert events == 1
+
+
+def test_agent_token_expiry_is_enforced_at_authentication_boundary():
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+
+    ensure_agent_schema(main_module.conn)
+    _, _, owner_token, _ = setup_project_task()
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+    created = client.post("/api/v1/agents", headers=owner_headers, json={
+        "name": "Expired Token Boundary Agent",
+        "description": "SEC-10 Agent credential expiry enforcement",
+    })
+    assert created.status_code == 200, created.text
+    agent_token = created.json()["token"]
+
+    with main_module.conn() as db:
+        db.execute(
+            "UPDATE agent_tokens SET expires_at=? WHERE id=?",
+            ("2000-01-01T00:00:00+00:00", created.json()["token_id"]),
+        )
+
+    denied = client.get(
+        "/api/v1/mcp/context",
+        headers={"Authorization": f"Bearer {agent_token}"},
+    )
+    assert denied.status_code == 401, denied.text
