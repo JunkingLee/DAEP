@@ -42,7 +42,7 @@ CREATE SEQUENCE public.daep_backup_sequence_probe;
 SQL
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS daep_backup_scope_probe"
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE daep_backup_scope_probe"
-psql "postgresql://postgres:postgres@$PGHOST:$PGPORT/daep_backup_scope_probe" -v ON_ERROR_STOP=1 <<SQL
+psql "host=$PGHOST port=$PGPORT user=$PGUSER dbname=daep_backup_scope_probe" -v ON_ERROR_STOP=1 <<SQL
 CREATE TABLE public.daep_backup_scope_probe (payload text NOT NULL);
 INSERT INTO public.daep_backup_scope_probe VALUES ('must-not-be-readable');
 SQL
