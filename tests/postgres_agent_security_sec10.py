@@ -3,12 +3,14 @@ import os
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 os.environ.setdefault("DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:5432/daep_ci")
 os.environ.setdefault("DAEP_PRIVILEGED_DATABASE_URL", os.environ["DATABASE_URL"])
+os.environ.setdefault("DAEP_WORKER_TOKEN", "ci-worker-token-abcdefghijklmnopqrstuvwxyz-678901")
 from fastapi.testclient import TestClient
 from app.main import app, conn  # noqa: E402
 
@@ -171,7 +173,51 @@ def main():
             active_tokens, rotated_token_check.status_code
         )
 
-    print("SEC-10 PostgreSQL Grant expiry and Agent Token lifecycle regressions passed")
+        # A crashed worker's expired lease must be reclaimable; its stale token
+        # must not be able to acknowledge the reclaimed delivery.
+        outbox_id = "sec10-crash-recovery-" + token_race_id
+        old_lease = "old-lease-token-" + ("x" * 40)
+        past = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        with conn() as db:
+            db.execute(
+                """INSERT INTO outbox
+                   (id,event_type,payload,status,attempts,available_at,lease_until,
+                    lease_owner,lease_token,created_at,tenant_id)
+                   VALUES(?,?,?,'IN_FLIGHT',2,?,?,?,?,?,?)""",
+                (outbox_id, "sec10.recovery.test", "{}", past, past,
+                 "crashed-worker", old_lease, "1900-01-01T00:00:00+00:00",
+                 project.get("tenant_id", "tenant-default")),
+            )
+        worker_headers = {"Authorization": f"Bearer {os.environ['DAEP_WORKER_TOKEN']}"}
+        claimed = _ok(client.post(
+            "/internal/v1/outbox/claim", headers=worker_headers,
+            json={"worker_id": "sec10-recovery-worker", "limit": 1, "lease_seconds": 60},
+        ))
+        assert claimed["count"] == 1, claimed
+        item = claimed["items"][0]
+        assert item["id"] == outbox_id, item
+        assert item["attempts"] == 3, item
+        assert item["lease_token"] != old_lease, item
+        stale_ack = client.post(
+            f"/internal/v1/outbox/{outbox_id}/complete", headers=worker_headers,
+            json={"worker_id": "crashed-worker", "lease_token": old_lease},
+        )
+        assert stale_ack.status_code == 409, stale_ack.text
+        completed = _ok(client.post(
+            f"/internal/v1/outbox/{outbox_id}/complete", headers=worker_headers,
+            json={"worker_id": "sec10-recovery-worker", "lease_token": item["lease_token"]},
+        ))
+        assert completed["status"] == "SENT", completed
+        with conn() as db:
+            recovered = db.execute(
+                "SELECT status,lease_owner,lease_token,attempts FROM outbox WHERE id=?",
+                (outbox_id,),
+            ).fetchone()
+        assert recovered["status"] == "SENT", recovered
+        assert recovered["lease_owner"] is None and recovered["lease_token"] is None, recovered
+        assert recovered["attempts"] == 3, recovered
+
+    print("SEC-10 PostgreSQL Grant, Token and outbox recovery regressions passed")
 
 
 if __name__ == "__main__":
