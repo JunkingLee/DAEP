@@ -14,7 +14,10 @@ tmpdir=$(mktemp -d "$DAEP_BACKUP_DIR/.daep-backup.XXXXXX")
 cleanup() {
   rm -rf "$tmpdir"
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 tmp_dump="$tmpdir/daep-$stamp.dump"
 tmp_globals="$tmpdir/daep-$stamp-globals.sql"
 tmp_checksum="$tmp_dump.sha256"
