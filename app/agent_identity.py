@@ -232,7 +232,7 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
                       (aid,a['id'],a.get('tenant_id','tenant-default'),body.name,body.description,'ACTIVE',ts,ts))
             raw,token_id,expires_at=_issue(c,aid,ts,a.get('tenant_id','tenant-default'))
             event(c,'agent.created',a['id'],None,{'agent_id':aid,'name':body.name})
-            event(c,'agent.token.issued',a['id'],None,{'agent_id':aid,'token_id':token_id})
+            event(c,'agent.token.issued',a['id'],None,{'agent_id':aid,'token_id':token_id,'expires_at':expires_at})
             return {'agent':dict(c.execute("SELECT id,name,description,status,owner_member_id,created_at,updated_at,last_seen_at FROM agents WHERE id=?",(aid,)).fetchone()),'token':raw,'token_id':token_id,'expires_at':expires_at,'token_once':True}
 
     @app.get('/api/v1/agents/{agent_id}')
@@ -329,7 +329,7 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
             _lock_agent_identity(c, agent_id, a.get('tenant_id','tenant-default'))
             r=_agent_owner(c,agent_id,a,is_admin)
             raw,token_id,expires_at=_issue(c,agent_id,now(),r['tenant_id'])
-            event(c,'agent.token.rotated',a['id'],None,{'agent_id':agent_id,'token_id':token_id})
+            event(c,'agent.token.rotated',a['id'],None,{'agent_id':agent_id,'token_id':token_id,'expires_at':expires_at})
             return {'agent_id':agent_id,'token':raw,'token_id':token_id,'expires_at':expires_at,'token_once':True}
 
     @app.post('/api/v1/agents/{agent_id}/tokens/revoke')
