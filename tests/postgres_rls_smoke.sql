@@ -1116,7 +1116,7 @@ BEGIN
     NULL;
   END;
 END
-$;
+$$;
 
 DO $function_default_acl_audit$
 DECLARE
