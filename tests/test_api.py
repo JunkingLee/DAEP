@@ -6242,3 +6242,54 @@ def test_agent_task_grant_revoke_vs_execution_read_has_no_deadlock_and_revokes_a
     with main_module.conn() as c:
         row=c.execute('SELECT status FROM agent_task_grants WHERE id=?',(grant_id,)).fetchone()
     assert row['status']=='REVOKED'
+
+
+def test_sec09_project_governance_role_matrix():
+    project = client.post('/api/v1/projects', headers=ADMIN, json={'name': 'SEC-09 Role Matrix'})
+    assert project.status_code == 200, project.text
+    pid = project.json()['id']
+
+    identities = {}
+    for name, role in (('SEC09 Manager', 'manager'), ('SEC09 Reviewer', 'reviewer'), ('SEC09 Member', 'member')):
+        created = client.post('/api/v1/members', headers=ADMIN, json={'name': name})
+        assert created.status_code == 200, created.text
+        body = created.json()
+        added = client.post(
+            f'/api/v1/projects/{pid}/members',
+            headers=ADMIN,
+            json={'member_id': body['id'], 'role': role, 'work_function': 'developer'},
+        )
+        assert added.status_code == 200, added.text
+        identities[role] = {'id': body['id'], 'headers': {'Authorization': f"Bearer {body['token']}"}}
+
+    workflow = {
+        'enabled': True,
+        'stages': [
+            {'key': 'OPEN', 'name': 'Open', 'order': 1, 'approval_role': 'none', 'sla_seconds': None},
+            {'key': 'REVIEW', 'name': 'Review', 'order': 2, 'approval_role': 'reviewer', 'sla_seconds': None},
+        ],
+    }
+
+    # Only project owners/managers may change governance configuration.
+    for role in ('member', 'reviewer'):
+        response = client.put(
+            f'/api/v1/projects/{pid}/workflow',
+            headers=identities[role]['headers'],
+            json=workflow,
+        )
+        assert response.status_code == 403, (role, response.status_code, response.text)
+
+    manager_update = client.put(
+        f'/api/v1/projects/{pid}/workflow',
+        headers=identities['manager']['headers'],
+        json=workflow,
+    )
+    assert manager_update.status_code == 200, manager_update.text
+
+    # Read access is available to project members but does not imply write access.
+    for role in ('member', 'reviewer', 'manager'):
+        response = client.get(
+            f'/api/v1/projects/{pid}/workflow',
+            headers=identities[role]['headers'],
+        )
+        assert response.status_code == 200, (role, response.status_code, response.text)
