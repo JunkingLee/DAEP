@@ -34,6 +34,27 @@
 
 记录恢复目标属于“同一 cluster”还是“独立 cluster”、角色准备方式及审批证据；这属于 OPS-05 的必要证据。
 
+## 备份数据库身份与权限边界（重要）
+
+当前生产 Compose 的实际权限边界必须如实理解：
+
+- PostgreSQL 初始化配置使用 `POSTGRES_USER=daep_bootstrap`。在官方 PostgreSQL 镜像首次初始化时，该角色是集群超级用户。
+- `scripts/backup_postgres.sh` 的 Compose 路径通过 `POSTGRES_USER` 执行 `pg_dump` 和 `pg_dumpall --globals-only`，因此当前默认备份路径使用 bootstrap 超级用户，而不是独立的最小权限备份身份。
+- `migrate` 服务也使用 `daep_bootstrap` 执行应用 bootstrap、Alembic migration 和角色 finalize；这是部署/迁移路径，不是 API 日常运行身份。
+- `daep-api` 的普通连接使用 `daep_runtime`，特权业务连接使用 `daep_privileged_login`。这两者均不应被误认为数据库超级用户。
+- `pg_dumpall --globals-only` 导出集群级角色/权限信息。globals 文件可能含有角色密码 verifier 等敏感字段；SHA-256 和文件权限不能防止其内容泄露。
+
+**当前风险与整改门槛**：
+
+1. 不得将当前 Compose 备份流程描述为“最小权限备份”。在独立备份身份和权限模型通过 PostgreSQL 集成测试前，OPS-04 必须保留待执行状态。
+2. 生产执行现有备份脚本时，应将其视为一次高权限运维操作：只允许受控、短时、审计的备份作业访问 bootstrap 凭据；禁止把 bootstrap 凭据注入 API/Worker，禁止在通用 CI、开发机或长期驻留的备份代理中复用。
+3. 备份目录、globals SQL、命令输出和作业日志不得暴露密码 verifier、连接串或秘密值。访问权限应与普通应用日志隔离。
+4. 后续最小权限改造应拆分“数据库内容备份”和“集群角色/全局对象清单”：评估专用备份登录角色所需的全表读取与 RLS 绕过能力；全局角色导出应避免导出密码 verifier，并通过受控角色配置/基础设施即代码重建角色。不能简单地把 `daep_runtime` 提升为 BYPASSRLS，也不能把备份身份设为 SUPERUSER 作为长期方案。
+5. 在改造落地前，必须通过 PostgreSQL 17 集成测试证明备份身份能够完整导出所有租户数据、对象定义、Owner/ACL 和恢复所需角色清单；同时证明该身份不能创建数据库/角色、不能成为超级用户、不能登录其他数据库或执行不必要的管理操作。恢复测试必须验证权限边界和 RLS，而不仅是 dump 文件可读。
+6. 当前 `pg_dumpall --globals-only` 产物必须按最高敏感级别加密保存；恢复时逐项审查角色属性、成员关系和权限，不得直接无审查执行来源不明的 globals SQL。
+
+该段描述的是当前仓库实现的真实边界，不代表上述整改已完成。只有专用备份身份、角色清单处理、PostgreSQL 集成测试和平台侧控制均有证据后，才可更新 OPS-04 结论。
+
 ## 生产备份保护策略（OPS-04）
 
 本仓库脚本负责生成 PostgreSQL custom-format dump、cluster globals SQL 和 SHA-256 sidecar；它**不负责加密、异地传输、对象存储、保留期清理或备份调度**。当前脚本中的 `umask 077` 和 `chmod 600` 仅提供本机文件权限保护，不等于静态加密，也不能单独满足生产备份要求。不得把 CI round-trip 当作生产备份策略已验收。
