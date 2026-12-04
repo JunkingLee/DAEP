@@ -983,6 +983,7 @@ def test_rc44_alembic_head_and_quality_risk_rls_migration_contract():
     assert 'NEW.project_id' in regression_scope_migration
     assert "USING ERRCODE = '23514'" in regression_scope_migration
     assert 'GRANT EXECUTE ON FUNCTION public.daep_validate_task_regression_scope() TO daep_runtime' in regression_scope_migration
+    assert 'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.task_regressions TO daep_runtime' in regression_scope_migration
     quality_scope_migration=(root/'alembic/versions/0049_rc59_quality_artifact_scope.py').read_text()
     assert '0049_rc59_quality_artifact_scope' in quality_scope_migration
     assert 'daep_artifact_version_scope_guard' in quality_scope_migration
