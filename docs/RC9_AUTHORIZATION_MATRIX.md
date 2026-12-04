@@ -82,8 +82,9 @@ Additional security regressions:
 - SEC-05 exercises concurrent Member disable versus Task Grant authorization on PostgreSQL and verifies that no active Agent Task Grant survives disablement.
 - SEC-06 exercises concurrent Collaboration Grant revocation against Agent message writes and collaboration-history reads on PostgreSQL; post-revocation requests are denied.
 - SEC-07 verifies cross-tenant isolation for Collaboration Sessions, Collaboration Grants, message history, message creation and proposal reads/writes, with positive controls for the owning Tenant's Agent.
+- SEC-08 exercises concurrent Task Execution Grant revocation versus Agent task reads and blocked-state writes on PostgreSQL; post-revocation requests are denied.
 
-Latest full CI run: `47276639296` — all 8 jobs passed, including Python 3.11/3.12/3.13, Browser E2E, PostgreSQL migrations/RLS and SEC-01 through SEC-06, Container Build, Production Compose and Quality Gate.
+Latest full CI run: `47277227169` — all 8 jobs passed, including Python 3.11/3.12/3.13, Browser E2E, PostgreSQL migrations/RLS and SEC-01 through SEC-08, Container Build, Production Compose and Quality Gate.
 
 ## Remaining verification
 
@@ -91,7 +92,7 @@ The following still need dedicated negative tests or target-environment evidence
 1. Exhaustive route inventory for every mounted router, including routes that use project-level read access by design.
 2. Complete Owner / Manager / Reviewer / Member permission matrix across every project governance and quality-policy endpoint.
 3. Cross-Tenant attempts for every resource family, including historical/legacy rows and RLS behavior under production roles. SEC-07 covers the collaboration domain; it does not establish exhaustive coverage of all resource families.
-4. Concurrent revoke/expiry versus Agent read/write races for Task Execution Grants on PostgreSQL. SEC-06 covers Collaboration Grant message read/write races.
+4. Expiry-boundary behavior for Task Execution Grants, including expiry concurrent with Agent read/write operations. SEC-08 covers explicit Owner revocation races; SEC-06 covers Collaboration Grant message read/write races.
 5. Real two-Member / two-Agent interoperability and deployment-specific OIDC, database backup/restore and penetration testing.
 
 Do not mark these remaining items PASS based only on the focused tests above.
