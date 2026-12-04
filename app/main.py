@@ -3384,7 +3384,6 @@ def artifact(tid:str,b:ArtifactIn,authorization:str=Header(None)):
 @app.post('/api/v1/tasks/{tid}/review')
 def review_task(tid:str,b:dict,authorization:str=Header(None)):
     a=actor(authorization); decision=b.get('decision')
-    if a.get('actor_type')=='AGENT': raise HTTPException(403,'Agent cannot review or approve tasks')
     if a.get('actor_type')=='AGENT': raise HTTPException(403,'Agent identities cannot review or approve work')
     if decision not in ('APPROVE','REJECT'): raise HTTPException(422,'decision must be APPROVE or REJECT')
     with conn() as c:
@@ -3444,7 +3443,6 @@ def review_task(tid:str,b:dict,authorization:str=Header(None)):
 @app.post('/api/v1/work-packages/{package_id}/review')
 def review_work_package(package_id:str,b:dict,authorization:str=Header(None)):
     a=actor(authorization)
-    if a.get('actor_type')=='AGENT': raise HTTPException(403,'Agent cannot review or approve work packages')
     if a.get('actor_type')=='AGENT': raise HTTPException(403,'Agent identities cannot review or approve work packages')
     decision=str(b.get('decision','')).strip().upper()
     comment=str(b.get('comment',''))[:4000]
