@@ -105,9 +105,12 @@
 | OPS-01 | 日志脱敏 | 检查 API、Worker、反向代理日志，不包含密码、Token、Cookie、Authorization Header 或敏感请求体 | 待执行 |
 | OPS-02 | 审计完整性 | 对 Grant 创建、接受、续期、撤销、过期及 Proposal 决策执行操作；确认审计记录包含正确主体、目标、Tenant、Task 和时间 | 待执行 |
 | OPS-03 | 权限负向测试 | 对关键 Member / Agent / Worker API 执行未认证、错误身份、跨租户、错误 Owner 和过期 Grant 请求，均按预期拒绝 | 待执行 |
-| OPS-04 | 备份 | 确认 PostgreSQL 备份计划、保留策略、访问权限与加密方式 | 待执行 |
+| OPS-04 | 备份 | 核实并留存批准的 RPO/RTO、备份频率/保留策略、静态与传输加密、KMS 密钥访问/轮换、最小权限、异地不可变副本、调度与失败告警证据；仅有本地 dump/checksum 不算通过 | 待执行 |
 | OPS-05 | 恢复演练 | 在隔离环境执行一次备份恢复，验证 API、用户、Task、Grant、消息与审计数据可用 | 待执行 |
 | OPS-06 | 监控告警 | 为 API 错误率、Worker 停滞、Outbox DEAD、数据库容量与连接耗尽设置告警并验证告警可达 | 待执行 |
+
+
+OPS-04 补充：仓库的 `scripts/backup_postgres.sh` 目前只生成 dump、globals SQL 和 SHA-256 sidecar，并设置本机文件权限；加密、异地复制、不可变存储、保留清理、调度和告警必须由部署/备份平台落实。详细控制要求见 `docs/RC9_PRODUCTION_BACKUP_RESTORE_DRILL.md` 的“生产备份保护策略（OPS-04）”。
 
 ## 9. 验收记录模板
 
