@@ -6305,3 +6305,48 @@ def test_sec09_project_governance_role_matrix():
             headers=identities[role]['headers'],
         )
         assert response.status_code == 200, (role, response.status_code, response.text)
+
+    # Artifact quality policy is governance configuration: only Owner/Manager
+    # can change it; all project members may inspect the effective policy.
+    for role in ('member', 'reviewer'):
+        response = client.put(
+            f'/api/v1/projects/{pid}/quality-policy',
+            headers=identities[role]['headers'],
+            json={},
+        )
+        assert response.status_code == 403, (role, response.status_code, response.text)
+
+    manager_policy = client.put(
+        f'/api/v1/projects/{pid}/quality-policy',
+        headers=identities['manager']['headers'],
+        json={},
+    )
+    assert manager_policy.status_code == 200, manager_policy.text
+
+    for role in ('member', 'reviewer', 'manager'):
+        response = client.get(
+            f'/api/v1/projects/{pid}/quality-policy',
+            headers=identities[role]['headers'],
+        )
+        assert response.status_code == 200, (role, response.status_code, response.text)
+
+    # Agent identities never inherit their Owner's project governance role.
+    agent = client.post(
+        '/api/v1/agents',
+        headers=identities['manager']['headers'],
+        json={'name': 'SEC09 Governance Agent', 'description': 'Negative authorization control'},
+    )
+    assert agent.status_code == 200, agent.text
+    agent_headers = {'Authorization': f"Bearer {agent.json()['token']}"}
+    denied_agent_policy = client.put(
+        f'/api/v1/projects/{pid}/quality-policy',
+        headers=agent_headers,
+        json={},
+    )
+    assert denied_agent_policy.status_code == 403, denied_agent_policy.text
+    denied_agent_workflow = client.put(
+        f'/api/v1/projects/{pid}/workflow',
+        headers=agent_headers,
+        json=workflow,
+    )
+    assert denied_agent_workflow.status_code == 403, denied_agent_workflow.text
