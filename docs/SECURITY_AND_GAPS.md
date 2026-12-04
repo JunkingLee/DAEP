@@ -1,6 +1,6 @@
 # Security Posture and Known Gaps — DAEP 1.0.0-rc9
 
-Date: 2026-11-25  
+Date: 2026-12-04  
 Branch: `release/1.0.0-rc9`
 
 This document distinguishes controls implemented in the RC9 codebase, controls exercised by CI, and controls that still require verification in the target deployment environment. A CI pass is not a substitute for production security acceptance.
@@ -46,7 +46,12 @@ This document distinguishes controls implemented in the RC9 codebase, controls e
 - Added regression coverage proving an expired Task Grant revoke attempt returns 409 while persisting `status='EXPIRED'`, leaves `revoked_at` unset, and writes exactly one expiry audit event.
 - Added an authentication-boundary regression proving an Agent Token with a populated past `expires_at` is rejected with HTTP 401. Token issuance currently leaves `expires_at` NULL; no default Token TTL is defined in the current product contract, so this is recorded as a policy decision rather than silently imposing a breaking expiry.
 - The grant authorization gates independently compare `expires_at` against the current timestamp; expiry of a Task Grant or Collaboration Grant blocks further Agent actions even if an inbox/list query has not yet materialized the stored status.
-- SEC-10 is not complete. Remaining work includes Task Grant expiry materialization/audit consistency across all paths, Agent Token rotate/revoke and concurrent authentication boundaries, Collaboration Grant expiry/revoke/renew race coverage on PostgreSQL, and recovery behavior after interrupted Worker/outbox processing.
+- Task Grant expiry materialization now commits the `EXPIRED` transition and its audit event in the same transaction; expired grants retain `revoked_at IS NULL`. Collaboration Grant expiry materialization from grant creation and grant listing likewise persists the state and a single expiry audit event/notification.
+- Agent Token rotation/revocation serialize on the Agent identity row (PostgreSQL `FOR UPDATE`; SQLite serialized write transaction). Agent disablement also revokes active tokens, Task Grants, Collaboration Grants and assignments with audit events.
+- Collaboration Grant accept, revoke, renew and Task/session lifecycle operations serialize on the Task row. PostgreSQL regression coverage exercises concurrent renew-versus-revoke; the terminal state is revoked, and audit records reflect only transitions that actually committed.
+- Member disablement and project-member removal use the same Member advisory lock before sorted Task row locks. Project-member removal therefore cannot race a new owned Agent grant past its cleanup snapshot; active Collaboration Grants owned by the departing Member are revoked with audit events and durable notifications.
+- Worker/outbox crash recovery is covered on PostgreSQL: an expired `IN_FLIGHT` lease can be reclaimed, attempts increment, the stale lease token cannot acknowledge the delivery, and the new lease can complete it.
+- SEC-10 implementation and regression coverage are substantially complete. One product-policy decision remains open: Agent Token issuance currently leaves `expires_at` NULL, and the product contract defines no default Token TTL. Do not impose a default expiry without an explicit product/security decision.
 
 ## 2. Current Automated Verification
 
@@ -58,12 +63,13 @@ The RC9 CI workflow includes:
 - Production Compose validation.
 - Blocking structural quality scan.
 
-The latest full CI run for the SEC-10 lifecycle regression revision is `47279993608`, with all 8 jobs successful: Python 3.11/3.12/3.13, Browser E2E, PostgreSQL migrations/RLS, container build, Production Compose and quality gate.
+The latest full CI run for SEC-10 project-member removal serialization and PostgreSQL lifecycle regressions is `47284221647`, with all 8 jobs successful: Python 3.11/3.12/3.13, Browser E2E, PostgreSQL migrations/RLS, container build, Production Compose and quality gate.
 
 The PostgreSQL security regressions now include:
 - SEC-05: concurrent Member disable versus Task Grant authorization; no active Task Grant may survive Member disablement.
 - SEC-06: concurrent Collaboration Grant revocation versus Agent message writes and collaboration-history reads; requests after revocation are denied.
 - SEC-08: concurrent Task Execution Grant revocation versus Agent task reads and blocked-state writes; requests after revocation are denied.
+- SEC-10: expired Task Grant state/audit persistence; Collaboration Grant expiry materialization; concurrent Agent Token rotate/revoke; concurrent Collaboration Grant renew/revoke; Agent Owner account disable cleanup; project-member removal versus concurrent Collaboration Grant authorization; and Worker/outbox expired-lease recovery.
 - SEC-07 adds cross-tenant negative coverage in the Python test suite for Collaboration Sessions, Collaboration Grants, message history, message creation and proposal reads/writes. This is application-level tenant isolation coverage; it does not replace production-role RLS verification or exhaustive resource-family testing.
 
 ## 3. Remaining Deployment / Security Acceptance
