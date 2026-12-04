@@ -323,7 +323,7 @@ def test_workflow_designer_runtime_and_gate_configuration(daep_server):
             assert gate["required_evidence"] is True, gate
 
             page.locator("#governance button").filter(has_text="设计 Workflow").click()
-            blocked_stage = page.locator(".wf-stage-card").filter(has_text="IN_PROGRESS")
+            blocked_stage = page.locator('.wf-stage-card[data-wf-stage="IN_PROGRESS"]')
             blocked_stage.get_by_role("button", name="删除").click()
             expect(page.get_by_test_id("toast")).to_contain_text("仍有任务处于该阶段", timeout=10000)
         finally:
