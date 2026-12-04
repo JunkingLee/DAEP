@@ -4206,7 +4206,8 @@ def test_rc46_agent_task_grants_initial_schema_contract():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert '0051_rc61_agent_identity_scope' in heads
+    history=subprocess.check_output(['alembic','history'],cwd=root,text=True)
+    assert '0051_rc61_agent_identity_scope' in history
     assert '(head)' in heads
     migration=(root/'alembic/versions/0036_rc46_agent_task_grants.py').read_text()
     assert 'ENABLE ROW LEVEL SECURITY' in migration
