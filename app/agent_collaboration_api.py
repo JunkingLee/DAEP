@@ -222,6 +222,10 @@ def register_agent_collaboration_routes(
             raise HTTPException(422, "expires_in_days must be an integer between 1 and 90")
         with conn() as c:
             begin_serialized_write(c)
+            lock_member_agent_grants(c, current["id"])
+            member = c.execute("SELECT password_status FROM members WHERE id=?", (current["id"],)).fetchone()
+            if not member or member["password_status"] != "ACTIVE":
+                raise HTTPException(403, "Active Member account required")
             lock_task(c, task_id)
             task, session = _member_task_session(c, task_id, current, now())
             if session["status"] != "OPEN":
