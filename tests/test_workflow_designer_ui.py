@@ -83,7 +83,7 @@ def test_builtin_workflow_template_catalog_and_safe_application():
         "function applyWorkflowTemplate(",
         "const incompatible=[...new Set(projectTasks",
         "请先迁移这些任务，再应用模板",
-        "模板只替换当前编辑器中的 Workflow 草稿",
+        "模板只载入当前编辑器草稿，仍需检查并显式保存",
         "openWorkflowTemplatePicker()",
     ]:
         assert marker in HTML, f"missing Workflow template capability: {marker}"
