@@ -105,3 +105,24 @@ def test_workflow_template_center_has_search_categories_and_responsive_catalog()
         "@media(max-width:760px){#modal.workflow-template-modal",
     ]:
         assert marker in HTML, f"missing Workflow template center UX: {marker}"
+
+
+def test_custom_workflow_template_catalog_is_connected_to_persistent_api():
+    for marker in [
+        "loadWorkflowCustomTemplates()",
+        "workflowTemplateFromApi(",
+        "workflowTemplateAll()",
+        "openSaveWorkflowTemplate(",
+        "saveCustomWorkflowTemplate()",
+        "editWorkflowTemplate(",
+        "deleteWorkflowTemplate(",
+        "exportWorkflowTemplate(",
+        "importWorkflowTemplateFile(",
+        "workflowTemplateEditingStages",
+        "expected_version:existing?.template_version",
+        "/api/v1/workflow-templates/import",
+        "wfTemplateImportFile",
+    ]:
+        assert marker in HTML, f"missing custom Workflow template UI integration: {marker}"
+    assert "Promise.all((rows.items||[]).map(x=>api('/api/v1/workflow-templates/'" in HTML
+    assert "workflowTemplateAll().find(x=>x.id===id)" in HTML
