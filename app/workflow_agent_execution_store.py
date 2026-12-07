@@ -49,6 +49,9 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
             ("lease_expires_at", "TEXT"),
             ("heartbeat_at", "TEXT"),
             ("attempt_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("worker_outcome", "TEXT"),
+            ("worker_result_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("worker_finished_at", "TEXT"),
         ):
             if name not in columns:
                 c.execute(f"ALTER TABLE workflow_agent_executions ADD COLUMN {name} {definition}")
@@ -180,7 +183,7 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
     exhausted = c.execute(
         """SELECT id,tenant_id,worker_id,attempt_count,max_retries
            FROM workflow_agent_executions
-           WHERE status='PLANNED' AND lease_expires_at IS NOT NULL
+           WHERE status='PLANNED' AND worker_outcome IS NULL AND lease_expires_at IS NOT NULL
              AND lease_expires_at<=? AND attempt_count>max_retries""",
         (timestamp,),
     ).fetchall()
@@ -205,7 +208,7 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
 
     rows = c.execute(
         """SELECT id,tenant_id FROM workflow_agent_executions
-           WHERE status='PLANNED' AND attempt_count<=max_retries
+           WHERE status='PLANNED' AND worker_outcome IS NULL AND attempt_count<=max_retries
              AND (lease_expires_at IS NULL OR lease_expires_at<=?)
            ORDER BY created_at,id LIMIT ?""",
         (timestamp, limit),
@@ -218,7 +221,7 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
                SET worker_id=?,lease_token=?,lease_expires_at=?,heartbeat_at=?,
                    attempt_count=attempt_count+1,updated_at=?
                WHERE id=? AND tenant_id=? AND status='PLANNED'
-                 AND (lease_expires_at IS NULL OR lease_expires_at<=?)""",
+                 AND worker_outcome IS NULL\n                 AND (lease_expires_at IS NULL OR lease_expires_at<=?)""",
             (worker_id, token, lease_expires_at, timestamp, timestamp,
              candidate["id"], candidate["tenant_id"], timestamp),
         )
@@ -264,6 +267,48 @@ def heartbeat_execution_lease(c, *, tenant_id: str, execution_id: str,
                   {"lease_expires_at": lease_expires_at}, timestamp)
     return dict(row)
 
+
+
+def report_execution_result(c, *, tenant_id: str, execution_id: str,
+                            worker_id: str, lease_token: str, outcome: str,
+                            summary: str, timestamp: str) -> dict[str, Any] | None:
+    """Accept one terminal Worker report only from the current, unexpired lease."""
+    if outcome not in ("SUCCEEDED", "FAILED"):
+        raise ValueError("unsupported Worker outcome")
+    safe_result = {"summary": summary}
+    encoded = json.dumps(safe_result, sort_keys=True, separators=(",", ":"))
+    failure_code = "WORKER_REPORTED_FAILURE" if outcome == "FAILED" else None
+    updated = c.execute(
+        """UPDATE workflow_agent_executions
+           SET worker_outcome=?,worker_result_json=?,worker_finished_at=?,
+               lease_token=NULL,lease_expires_at=NULL,heartbeat_at=?,updated_at=?,
+               status=CASE WHEN ?='FAILED' THEN 'FAILED' ELSE status END,
+               failure_code=CASE WHEN ?='FAILED' THEN ? ELSE failure_code END,
+               failure_message=CASE WHEN ?='FAILED' THEN ? ELSE failure_message END
+           WHERE tenant_id=? AND id=? AND status='PLANNED'
+             AND worker_outcome IS NULL AND worker_id=? AND lease_token=?
+             AND lease_expires_at>?""",
+        (outcome, encoded, timestamp, timestamp, timestamp,
+         outcome, outcome, failure_code, outcome, summary,
+         tenant_id, execution_id, worker_id, lease_token, timestamp),
+    )
+    if updated.rowcount != 1:
+        return None
+    _worker_event(
+        c, execution_id, tenant_id, worker_id,
+        "workflow.agent_execution.result_reported",
+        {"outcome": outcome, "summary": summary, "finished_at": timestamp},
+        timestamp,
+    )
+    row = c.execute(
+        """SELECT id,tenant_id,status,worker_outcome,worker_result_json,
+                  worker_finished_at,worker_id,attempt_count,updated_at
+           FROM workflow_agent_executions WHERE tenant_id=? AND id=?""",
+        (tenant_id, execution_id),
+    ).fetchone()
+    result = dict(row)
+    result["worker_result"] = json.loads(result.pop("worker_result_json") or "{}")
+    return result
 
 def get_execution(c, *, tenant_id: str, execution_id: str) -> dict[str, Any] | None:
     row = c.execute(
