@@ -273,3 +273,34 @@ def test_requirement_analysis_revision_requires_changes_requested_parent_and_is_
                authorization="Bearer agent")
     assert duplicate_successor.value.status_code==409
     assert second["version"]==2
+
+
+
+def test_workflow_run_closes_on_cancel_and_reopen_starts_a_new_run_without_losing_history():
+    db=sqlite3.connect(\":memory:\")
+    db.row_factory=sqlite3.Row
+    ensure_workflow_run_schema(lambda:db)
+    stages=[{\"key\":\"OPEN\",\"name\":\"待开始\",\"order\":1},
+            {\"key\":\"IMPLEMENT\",\"name\":\"研发\",\"order\":2},
+            {\"key\":\"DONE\",\"name\":\"完成\",\"order\":3},
+            {\"key\":\"CANCELLED\",\"name\":\"已取消\",\"order\":4}]
+    first=start_workflow_run(db,tenant_id=\"tenant-a\",project_id=\"p1\",task_id=\"t-reopen\",
+        actor_member_id=\"m1\",actor_type=\"MEMBER\",stages=stages,stamp=\"2026-12-07T09:00:00Z\")
+    record_workflow_transition(db,tenant_id=\"tenant-a\",project_id=\"p1\",task_id=\"t-reopen\",
+        from_stage=\"OPEN\",to_stage=\"CANCELLED\",actor_member_id=\"m1\",actor_type=\"MEMBER\",
+        comment=\"取消任务\",stages=stages,stamp=\"2026-12-07T10:00:00Z\")
+    closed=db.execute(\"SELECT status,completed_at FROM workflow_runs WHERE id=?\",(first,)).fetchone()
+    assert closed[\"status\"]==\"CANCELLED\"
+    assert closed[\"completed_at\"]==\"2026-12-07T10:00:00Z\"
+    second=record_workflow_transition(db,tenant_id=\"tenant-a\",project_id=\"p1\",task_id=\"t-reopen\",
+        from_stage=\"CANCELLED\",to_stage=\"OPEN\",actor_member_id=\"m2\",actor_type=\"MEMBER\",
+        comment=\"重新开启\",stages=stages,stamp=\"2026-12-07T11:00:00Z\")
+    assert second!=first
+    runs=db.execute(\"SELECT id,status,current_stage_key FROM workflow_runs WHERE task_id=? ORDER BY started_at,id\",
+                    (\"t-reopen\",)).fetchall()
+    assert [(x[\"id\"],x[\"status\"],x[\"current_stage_key\"]) for x in runs]==[
+        (first,\"CANCELLED\",\"CANCELLED\"),(second,\"ACTIVE\",\"OPEN\")]
+    old_events=db.execute(\"SELECT COUNT(*) AS n FROM workflow_run_events WHERE workflow_run_id=?\",(first,)).fetchone()[\"n\"]
+    new_events=db.execute(\"SELECT event_type FROM workflow_run_events WHERE workflow_run_id=? ORDER BY created_at,id\",(second,)).fetchall()
+    assert old_events==2
+    assert [x[\"event_type\"] for x in new_events]==[\"RUN_BASELINED\",\"STAGE_TRANSITIONED\"]
