@@ -29,16 +29,18 @@ def ensure_workflow_run_schema(conn_factory):
         columns = {row["name"] for row in c.execute("PRAGMA table_info(workflow_run_events)").fetchall()}
         if "sequence_no" not in columns:
             c.execute("ALTER TABLE workflow_run_events ADD COLUMN sequence_no INTEGER NOT NULL DEFAULT 0")
-        # Existing SQLite histories have no sequence field. Preserve their physical insertion order.
-        legacy = c.execute("""SELECT id FROM workflow_run_events WHERE sequence_no=0
-            ORDER BY tenant_id,workflow_run_id,created_at,
-            CASE WHEN event_type IN ('RUN_STARTED','RUN_BASELINED') THEN 0 ELSE 1 END,rowid""").fetchall()
-        counters = {}
-        for event in legacy:
-            row = c.execute("SELECT tenant_id,workflow_run_id FROM workflow_run_events WHERE id=?", (event["id"],)).fetchone()
-            key = (row["tenant_id"], row["workflow_run_id"])
-            counters[key] = counters.get(key, 0) + 1
-            c.execute("UPDATE workflow_run_events SET sequence_no=? WHERE id=?", (counters[key], event["id"]))
+        # PostgreSQL legacy rows are backfilled by migration RC66. SQLite preserves
+        # historical physical insertion order with rowid during its in-place upgrade.
+        if not hasattr(c, "c"):
+            legacy = c.execute("""SELECT id FROM workflow_run_events WHERE sequence_no=0
+                ORDER BY tenant_id,workflow_run_id,created_at,
+                CASE WHEN event_type IN ('RUN_STARTED','RUN_BASELINED') THEN 0 ELSE 1 END,rowid""").fetchall()
+            counters = {}
+            for event in legacy:
+                row = c.execute("SELECT tenant_id,workflow_run_id FROM workflow_run_events WHERE id=?", (event["id"],)).fetchone()
+                key = (row["tenant_id"], row["workflow_run_id"])
+                counters[key] = counters.get(key, 0) + 1
+                c.execute("UPDATE workflow_run_events SET sequence_no=? WHERE id=?", (counters[key], event["id"]))
         c.execute("""CREATE INDEX IF NOT EXISTS idx_workflow_run_events_sequence
             ON workflow_run_events(tenant_id,workflow_run_id,sequence_no)""")
 
