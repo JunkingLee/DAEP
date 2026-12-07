@@ -22,6 +22,12 @@ class FakeApp:
             return fn
         return decorator
 
+    def post(self, path, **_kwargs):
+        def decorator(fn):
+            self.routes[path] = fn
+            return fn
+        return decorator
+
 
 def _setup():
     c = sqlite3.connect(":memory:")
@@ -77,7 +83,7 @@ def _plan():
     )
 
 
-def _routes(c):
+def _routes(c, *, require_worker=None, now=None):
     app = FakeApp()
 
     def actor(_authorization):
@@ -109,7 +115,8 @@ def _routes(c):
             raise HTTPException(403, "Task access denied")
 
     register_workflow_agent_execution_routes(
-        app, lambda: c, actor, require_project_access, require_task_access
+        app, lambda: c, actor, require_project_access, require_task_access,
+        require_worker=require_worker, now=now,
     )
     return app.routes
 
@@ -164,3 +171,52 @@ def test_execution_api_enforces_project_tenant_and_audit_event_pagination():
             "project-b", authorization="Bearer member"
         )
     # A non-existent or cross-tenant project is intentionally indistinguishable to callers.\n    assert cross_tenant.value.status_code == 404
+
+
+def test_worker_claim_and_heartbeat_are_authenticated_leased_and_audited():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    stamps = iter([
+        "2026-12-07T00:01:00+00:00",
+        "2026-12-07T00:01:30+00:00",
+        "2026-12-07T00:01:31+00:00",
+    ])
+    auth_calls = []
+    def require_worker(authorization):
+        auth_calls.append(authorization)
+        if authorization != "Bearer worker-secret":
+            raise HTTPException(401, "invalid worker")
+    routes = _routes(c, require_worker=require_worker, now=lambda: next(stamps))
+    claim = routes["/internal/v1/workflow-agent-executions/claim"]
+    heartbeat = routes["/internal/v1/workflow-agent-executions/{execution_id}/heartbeat"]
+
+    claimed = claim({"worker_id": "worker-a", "limit": 5, "lease_seconds": 60},
+                    authorization="Bearer worker-secret")
+    assert claimed["count"] == 1
+    lease = claimed["items"][0]
+    assert lease["id"] == record["id"]
+    assert lease["attempt_count"] == 1
+    assert lease["lease_expires_at"] == "2026-12-07T00:02:00+00:00"
+    assert "lease_token" in lease
+
+    assert claim({"worker_id": "worker-b"}, authorization="Bearer worker-secret")["count"] == 0
+    renewed = heartbeat(record["id"], {
+        "worker_id": "worker-a", "lease_token": lease["lease_token"], "lease_seconds": 120
+    }, authorization="Bearer worker-secret")
+    assert renewed["heartbeat_at"] == "2026-12-07T00:01:30+00:00"
+    assert renewed["lease_expires_at"] == "2026-12-07T00:03:30+00:00"
+
+    with pytest.raises(HTTPException) as wrong_owner:
+        heartbeat(record["id"], {
+            "worker_id": "worker-b", "lease_token": lease["lease_token"]
+        }, authorization="Bearer worker-secret")
+    assert wrong_owner.value.status_code == 409
+
+    events = c.execute(
+        "SELECT event_type,worker_id FROM workflow_agent_execution_worker_events ORDER BY created_at,id"
+    ).fetchall()
+    assert [row["event_type"] for row in events] == [
+        "workflow.agent_execution.lease_claimed", "workflow.agent_execution.heartbeat"
+    ]
+    assert all(row["worker_id"] == "worker-a" for row in events)
+    assert len(auth_calls) == 4
