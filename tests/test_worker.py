@@ -73,3 +73,63 @@ def test_run_once_keeps_outbox_working_when_reminder_dispatch_fails(monkeypatch)
         "/internal/v1/outbox/claim",
         "/internal/v1/collaboration-grants/reminders/dispatch",
     ]
+
+
+def test_agent_runtime_requires_https_or_localhost(monkeypatch):
+    monkeypatch.setattr(worker, "AGENT_RUNTIME_URL", "http://runtime.internal/execute")
+    monkeypatch.setattr(worker, "AGENT_RUNTIME_TOKEN", "x" * 40)
+    try:
+        worker._validate_runtime_endpoint()
+    except RuntimeError as exc:
+        assert "HTTPS" in str(exc)
+    else:
+        raise AssertionError("non-local HTTP runtime endpoint must be rejected")
+
+
+def test_agent_runtime_invocation_does_not_forward_worker_lease_secret(monkeypatch):
+    captured = {}
+    def fake_request(url, method, payload=None, token=None, timeout=20, headers=None):
+        captured.update({"url": url, "method": method, "payload": payload, "token": token, "timeout": timeout, "headers": headers})
+        return {"outcome": "SUCCEEDED", "summary": "Agent completed implementation"}
+    monkeypatch.setattr(worker, "AGENT_RUNTIME_URL", "https://agent-runtime.example/execute")
+    monkeypatch.setattr(worker, "AGENT_RUNTIME_TOKEN", "runtime-secret-" + "x" * 40)
+    monkeypatch.setattr(worker, "_request", fake_request)
+    monkeypatch.setattr(worker, "_heartbeat_until_stopped", lambda item, stop: stop.wait(0.01))
+    item = {
+        "id": "execution-1", "lease_token": "daep-private-lease-token",
+        "tenant_id": "tenant-a", "project_id": "project-a", "task_id": "task-a",
+        "workflow_run_id": "run-a", "stage_key": "IMPLEMENT",
+        "profile_key": "engineering.default", "attempt_count": 2, "timeout_seconds": 90,
+    }
+    outcome, summary = worker.execute_agent_item(item)
+    assert outcome == "SUCCEEDED"
+    assert summary == "Agent completed implementation"
+    assert captured["payload"]["protocol"] == "daep.agent-execution.v1"
+    assert captured["payload"]["idempotency_key"] == "execution-1"
+    assert "lease_token" not in captured["payload"]
+    assert captured["token"] == worker.AGENT_RUNTIME_TOKEN
+    assert captured["headers"]["Idempotency-Key"] == "execution-1"
+
+
+def test_agent_runtime_response_is_validated(monkeypatch):
+    monkeypatch.setattr(worker, "AGENT_RUNTIME_URL", "https://agent-runtime.example/execute")
+    monkeypatch.setattr(worker, "AGENT_RUNTIME_TOKEN", "runtime-secret-" + "x" * 40)
+    monkeypatch.setattr(worker, "_request", lambda *args, **kwargs: {"outcome": "UNKNOWN", "summary": "bad"})
+    monkeypatch.setattr(worker, "_heartbeat_until_stopped", lambda item, stop: stop.wait(0.01))
+    item = {
+        "id": "execution-2", "lease_token": "lease", "tenant_id": "tenant-a",
+        "project_id": "project-a", "task_id": "task-a", "workflow_run_id": "run-a",
+        "stage_key": "IMPLEMENT", "profile_key": "engineering.default",
+    }
+    try:
+        worker.execute_agent_item(item)
+    except ValueError as exc:
+        assert "outcome" in str(exc)
+    else:
+        raise AssertionError("invalid Runtime outcome must be rejected")
+
+
+def test_agent_execution_poll_is_opt_in(monkeypatch):
+    monkeypatch.setattr(worker, "AGENT_RUNTIME_URL", "")
+    monkeypatch.setattr(worker, "call", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not poll")))
+    assert worker.process_agent_executions() == 0
