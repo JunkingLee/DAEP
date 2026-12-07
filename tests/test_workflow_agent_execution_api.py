@@ -245,7 +245,7 @@ def test_worker_expired_lease_retries_are_bounded_and_audited():
 
     routes = _routes(c, require_worker=require_worker, now=lambda: next(stamps))
     claim = routes["/internal/v1/workflow-agent-executions/claim"]
-    first = claim({"worker_id": "worker-a", "lease_seconds": 10},
+    first = claim({"worker_id": "worker-a", "lease_seconds": 10, "limit": 1},
                   authorization="Bearer worker-secret")
     assert first["count"] == 1
     assert first["items"][0]["attempt_count"] == 1
@@ -279,7 +279,6 @@ def test_worker_result_requires_live_lease_and_records_success_and_failure():
     c = _setup()
     success_record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
     failure_plan = replace(_plan(), idempotency_key="wfagent_failure_case")
-    failure_record, _ = create_or_get_execution(c, failure_plan, "2026-12-07T00:00:01+00:00")
     stamps = iter([
         "2026-12-07T00:01:00+00:00",
         "2026-12-07T00:01:05+00:00",
@@ -317,7 +316,8 @@ def test_worker_result_requires_live_lease_and_records_success_and_failure():
         }, authorization="Bearer worker-secret")
     assert duplicate.value.status_code == 409
 
-    second = claim({"worker_id": "worker-c", "lease_seconds": 10},
+    failure_record, _ = create_or_get_execution(c, failure_plan, "2026-12-07T00:00:01+00:00")
+    second = claim({"worker_id": "worker-c", "lease_seconds": 10, "limit": 1},
                    authorization="Bearer worker-secret")
     failure_lease = second["items"][0]
     assert failure_lease["id"] == failure_record["id"]
