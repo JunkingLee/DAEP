@@ -131,7 +131,7 @@ async function openRun(run:RunItem){
   }catch(e){showToast(e instanceof Error?e.message:'加载执行轨迹失败','error');}
   finally{loadingExecutions.value=false;}
 }
-watch([projectId,statusFilter,stageFilter],()=>{selected.value=null;void load();});
+watch([projectId,statusFilter,stageFilter],()=>{selected.value=null;selectedExecutions.value=[];terminationReason.value='';void load();});
 onMounted(load);
 </script>
 
