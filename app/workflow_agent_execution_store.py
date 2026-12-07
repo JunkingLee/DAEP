@@ -199,7 +199,7 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
         row = c.execute(
             """SELECT id,tenant_id,project_id,task_id,workflow_run_id,stage_key,
                       profile_key,status,timeout_seconds,max_retries,retry_delay_seconds,
-                      attempt_count,worker_id,lease_expires_at,heartbeat_at,created_at,updated_at
+                      attempt_count,worker_id,lease_token,lease_expires_at,heartbeat_at,created_at,updated_at
                FROM workflow_agent_executions WHERE id=? AND tenant_id=?""",
             (candidate["id"], candidate["tenant_id"]),
         ).fetchone()
