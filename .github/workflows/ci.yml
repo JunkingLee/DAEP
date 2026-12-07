@@ -52,6 +52,24 @@ jobs:
           DAEP_WORKER_TOKEN: "ci-worker-token-abcdefghijklmnopqrstuvwxyz-678901"
         run: pytest -q
 
+  web2-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web2.0/package-lock.json
+      - name: Install Web 2.0 dependencies
+        working-directory: web2.0
+        run: npm ci
+      - name: Build Web 2.0
+        working-directory: web2.0
+        run: npm run build
+      - name: Verify Vite output
+        run: test -f web2.0/dist/index.html
+
   migrations:
     runs-on: ubuntu-latest
     services:
