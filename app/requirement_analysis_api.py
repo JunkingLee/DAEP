@@ -118,18 +118,23 @@ def register_requirement_analysis_routes(app, conn, actor, require_project_acces
                     raise HTTPException(409,"A newer revision has already been submitted")
                 root_analysis_id = parent["root_analysis_id"] or parent["id"]
                 revision_no = int(parent["version"]) + 1
-            c.execute("""INSERT INTO requirement_analyses
-                (id,tenant_id,project_id,title,description,acceptance_criteria_json,business_context,
-                 scenarios_json,scope_json,risks_json,source_reference,author_type,author_member_id,
-                 author_agent_id,status,version,root_analysis_id,supersedes_analysis_id,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (analysis_id,tenant_id,project_id,body.title,body.description,
-                 json.dumps(body.acceptance_criteria,ensure_ascii=False),body.business_context,
-                 json.dumps(body.scenarios,ensure_ascii=False),json.dumps(body.scope,ensure_ascii=False),
-                 json.dumps(body.risks,ensure_ascii=False),body.source_reference,current.get("actor_type"),
-                 current["id"] if current.get("actor_type")=="MEMBER" else None,
-                 current.get("agent_id"),"SUBMITTED",revision_no,root_analysis_id,
-                 supersedes_analysis_id,stamp,stamp))
+            try:
+                c.execute("""INSERT INTO requirement_analyses
+                    (id,tenant_id,project_id,title,description,acceptance_criteria_json,business_context,
+                     scenarios_json,scope_json,risks_json,source_reference,author_type,author_member_id,
+                     author_agent_id,status,version,root_analysis_id,supersedes_analysis_id,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (analysis_id,tenant_id,project_id,body.title,body.description,
+                     json.dumps(body.acceptance_criteria,ensure_ascii=False),body.business_context,
+                     json.dumps(body.scenarios,ensure_ascii=False),json.dumps(body.scope,ensure_ascii=False),
+                     json.dumps(body.risks,ensure_ascii=False),body.source_reference,current.get("actor_type"),
+                     current["id"] if current.get("actor_type")=="MEMBER" else None,
+                     current.get("agent_id"),"SUBMITTED",revision_no,root_analysis_id,
+                     supersedes_analysis_id,stamp,stamp))
+            except Exception as exc:
+                if exc.__class__.__name__ in ("IntegrityError","UniqueViolation"):
+                    raise HTTPException(409,"A competing revision has already been submitted") from exc
+                raise
             event(c,"requirement.analysis.submitted",current["id"],None,
                   {"project_id":project_id,"analysis_id":analysis_id,"author_type":current.get("actor_type"),
                    "version":revision_no,"root_analysis_id":root_analysis_id,
