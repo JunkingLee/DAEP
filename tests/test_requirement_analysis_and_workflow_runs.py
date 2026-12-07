@@ -330,8 +330,8 @@ def test_workflow_run_event_sequence_backfills_legacy_sqlite_rows_in_insertion_o
              stage_snapshot_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)""",
             (event_id,"tenant-a","run-a","p1","t1",event_type,stage,"{}",stamp))
     ensure_workflow_run_schema(lambda: db)
-    events = db.execute("SELECT id,sequence_no FROM workflow_run_events
-        WHERE workflow_run_id='run-a' ORDER BY sequence_no").fetchall()
+    events = db.execute("""SELECT id,sequence_no FROM workflow_run_events
+        WHERE workflow_run_id='run-a' ORDER BY sequence_no""").fetchall()
     assert [(row["id"], row["sequence_no"]) for row in events] == [
         ("z-baseline", 1), ("a-first", 2), ("m-second", 3)
     ]
