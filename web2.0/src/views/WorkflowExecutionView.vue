@@ -15,11 +15,16 @@ interface RunEvent {
 }
 interface RunDetail extends RunItem {
   workflow_snapshot:Array<Record<string,unknown>>;
-  events:RunEvent[];
+  events:RunEvent[]; events_total:number; events_has_more:boolean; events_before_sequence:number|null;
 }
 const loading=ref(false);
 const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,stage_distribution:[] as Array<{stage_key:string;count:number}>});
 const runs=ref<RunItem[]>([]);
+const runsOffset=ref(0);
+const runsTotal=ref(0);
+const runsHasMore=ref(false);
+const loadingMoreRuns=ref(false);
+const loadingOlderEvents=ref(false);
 const selected=ref<RunDetail|null>(null);
 const statusFilter=ref('');
 const stageFilter=ref('');
@@ -48,19 +53,42 @@ function selectedStageName(){
 }
 async function load(){
   if(!projectId.value)return;
-  loading.value=true;error.value='';
+  loading.value=true;error.value='';runsOffset.value=0;
   try{
-    const qs=new URLSearchParams({limit:'100',offset:'0'});
+    const qs=new URLSearchParams({limit:'50',offset:'0'});
     if(statusFilter.value)qs.set('status',statusFilter.value);
     if(stageFilter.value)qs.set('stage_key',stageFilter.value);
     const [s,l]=await Promise.all([
       api<typeof summary.value & {project_id:string}>(`/api/v1/projects/${projectId.value}/workflow-runs/summary`),
-      api<{items:RunItem[]}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`)
+      api<{items:RunItem[];total:number;has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`)
     ]);
-    summary.value=s;runs.value=l.items||[];
+    summary.value=s;runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore=ref(l.has_more||false);
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id))selected.value=null;
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
   finally{loading.value=false;}
+}
+async function loadMoreRuns(){
+  if(!projectId.value||!runsHasMore.value||loadingMoreRuns.value)return;
+  loadingMoreRuns.value=true;
+  try{
+    const offset=runsOffset.value+runs.value.length;
+    const qs=new URLSearchParams({limit:'50',offset:String(offset)});
+    if(statusFilter.value)qs.set('status',statusFilter.value);
+    if(stageFilter.value)qs.set('stage_key',stageFilter.value);
+    const page=await api<{items:RunItem[];has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`);
+    runs.value=[...runs.value,...(page.items||[])];runsOffset.value=offset;runsHasMore.value=page.has_more;
+  }catch(e){showToast(e instanceof Error?e.message:'加载更多执行实例失败','error');}
+  finally{loadingMoreRuns.value=false;}
+}
+async function loadOlderEvents(){
+  if(!selected.value||!selected.value.events_has_more||selected.value.events_before_sequence===null||loadingOlderEvents.value)return;
+  loadingOlderEvents.value=true;
+  try{
+    const page=await api<{items:RunEvent[];has_more:boolean;before_sequence:number|null}>(`/api/v1/projects/${projectId.value}/workflow-runs/${selected.value.id}/events?before_sequence=${selected.value.events_before_sequence}&limit=50`);
+    selected.value={...selected.value,events:[...page.items,...selected.value.events],
+      events_has_more:page.has_more,events_before_sequence:page.before_sequence};
+  }catch(e){showToast(e instanceof Error?e.message:'加载更早的执行事件失败','error');}
+  finally{loadingOlderEvents.value=false;}
 }
 async function openRun(run:RunItem){
   try{selected.value=await api<RunDetail>(`/api/v1/projects/${projectId.value}/workflow-runs/${run.id}`);}
@@ -106,11 +134,19 @@ onMounted(load);
             <span class="shrink-0 text-[11px] px-2 py-1 rounded-full" :class="run.status==='COMPLETED'?'bg-light-tertiary-container text-light-on-tertiary-container':run.status==='ACTIVE'?'bg-light-primary/10 text-light-primary':'bg-light-surface-container text-light-on-surface-variant'">{{run.status==='ACTIVE'?'执行中':run.status==='COMPLETED'?'已完成':'已取消'}}</span></div>
           <div class="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs"><span class="font-semibold text-light-primary">{{stageName(run.current_stage_key)}}</span><span class="text-light-on-surface-variant">开始 {{formatTime(run.started_at)}}</span><span class="text-light-on-surface-variant">更新 {{formatTime(run.updated_at)}}</span></div>
         </button>
+        <div v-if="runsHasMore" class="p-3 border-t border-light-outline-variant text-center">
+          <button class="h-9 px-4 rounded border border-light-outline-variant text-sm" :disabled="loadingMoreRuns" @click="loadMoreRuns">{{loadingMoreRuns?'正在加载…':'加载更多执行实例'}}</button>
+          <p class="text-[11px] text-light-on-surface-variant mt-1">已显示 {{runs.length}} / {{runsTotal}} 条</p>
+        </div>
       </section>
       <section class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4 min-h-64">
         <template v-if="selected">
           <div class="flex items-start justify-between gap-3"><div><p class="text-xs text-light-on-surface-variant">执行轨迹</p><h2 class="font-semibold mt-1">{{selected.task_title}}</h2><p class="text-xs text-light-on-surface-variant mt-1">Run {{selected.id}}</p></div><span class="text-xs text-light-primary">{{selectedStageName()}}</span></div>
           <div class="mt-5 space-y-0">
+            <div v-if="selected.events_has_more" class="pb-4">
+              <button class="h-8 px-3 rounded border border-light-outline-variant text-xs" :disabled="loadingOlderEvents" @click="loadOlderEvents">{{loadingOlderEvents?'正在加载…':'加载更早的事件'}}</button>
+              <span class="ml-2 text-[11px] text-light-on-surface-variant">已加载 {{selected.events.length}} / {{selected.events_total}} 条</span>
+            </div>
             <div v-for="(ev,index) in selected.events" :key="ev.id" class="relative pl-6 pb-5 last:pb-0">
               <span class="absolute left-[5px] top-1 w-2.5 h-2.5 rounded-full bg-light-primary"></span><span v-if="index!==selected.events.length-1" class="absolute left-[9px] top-4 bottom-0 border-l border-light-outline-variant"></span>
               <p class="text-sm font-medium">{{ev.event_type==='RUN_STARTED'?'任务创建 · Workflow 启动':ev.event_type==='RUN_BASELINED'?'首次纳入执行追踪':ev.from_stage_key+' → '+ev.to_stage_key}}</p>
