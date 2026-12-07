@@ -137,7 +137,14 @@ def register_workflow_agent_execution_routes(
         from app.workflow_agent_execution_store import heartbeat_execution_lease
         stamp = _stamp()
         with conn() as c:
-            result = heartbeat_execution_lease(c, tenant_id="tenant-default", execution_id=execution_id,
+            owner = c.execute(
+                """SELECT tenant_id FROM workflow_agent_executions
+                   WHERE id=? AND worker_id=? AND lease_token=?""",
+                (execution_id, worker_id, lease_token),
+            ).fetchone()
+            if not owner:
+                raise HTTPException(409, "Execution lease is missing, expired, or owned by another Worker")
+            result = heartbeat_execution_lease(c, tenant_id=owner["tenant_id"], execution_id=execution_id,
                 worker_id=worker_id, lease_token=lease_token, timestamp=stamp,
                 lease_expires_at=_lease_expiry(stamp, lease_seconds))
             if result is None:
