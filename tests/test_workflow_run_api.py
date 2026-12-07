@@ -74,6 +74,11 @@ def test_workflow_run_list_and_event_history_are_paginated_and_tenant_scoped():
     assert [x["sequence_no"] for x in oldest["items"]] == [1]
     assert oldest["has_more"] is False
 
+    # Exactly one full page remains: do not advertise a phantom next page.
+    exact_page = list_events("p1","run1",before_sequence=51,limit=50,authorization="member")
+    assert [x["sequence_no"] for x in exact_page["items"]] == list(range(1,51))
+    assert exact_page["has_more"] is False
+
     current["tenant_id"] = "tenant-b"
     try:
         detail("p1","run1",authorization="other-tenant")
