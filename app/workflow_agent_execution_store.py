@@ -175,9 +175,37 @@ def _worker_event(c, execution_id: str, tenant_id: str, worker_id: str,
 def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
                             timestamp: str, lease_expires_at: str) -> list[dict[str, Any]]:
     """Atomically lease available PLANNED executions; never dispatch an Agent."""
+    # Expired leases consume an attempt. Once the configured retry budget
+    # has been used, close the execution as FAILED instead of leasing it again.
+    exhausted = c.execute(
+        """SELECT id,tenant_id,worker_id,attempt_count,max_retries
+           FROM workflow_agent_executions
+           WHERE status='PLANNED' AND lease_expires_at IS NOT NULL
+             AND lease_expires_at<=? AND attempt_count>max_retries""",
+        (timestamp,),
+    ).fetchall()
+    for item in exhausted:
+        changed = c.execute(
+            """UPDATE workflow_agent_executions
+               SET status='FAILED',failure_code='LEASE_EXPIRED_RETRIES_EXHAUSTED',
+                   failure_message='Worker lease expired after retry budget was exhausted',
+                   updated_at=?
+               WHERE id=? AND tenant_id=? AND status='PLANNED'
+                 AND lease_expires_at<=? AND attempt_count>max_retries""",
+            (timestamp, item["id"], item["tenant_id"], timestamp),
+        )
+        if changed.rowcount == 1:
+            _worker_event(
+                c, item["id"], item["tenant_id"], item["worker_id"] or worker_id,
+                "workflow.agent_execution.lease_exhausted",
+                {"attempt_count": item["attempt_count"], "max_retries": item["max_retries"],
+                 "failure_code": "LEASE_EXPIRED_RETRIES_EXHAUSTED"},
+                timestamp,
+            )
+
     rows = c.execute(
         """SELECT id,tenant_id FROM workflow_agent_executions
-           WHERE status='PLANNED'
+           WHERE status='PLANNED' AND attempt_count<=max_retries
              AND (lease_expires_at IS NULL OR lease_expires_at<=?)
            ORDER BY created_at,id LIMIT ?""",
         (timestamp, limit),
