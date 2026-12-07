@@ -1,7 +1,7 @@
 """Member observability and authenticated Worker lease APIs for Agent executions.
 
-Worker routes only claim and renew metadata leases; they do not invoke Agents or
-expose prompts, credentials, artifact contents, or failure messages.
+Worker routes claim, renew, and report metadata outcomes for leases; they do not invoke
+Agents or expose prompts, credentials, artifact contents, or raw failure messages.
 """
 
 from __future__ import annotations
