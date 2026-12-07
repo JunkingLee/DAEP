@@ -17,6 +17,17 @@ def ensure_workflow_run_schema(conn_factory):
             ON workflow_runs(tenant_id,project_id,status,current_stage_key,updated_at DESC)""")
         c.execute("""CREATE INDEX IF NOT EXISTS idx_workflow_runs_task
             ON workflow_runs(tenant_id,project_id,task_id,started_at DESC)""")
+        duplicate = c.execute("""SELECT tenant_id,project_id,task_id,COUNT(*) AS active_count
+            FROM workflow_runs WHERE status='ACTIVE'
+            GROUP BY tenant_id,project_id,task_id HAVING COUNT(*)>1 LIMIT 1""").fetchone()
+        if duplicate:
+            raise RuntimeError(
+                "Multiple ACTIVE Workflow Runs exist for task "
+                f"{duplicate['task_id']} (tenant {duplicate['tenant_id']}); "
+                "reconcile run history before enabling the one-active-run constraint"
+            )
+        c.execute("""CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_one_active_task
+            ON workflow_runs(tenant_id,project_id,task_id) WHERE status='ACTIVE'""")
         c.execute("""CREATE TABLE IF NOT EXISTS workflow_run_events (
             id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, workflow_run_id TEXT NOT NULL,
             project_id TEXT NOT NULL, task_id TEXT NOT NULL, event_type TEXT NOT NULL,
