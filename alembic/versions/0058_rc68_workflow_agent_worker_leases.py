@@ -39,6 +39,7 @@ def upgrade():
         CREATE INDEX IF NOT EXISTS idx_workflow_agent_worker_events_execution
         ON public.workflow_agent_execution_worker_events(tenant_id, execution_id, created_at)
     """)
+    op.execute("ALTER TABLE public.workflow_agent_execution_worker_events OWNER TO daep_schema_owner")
     op.execute("ALTER TABLE public.workflow_agent_execution_worker_events ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE public.workflow_agent_execution_worker_events FORCE ROW LEVEL SECURITY")
     op.execute("DROP POLICY IF EXISTS daep_workflow_agent_worker_events_tenant ON public.workflow_agent_execution_worker_events")
