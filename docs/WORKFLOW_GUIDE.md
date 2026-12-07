@@ -61,6 +61,18 @@ Workflow Designer 的阶段编辑器现在提供节点配置面板，可配置�
 
 面板只保存执行配置引用，不会直接运行 Agent、脚本、条件求值或子流程。执行器必须另行接入受控运行时。
  
+### Agent 节点受控执行基础（当前为 Dry Run）
+
+Agent 节点运行时第一阶段提供服务端受控 Profile Registry、执行计划校验和 Dry Run：
+
+- Profile Key 必须存在于服务端注册表，且 Profile 必须启用；节点配置不能自行注册 Profile 或提供执行代码、Token、凭据。
+- 执行计划要求由 Member 发起，任务处于 `READY` 或 `IN_PROGRESS`，并且 Agent 对该任务的分配状态为 `ACCEPTED`。
+- Profile 可限制租户和项目范围；租户或项目不匹配时拒绝生成执行计划。
+- 执行计划生成稳定幂等键，绑定租户、项目、任务、Workflow Run、阶段和 Profile，供后续真实执行器去重。
+- Dry Run 只返回经过校验的执行计划元数据，不调用 Agent、不读取凭据、不写入任务或 Artifact，也不产生外部副作用。
+
+本阶段**没有启用真实 Agent 调度**。当前 Registry 由可信服务端代码显式注入，尚未提供面向用户的 Profile 管理 API；执行审计持久化、运行记录、Artifact 输入输出绑定、超时取消和幂等重试执行器将在接入真实运行时前继续实现。不能将 Dry Run 状态视为任务已执行或已完成。
+
 ### 节点类型与执行配置（Schema 阶段）
 
 Workflow 节点配置使用版本化、严格字段校验的声明式 Schema。当前定义以下节点类型：
