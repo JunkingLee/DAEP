@@ -335,3 +335,28 @@ def test_workflow_run_event_sequence_backfills_legacy_sqlite_rows_in_insertion_o
     assert [(row["id"], row["sequence_no"]) for row in events] == [
         ("z-baseline", 1), ("a-first", 2), ("m-second", 3)
     ]
+
+
+def test_workflow_run_schema_enforces_one_active_run_per_task_and_refuses_legacy_duplicates():
+    db=sqlite3.connect(":memory:")
+    db.row_factory=sqlite3.Row
+    ensure_workflow_run_schema(lambda:db)
+    stages=[{"key":"OPEN","name":"待开始","order":1}]
+    first=start_workflow_run(db,tenant_id="tenant-a",project_id="p1",task_id="t-unique",
+        actor_member_id="m1",actor_type="MEMBER",stages=stages,stamp="2026-12-07T09:00:00Z")
+    replay=start_workflow_run(db,tenant_id="tenant-a",project_id="p1",task_id="t-unique",
+        actor_member_id="m1",actor_type="MEMBER",stages=stages,stamp="2026-12-07T09:01:00Z")
+    assert replay==first
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("""INSERT INTO workflow_runs
+            (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
+            VALUES('wfr_duplicate','tenant-a','p1','t-unique','ACTIVE','OPEN','[]','2026-12-07T09:02:00Z','2026-12-07T09:02:00Z')""")
+    # Simulate a pre-constraint database with duplicate ACTIVE rows. Startup must
+    # fail explicitly rather than silently discard or rewrite audit history.
+    db.execute("DROP INDEX idx_workflow_runs_one_active_task")
+    db.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
+        VALUES('wfr_legacy_duplicate','tenant-a','p1','t-unique','ACTIVE','OPEN','[]','2026-12-07T09:03:00Z','2026-12-07T09:03:00Z')""")
+    with pytest.raises(RuntimeError,match="Multiple ACTIVE Workflow Runs"):
+        ensure_workflow_run_schema(lambda:db)
+    assert db.execute("SELECT COUNT(*) FROM workflow_runs WHERE task_id='t-unique' AND status='ACTIVE'").fetchone()[0]==2
