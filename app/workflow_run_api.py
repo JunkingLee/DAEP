@@ -1,0 +1,92 @@
+"""Project-scoped Workflow execution center read APIs."""
+from __future__ import annotations
+import json
+from fastapi import Header, HTTPException
+
+
+def register_workflow_run_routes(app, conn, actor, require_project_access):
+    def project_context(c, project_id, authorization):
+        current = actor(authorization)
+        if current.get("actor_type") != "MEMBER":
+            raise HTTPException(403, "Member authentication required")
+        require_project_access(c, project_id, current)
+        project = c.execute("SELECT tenant_id FROM projects WHERE id=?", (project_id,)).fetchone()
+        if not project or (project["tenant_id"] != current.get("tenant_id") and not
+            (current.get("role") == "admin" and current.get("tenant_id") == "tenant-default")):
+            raise HTTPException(404, "Project not found")
+        return current, project["tenant_id"]
+
+    @app.get("/api/v1/projects/{project_id}/workflow-runs")
+    def list_workflow_runs(project_id: str, status: str = "", stage_key: str = "",
+                           limit: int = 50, offset: int = 0,
+                           authorization: str = Header(None)):
+        if limit < 1 or limit > 100 or offset < 0:
+            raise HTTPException(422, "Invalid pagination")
+        if status and status not in ("ACTIVE", "COMPLETED", "CANCELLED"):
+            raise HTTPException(422, "Unsupported Workflow Run status")
+        with conn() as c:
+            _, tenant_id = project_context(c, project_id, authorization)
+            clauses = ["wr.tenant_id=?", "wr.project_id=?"]
+            args = [tenant_id, project_id]
+            if status:
+                clauses.append("wr.status=?"); args.append(status)
+            if stage_key:
+                clauses.append("wr.current_stage_key=?"); args.append(stage_key)
+            where = " AND ".join(clauses)
+            total = c.execute(f"SELECT COUNT(*) AS n FROM workflow_runs wr WHERE {where}", tuple(args)).fetchone()["n"]
+            rows = c.execute(f"""SELECT wr.id,wr.project_id,wr.task_id,t.title AS task_title,
+                r.id AS requirement_id,r.title AS requirement_title,wr.status,wr.current_stage_key,
+                wr.started_at,wr.updated_at,wr.completed_at
+                FROM workflow_runs wr JOIN tasks t ON t.id=wr.task_id
+                JOIN requirements r ON r.id=t.requirement_id
+                WHERE {where} ORDER BY wr.updated_at DESC,wr.id LIMIT ? OFFSET ?""",
+                tuple(args)+(limit,offset)).fetchall()
+            items = [dict(x) for x in rows]
+            return {"project_id":project_id,"items":items,"total":total,"limit":limit,
+                    "offset":offset,"has_more":offset+len(items)<total}
+
+    @app.get("/api/v1/projects/{project_id}/workflow-runs/summary")
+    def workflow_run_summary(project_id: str, authorization: str = Header(None)):
+        with conn() as c:
+            _, tenant_id = project_context(c, project_id, authorization)
+            totals = c.execute("""SELECT
+                SUM(CASE WHEN status='ACTIVE' THEN 1 ELSE 0 END) AS active,
+                SUM(CASE WHEN status='COMPLETED' THEN 1 ELSE 0 END) AS completed,
+                SUM(CASE WHEN status='CANCELLED' THEN 1 ELSE 0 END) AS cancelled,
+                COUNT(*) AS total FROM workflow_runs WHERE tenant_id=? AND project_id=?""",
+                (tenant_id,project_id)).fetchone()
+            stages = c.execute("""SELECT current_stage_key AS stage_key,COUNT(*) AS count
+                FROM workflow_runs WHERE tenant_id=? AND project_id=? AND status='ACTIVE'
+                GROUP BY current_stage_key ORDER BY count DESC,current_stage_key""",
+                (tenant_id,project_id)).fetchall()
+            untracked = c.execute("""SELECT COUNT(*) AS n FROM tasks t
+                JOIN requirements r ON r.id=t.requirement_id
+                LEFT JOIN workflow_runs wr ON wr.task_id=t.id AND wr.tenant_id=?
+                WHERE r.project_id=? AND wr.id IS NULL""",(tenant_id,project_id)).fetchone()["n"]
+            return {"project_id":project_id,"active":totals["active"] or 0,
+                    "completed":totals["completed"] or 0,"cancelled":totals["cancelled"] or 0,
+                    "total":totals["total"] or 0,"untracked_tasks":untracked,
+                    "stage_distribution":[dict(x) for x in stages]}
+
+    @app.get("/api/v1/projects/{project_id}/workflow-runs/{run_id}")
+    def get_workflow_run(project_id: str, run_id: str, authorization: str = Header(None)):
+        with conn() as c:
+            _, tenant_id = project_context(c, project_id, authorization)
+            row = c.execute("""SELECT wr.*,t.title AS task_title,r.title AS requirement_title
+                FROM workflow_runs wr JOIN tasks t ON t.id=wr.task_id
+                JOIN requirements r ON r.id=t.requirement_id
+                WHERE wr.tenant_id=? AND wr.project_id=? AND wr.id=?""",
+                (tenant_id,project_id,run_id)).fetchone()
+            if not row: raise HTTPException(404,"Workflow Run not found")
+            data = dict(row)
+            data["workflow_snapshot"] = json.loads(data.pop("workflow_snapshot_json") or "[]")
+            events = c.execute("""SELECT id,event_type,from_stage_key,to_stage_key,actor_member_id,
+                actor_type,comment,stage_snapshot_json,created_at FROM workflow_run_events
+                WHERE tenant_id=? AND project_id=? AND workflow_run_id=? ORDER BY created_at,id""",
+                (tenant_id,project_id,run_id)).fetchall()
+            data["events"] = []
+            for event in events:
+                item = dict(event)
+                item["stage_snapshot"] = json.loads(item.pop("stage_snapshot_json") or "{}")
+                data["events"].append(item)
+            return data

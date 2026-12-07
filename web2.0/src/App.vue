@@ -30,6 +30,8 @@ import UsersAdminView from './views/UsersAdminView.vue';
 import WorkKanbanView from './views/WorkKanbanView.vue';
 import WorkPackagesView from './views/WorkPackagesView.vue';
 import WorkbenchView from './views/WorkbenchView.vue';
+import RequirementAnalysisView from './views/RequirementAnalysisView.vue';
+import WorkflowExecutionView from './views/WorkflowExecutionView.vue';
 
 const mobileNavOpen = ref(false);
 const profileMenuOpen = ref(false);
@@ -55,6 +57,8 @@ const navGroups = computed<NavGroup[]>(() => {
       label: '协作与编排',
       items: [
         { id: 'work', label: '工作与看板', icon: 'view_kanban' },
+        { id: 'requirement-analysis', label: '需求分析与评审', icon: 'fact_check' },
+        { id: 'workflow-executions', label: 'Workflow 执行中心', icon: 'account_tree' },
         { id: 'collaboration', label: 'Agent 协作', icon: 'hub' },
         { id: 'packages', label: 'Work Package', icon: 'inventory_2' },
         { id: 'dependencies', label: '依赖关系', icon: 'account_tree' },
@@ -97,6 +101,8 @@ const searchPlaceholder = computed(() => {
     workbench: '过滤工作台任务、需求或 Agent…',
     agents: '搜索本地 Agent 或绑定项目…',
     work: '过滤任务或需求…',
+    'requirement-analysis': '搜索需求分析记录…',
+    'workflow-executions': '搜索 Workflow 执行实例…',
     collaboration: '搜索项目 Agent 或委派…',
     packages: '搜索 Work Package 或 Agent…',
     dependencies: '过滤依赖任务或前置 ID…',
@@ -390,6 +396,8 @@ async function handleRefresh() {
         <WorkbenchView v-else-if="appState.activePage === 'workbench'" />
         <MyAgentsView v-else-if="appState.activePage === 'agents'" />
         <WorkKanbanView v-else-if="appState.activePage === 'work'" />
+        <RequirementAnalysisView v-else-if="appState.activePage === 'requirement-analysis'" />
+        <WorkflowExecutionView v-else-if="appState.activePage === 'workflow-executions'" />
         <AgentCollaborationView v-else-if="appState.activePage === 'collaboration'" />
         <WorkPackagesView v-else-if="appState.activePage === 'packages'" />
         <DependenciesView v-else-if="appState.activePage === 'dependencies'" />

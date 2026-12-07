@@ -18,9 +18,13 @@ async def lifespan(app):
     bootstrap()
     from app.agent_identity import ensure_agent_schema
     from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
+    from app.workflow_run_store import ensure_workflow_run_schema
+    from app.requirement_analysis_api import ensure_requirement_analysis_schema
     if not DATABASE_URL.startswith(('postgresql://','postgres://')):
         ensure_agent_schema(conn)
         ensure_workflow_agent_execution_schema(conn)
+        ensure_workflow_run_schema(conn)
+        ensure_requirement_analysis_schema(conn)
     yield
 
 app=FastAPI(title='DAEP Enterprise Platform API',version='1.0.0-rc9',description='Task-centric distributed agent engineering platform',lifespan=lifespan)
@@ -2620,6 +2624,14 @@ def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
     if target_stage in ('DONE','CANCELLED','CLOSED','ARCHIVED'):
         _close_task_agent_grants(c,tid,target_stage,actor_member_id,stamp)
     eid=event(c,'task.workflow.transitioned',actor_member_id,tid,{'from_status':task['status'],'to_status':target_stage,'comment':comment})
+    from app.workflow_run_store import record_workflow_transition
+    project_row=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
+    workflow_config=project_workflow_config(c,pid)
+    record_workflow_transition(
+        c,tenant_id=project_row['tenant_id'],project_id=pid,task_id=tid,
+        from_stage=task['status'],to_stage=target_stage,actor_member_id=actor_member_id,
+        actor_type='AGENT' if _agent_ctx.get() else 'MEMBER',comment=comment,
+        stages=workflow_config.get('stages',[]),stamp=stamp)
     return eid
 
 @app.get('/api/v1/projects/{pid}/audit')
@@ -5061,3 +5073,7 @@ from app.workflow_agent_execution_api import register_workflow_agent_execution_r
 register_workflow_agent_execution_routes(
     app, conn, actor, require_project_access, require_task_access,
 )
+from app.workflow_run_api import register_workflow_run_routes
+register_workflow_run_routes(app, conn, actor, require_project_access)
+from app.requirement_analysis_api import register_requirement_analysis_routes
+register_requirement_analysis_routes(app, conn, actor, require_project_access, event, now)

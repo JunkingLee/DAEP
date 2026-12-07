@@ -1,0 +1,72 @@
+"""Durable task Workflow Run lifecycle and stage-transition history."""
+from __future__ import annotations
+import json
+import uuid
+
+
+def ensure_workflow_run_schema(conn_factory):
+    with conn_factory() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS workflow_runs (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('ACTIVE','COMPLETED','CANCELLED')),
+            current_stage_key TEXT NOT NULL, workflow_snapshot_json TEXT NOT NULL,
+            started_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT,
+            UNIQUE(tenant_id, id)
+        )""")
+        c.execute("""CREATE INDEX IF NOT EXISTS idx_workflow_runs_project_stage
+            ON workflow_runs(tenant_id,project_id,status,current_stage_key,updated_at DESC)""")
+        c.execute("""CREATE INDEX IF NOT EXISTS idx_workflow_runs_task
+            ON workflow_runs(tenant_id,project_id,task_id,started_at DESC)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS workflow_run_events (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, workflow_run_id TEXT NOT NULL,
+            project_id TEXT NOT NULL, task_id TEXT NOT NULL, event_type TEXT NOT NULL,
+            from_stage_key TEXT, to_stage_key TEXT NOT NULL, actor_member_id TEXT,
+            actor_type TEXT NOT NULL DEFAULT 'MEMBER', comment TEXT NOT NULL DEFAULT '',
+            stage_snapshot_json TEXT NOT NULL, created_at TEXT NOT NULL
+        )""")
+        c.execute("""CREATE INDEX IF NOT EXISTS idx_workflow_run_events_run
+            ON workflow_run_events(tenant_id,workflow_run_id,created_at,id)""")
+
+
+def record_workflow_transition(c, *, tenant_id, project_id, task_id, from_stage,
+                               to_stage, actor_member_id, actor_type, comment,
+                               stages, stamp):
+    """Append an immutable transition event and maintain the run's current projection."""
+    rows = c.execute(
+        "SELECT * FROM workflow_runs WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE' ORDER BY started_at DESC LIMIT 1",
+        (tenant_id, project_id, task_id),
+    ).fetchall()
+    run = rows[0] if rows else None
+    stage_by_key = {str(s.get("key")): s for s in stages if isinstance(s, dict)}
+    if run is None:
+        run_id = "wfr_" + uuid.uuid4().hex[:16]
+        initial = stage_by_key.get(from_stage, {"key": from_stage, "name": from_stage})
+        c.execute("""INSERT INTO workflow_runs
+            (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?)""",
+            (run_id, tenant_id, project_id, task_id, "ACTIVE", from_stage,
+             json.dumps(stages, ensure_ascii=False), stamp, stamp))
+        c.execute("""INSERT INTO workflow_run_events
+            (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
+             actor_member_id,actor_type,comment,stage_snapshot_json,created_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ("wfre_" + uuid.uuid4().hex[:16], tenant_id, run_id, project_id, task_id,
+             "RUN_STARTED", None, from_stage, actor_member_id, actor_type, "",
+             json.dumps(initial, ensure_ascii=False), stamp))
+    else:
+        run_id = run["id"]
+    target = stage_by_key.get(to_stage, {"key": to_stage, "name": to_stage})
+    c.execute("""INSERT INTO workflow_run_events
+        (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
+         actor_member_id,actor_type,comment,stage_snapshot_json,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        ("wfre_" + uuid.uuid4().hex[:16], tenant_id, run_id, project_id, task_id,
+         "STAGE_TRANSITIONED", from_stage, to_stage, actor_member_id, actor_type,
+         comment or "", json.dumps(target, ensure_ascii=False), stamp))
+    status = "COMPLETED" if to_stage == "DONE" else "ACTIVE"
+    completed_at = stamp if status == "COMPLETED" else None
+    c.execute("""UPDATE workflow_runs SET current_stage_key=?,status=?,updated_at=?,
+        completed_at=CASE WHEN ? IS NULL THEN completed_at ELSE ? END
+        WHERE tenant_id=? AND id=?""",
+        (to_stage, status, stamp, completed_at, completed_at, tenant_id, run_id))
+    return run_id

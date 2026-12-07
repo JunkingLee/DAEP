@@ -4,6 +4,8 @@ export type NavPageId =
   | 'workbench'
   | 'agents'
   | 'work'
+  | 'requirement-analysis'
+  | 'workflow-executions'
   | 'collaboration'
   | 'packages'
   | 'dependencies'

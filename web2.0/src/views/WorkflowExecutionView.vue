@@ -1,0 +1,110 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue';
+import { api, formatTime } from '../api';
+import { appState, showToast } from '../store/appStore';
+
+interface RunItem {
+  id:string; task_id:string; task_title:string; requirement_id:string; requirement_title:string;
+  status:'ACTIVE'|'COMPLETED'|'CANCELLED'; current_stage_key:string;
+  started_at:string; updated_at:string; completed_at:string|null;
+}
+interface RunEvent {
+  id:string; event_type:string; from_stage_key:string|null; to_stage_key:string;
+  actor_member_id:string|null; actor_type:string; comment:string;
+  stage_snapshot:Record<string,unknown>; created_at:string;
+}
+interface RunDetail extends RunItem {
+  workflow_snapshot:Array<Record<string,unknown>>;
+  events:RunEvent[];
+}
+const loading=ref(false);
+const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,stage_distribution:[] as Array<{stage_key:string;count:number}>});
+const runs=ref<RunItem[]>([]);
+const selected=ref<RunDetail|null>(null);
+const statusFilter=ref('');
+const stageFilter=ref('');
+const error=ref('');
+const projectId=computed(()=>appState.selectedProjectId);
+const stages=computed(()=>appState.workflow?.stages||[]);
+const stageName=(key:string)=>stages.value.find(s=>s.key===key)?.name||key;
+async function load(){
+  if(!projectId.value)return;
+  loading.value=true;error.value='';
+  try{
+    const qs=new URLSearchParams({limit:'100',offset:'0'});
+    if(statusFilter.value)qs.set('status',statusFilter.value);
+    if(stageFilter.value)qs.set('stage_key',stageFilter.value);
+    const [s,l]=await Promise.all([
+      api<typeof summary.value & {project_id:string}>(`/api/v1/projects/${projectId.value}/workflow-runs/summary`),
+      api<{items:RunItem[]}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`)
+    ]);
+    summary.value=s;runs.value=l.items||[];
+    if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id))selected.value=null;
+  }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
+  finally{loading.value=false;}
+}
+async function openRun(run:RunItem){
+  try{selected.value=await api<RunDetail>(`/api/v1/projects/${projectId.value}/workflow-runs/${run.id}`);}
+  catch(e){showToast(e instanceof Error?e.message:'加载执行轨迹失败','error');}
+}
+watch([projectId,statusFilter,stageFilter],()=>{selected.value=null;void load();});
+onMounted(load);
+</script>
+
+<template>
+  <section class="space-y-5">
+    <header class="flex flex-wrap items-start justify-between gap-3">
+      <div><p class="text-[11px] uppercase tracking-[.16em] text-light-on-surface-variant">Orchestration / Runtime</p>
+        <h1 class="text-2xl font-semibold mt-1">Workflow 执行中心</h1>
+        <p class="text-sm text-light-on-surface-variant mt-1">查看任务真实的 Workflow Run、当前阶段和阶段流转审计。</p></div>
+      <button class="h-9 px-3 rounded border border-light-outline-variant text-sm" :disabled="loading" @click="load">刷新数据</button>
+    </header>
+    <div v-if="error" role="alert" class="rounded-lg border border-light-error/30 bg-light-error-container/30 p-3 text-sm text-light-error">{{error}}</div>
+    <div class="grid grid-cols-2 xl:grid-cols-5 gap-3">
+      <article class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4"><p class="text-xs text-light-on-surface-variant">执行中</p><p class="text-2xl font-semibold mt-2 tabular-nums">{{summary.active}}</p></article>
+      <article class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4"><p class="text-xs text-light-on-surface-variant">已完成</p><p class="text-2xl font-semibold mt-2 tabular-nums">{{summary.completed}}</p></article>
+      <article class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4"><p class="text-xs text-light-on-surface-variant">已取消</p><p class="text-2xl font-semibold mt-2 tabular-nums">{{summary.cancelled}}</p></article>
+      <article class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4"><p class="text-xs text-light-on-surface-variant">累计执行实例</p><p class="text-2xl font-semibold mt-2 tabular-nums">{{summary.total}}</p></article>
+      <article class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4"><p class="text-xs text-light-on-surface-variant">尚未建立 Run</p><p class="text-2xl font-semibold mt-2 tabular-nums">{{summary.untracked_tasks}}</p></article>
+    </div>
+    <div class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-3"><h2 class="font-semibold text-sm">当前阶段分布</h2><span class="text-xs text-light-on-surface-variant">仅统计有真实 Run 记录的任务</span></div>
+      <div v-if="summary.stage_distribution.length" class="flex flex-wrap gap-2">
+        <button v-for="s in summary.stage_distribution" :key="s.stage_key" class="px-3 py-2 rounded-lg border text-sm"
+          :class="stageFilter===s.stage_key?'border-light-primary bg-light-primary/10 text-light-primary':'border-light-outline-variant'"
+          @click="stageFilter=stageFilter===s.stage_key?'':s.stage_key"><span class="font-medium">{{stageName(s.stage_key)}}</span><span class="ml-2 tabular-nums">{{s.count}}</span></button>
+      </div><p v-else class="text-sm text-light-on-surface-variant">当前项目还没有 Workflow Run。任务首次发生阶段流转后会建立执行实例。</p>
+    </div>
+    <div class="grid xl:grid-cols-[minmax(0,1fr)_minmax(340px,.9fr)] gap-4 items-start">
+      <section class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest overflow-hidden">
+        <div class="p-4 border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-3"><h2 class="font-semibold text-sm">执行实例</h2>
+          <select v-model="statusFilter" class="h-9 rounded border border-light-outline-variant bg-transparent px-2 text-sm"><option value="">全部状态</option><option value="ACTIVE">执行中</option><option value="COMPLETED">已完成</option><option value="CANCELLED">已取消</option></select></div>
+        <div v-if="loading" class="p-8 text-center text-sm text-light-on-surface-variant">正在加载…</div>
+        <div v-else-if="!runs.length" class="p-8 text-center text-sm text-light-on-surface-variant">没有符合条件的执行实例。</div>
+        <button v-for="run in runs" :key="run.id" class="w-full text-left p-4 border-b border-light-outline-variant/70 hover:bg-light-surface-container-low"
+          :class="selected?.id===run.id?'bg-light-primary/5':''" @click="openRun(run)">
+          <div class="flex justify-between items-start gap-3"><div class="min-w-0"><p class="font-medium text-sm truncate">{{run.task_title}}</p><p class="text-xs text-light-on-surface-variant mt-1 truncate">{{run.requirement_title}} · {{run.task_id}}</p></div>
+            <span class="shrink-0 text-[11px] px-2 py-1 rounded-full" :class="run.status==='COMPLETED'?'bg-light-tertiary-container text-light-on-tertiary-container':run.status==='ACTIVE'?'bg-light-primary/10 text-light-primary':'bg-light-surface-container text-light-on-surface-variant'">{{run.status==='ACTIVE'?'执行中':run.status==='COMPLETED'?'已完成':'已取消'}}</span></div>
+          <div class="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs"><span class="font-semibold text-light-primary">{{stageName(run.current_stage_key)}}</span><span class="text-light-on-surface-variant">开始 {{formatTime(run.started_at)}}</span><span class="text-light-on-surface-variant">更新 {{formatTime(run.updated_at)}}</span></div>
+        </button>
+      </section>
+      <section class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4 min-h-64">
+        <template v-if="selected">
+          <div class="flex items-start justify-between gap-3"><div><p class="text-xs text-light-on-surface-variant">执行轨迹</p><h2 class="font-semibold mt-1">{{selected.task_title}}</h2><p class="text-xs text-light-on-surface-variant mt-1">Run {{selected.id}}</p></div><span class="text-xs text-light-primary">{{stageName(selected.current_stage_key)}}</span></div>
+          <div class="mt-5 space-y-0">
+            <div v-for="(ev,index) in selected.events" :key="ev.id" class="relative pl-6 pb-5 last:pb-0">
+              <span class="absolute left-[5px] top-1 w-2.5 h-2.5 rounded-full bg-light-primary"></span><span v-if="index!==selected.events.length-1" class="absolute left-[9px] top-4 bottom-0 border-l border-light-outline-variant"></span>
+              <p class="text-sm font-medium">{{ev.event_type==='RUN_STARTED'?'执行实例启动':ev.from_stage_key+' → '+ev.to_stage_key}}</p>
+              <p class="text-xs text-light-on-surface-variant mt-1">{{formatTime(ev.created_at)}} · {{ev.actor_type==='AGENT'?'Agent':'Human / System'}} · {{ev.actor_member_id||'系统事件'}}</p>
+              <p v-if="ev.comment" class="text-xs mt-1 text-light-on-surface-variant">{{ev.comment}}</p>
+            </div>
+          </div>
+          <div class="mt-5 p-3 rounded-lg bg-light-surface-container-low"><p class="text-xs font-semibold mb-2">Workflow 阶段快照</p><div class="flex flex-wrap gap-2"><span v-for="stage in selected.workflow_snapshot" :key="String(stage.key)" class="text-[11px] px-2 py-1 rounded border border-light-outline-variant">{{stage.name}} <span class="text-light-on-surface-variant">({{stage.key}})</span></span></div></div>
+          <p class="text-[11px] text-light-on-surface-variant mt-3">Agent 节点执行记录独立展示于任务详情；Dry Run 不代表真实 Agent 已执行。</p>
+        </template>
+        <div v-else class="h-full min-h-56 flex items-center justify-center text-center text-sm text-light-on-surface-variant">选择左侧执行实例，查看阶段流转和审核轨迹。</div>
+      </section>
+    </div>
+    <p class="text-xs text-light-on-surface-variant">说明：历史任务在本功能启用前的阶段变化不会被伪造补录；执行轨迹从首次记录的 Workflow Run 开始。</p>
+  </section>
+</template>

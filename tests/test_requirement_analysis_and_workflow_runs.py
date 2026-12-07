@@ -1,0 +1,148 @@
+import json
+import sqlite3
+
+import pytest
+from fastapi import HTTPException
+
+from app.requirement_analysis_api import (
+    RequirementAnalysisIn,
+    RequirementAnalysisReviewIn,
+    ensure_requirement_analysis_schema,
+    register_requirement_analysis_routes,
+)
+from app.workflow_run_store import ensure_workflow_run_schema, record_workflow_transition
+
+
+class FakeApp:
+    def __init__(self):
+        self.routes = {}
+    def get(self, path, **kwargs):
+        return lambda fn: self.routes.setdefault(("GET", path), fn) or fn
+    def post(self, path, **kwargs):
+        return lambda fn: self.routes.setdefault(("POST", path), fn) or fn
+
+
+def test_workflow_run_persists_stage_snapshot_and_rework_history():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    ensure_workflow_run_schema(lambda: db)
+    stages = [
+        {"key":"OPEN","name":"需求待办","order":1},
+        {"key":"IMPLEMENT","name":"研发实施","order":2},
+        {"key":"TEST","name":"测试验证","order":3},
+        {"key":"DONE","name":"完成","order":4},
+    ]
+    first = record_workflow_transition(
+        db, tenant_id="tenant-a", project_id="p1", task_id="t1",
+        from_stage="OPEN", to_stage="IMPLEMENT", actor_member_id="m1",
+        actor_type="MEMBER", comment="开始研发", stages=stages,
+        stamp="2026-12-07T10:00:00+00:00",
+    )
+    second = record_workflow_transition(
+        db, tenant_id="tenant-a", project_id="p1", task_id="t1",
+        from_stage="IMPLEMENT", to_stage="TEST", actor_member_id="m2",
+        actor_type="MEMBER", comment="提交测试", stages=stages,
+        stamp="2026-12-07T11:00:00+00:00",
+    )
+    third = record_workflow_transition(
+        db, tenant_id="tenant-a", project_id="p1", task_id="t1",
+        from_stage="TEST", to_stage="IMPLEMENT", actor_member_id="m2",
+        actor_type="MEMBER", comment="测试失败，回退修复", stages=stages,
+        stamp="2026-12-07T12:00:00+00:00",
+    )
+    assert first == second == third
+    run = db.execute("SELECT * FROM workflow_runs WHERE id=?", (first,)).fetchone()
+    assert run["current_stage_key"] == "IMPLEMENT"
+    assert run["status"] == "ACTIVE"
+    events = db.execute(
+        "SELECT * FROM workflow_run_events WHERE workflow_run_id=? ORDER BY created_at,id",
+        (first,),
+    ).fetchall()
+    assert [x["event_type"] for x in events] == [
+        "RUN_STARTED", "STAGE_TRANSITIONED", "STAGE_TRANSITIONED", "STAGE_TRANSITIONED"
+    ]
+    assert events[-1]["from_stage_key"] == "TEST"
+    assert events[-1]["to_stage_key"] == "IMPLEMENT"
+    assert json.loads(events[-1]["stage_snapshot_json"])["name"] == "研发实施"
+
+
+def _analysis_api():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT,status TEXT);
+        CREATE TABLE project_members(project_id TEXT,member_id TEXT,role TEXT,work_function TEXT);
+        CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT,title TEXT,description TEXT,
+            acceptance_criteria TEXT,status TEXT,created_at TEXT);
+        CREATE TABLE agent_project_bindings(agent_id TEXT,project_id TEXT,tenant_id TEXT,status TEXT);
+        INSERT INTO projects VALUES('p1','tenant-a','ACTIVE');
+        INSERT INTO project_members VALUES('p1','reviewer-1','reviewer','product');
+        INSERT INTO agent_project_bindings VALUES('agent-1','p1','tenant-a','ACTIVE');
+    """)
+    ensure_requirement_analysis_schema(lambda: db)
+    current = {"id":"agent-owner","tenant_id":"tenant-a","role":"developer",
+               "actor_type":"AGENT","agent_id":"agent-1"}
+    app = FakeApp()
+    def actor(_authorization):
+        return dict(current)
+    def access(c,pid,a):
+        row=c.execute("SELECT tenant_id FROM projects WHERE id=?",(pid,)).fetchone()
+        if not row or row["tenant_id"] != a["tenant_id"]:
+            raise HTTPException(404,"Project not found")
+    events=[]
+    def event(c,*args,**kwargs):
+        events.append((args,kwargs))
+        return "event-1"
+    register_requirement_analysis_routes(app,lambda:db,actor,access,event,
+                                         lambda:"2026-12-07T12:00:00+00:00")
+    return db,current,app.routes
+
+
+def test_agent_analysis_requires_binding_and_human_approval_creates_once():
+    db,current,routes=_analysis_api()
+    create=routes[("POST","/api/v1/projects/{project_id}/requirement-analyses")]
+    review=routes[("POST","/api/v1/projects/{project_id}/requirement-analyses/{analysis_id}/review")]
+    payload=RequirementAnalysisIn(
+        title="统一订单查询",description="为运营提供统一订单检索能力",
+        acceptance_criteria=["支持按订单号查询","支持状态筛选"],
+        business_context="多个业务系统需要统一查询入口",
+        scenarios=["运营查询异常订单"],scope=["订单查询 API"],risks=["历史数据兼容"],
+    )
+    created=create("p1",payload,authorization="Bearer agent")
+    assert created["status"]=="SUBMITTED"
+    analysis_id=created["id"]
+    assert db.execute("SELECT author_type,author_agent_id FROM requirement_analyses WHERE id=?",
+                      (analysis_id,)).fetchone()["author_agent_id"]=="agent-1"
+
+    with pytest.raises(HTTPException) as agent_review:
+        review("p1",analysis_id,RequirementAnalysisReviewIn(decision="APPROVE"),
+               authorization="Bearer agent")
+    assert agent_review.value.status_code==403
+
+    current.update({"id":"reviewer-1","actor_type":"MEMBER","agent_id":None,"role":"reviewer"})
+    approved=review("p1",analysis_id,RequirementAnalysisReviewIn(
+        decision="APPROVE",comment="验收标准清晰，同意进入需求池"),
+        authorization="Bearer reviewer")
+    assert approved["status"]=="CONVERTED"
+    assert approved["creation_mode"]=="SYSTEM"
+    req=db.execute("SELECT * FROM requirements WHERE id=?",(approved["requirement_id"],)).fetchone()
+    assert req["title"]=="统一订单查询"
+    assert json.loads(req["acceptance_criteria"])==["支持按订单号查询","支持状态筛选"]
+    link=db.execute("SELECT * FROM requirement_analysis_links WHERE analysis_id=?",
+                    (analysis_id,)).fetchone()
+    assert link["requirement_id"]==approved["requirement_id"]
+    with pytest.raises(HTTPException) as duplicate:
+        review("p1",analysis_id,RequirementAnalysisReviewIn(decision="APPROVE"),
+               authorization="Bearer reviewer")
+    assert duplicate.value.status_code==409
+    assert db.execute("SELECT COUNT(*) AS n FROM requirements").fetchone()["n"]==1
+
+
+def test_agent_cannot_submit_analysis_without_project_binding():
+    db,current,routes=_analysis_api()
+    db.execute("DELETE FROM agent_project_bindings")
+    create=routes[("POST","/api/v1/projects/{project_id}/requirement-analyses")]
+    payload=RequirementAnalysisIn(title="A",description="B")
+    with pytest.raises(HTTPException) as denied:
+        create("p1",payload,authorization="Bearer agent")
+    assert denied.value.status_code==403
