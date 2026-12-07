@@ -33,6 +33,10 @@ const collabSession = ref<Record<string, unknown> | null>(null);
 const collabMessages = ref<Array<Record<string, unknown>>>([]);
 const collabProposals = ref<Array<Record<string, unknown>>>([]);
 const collabGrants = ref<Array<Record<string, unknown>>>([]);
+const workflowAgentExecutions = ref<Array<Record<string, unknown>>>([]);
+const selectedExecutionId = ref('');
+const executionEvents = ref<Array<Record<string, unknown>>>([]);
+const executionLoading = ref(false);
 
 const showManualProgress = ref(false);
 const showManualArtifact = ref(false);
@@ -157,6 +161,9 @@ async function loadAll(tid: string) {
     collabMessages.value = cmRes.items || [];
     collabProposals.value = cpRes.items || [];
     collabGrants.value = cgRes.items || [];
+    workflowAgentExecutions.value = waeRes.items || [];
+    selectedExecutionId.value = '';
+    executionEvents.value = [];
   } catch (err) {
     showToast(err instanceof Error ? err.message : '加载任务详情失败', 'error');
   } finally {
@@ -535,6 +542,32 @@ async function revokeCollabGrant(gid: string) {
   }
 }
 
+async function loadExecutionEvents(executionId: string) {
+  const pid = appState.selectedProjectId;
+  if (!pid || !executionId) return;
+  selectedExecutionId.value = executionId;
+  executionLoading.value = true;
+  try {
+    const res = await api<{ items: Array<Record<string, unknown>> }>(
+      `/api/v1/projects/${pid}/workflow-agent-executions/${executionId}/events?limit=100&offset=0`,
+    );
+    executionEvents.value = res.items || [];
+  } catch (err) {
+    executionEvents.value = [];
+    showToast(err instanceof Error ? err.message : '加载 Agent 执行审计失败', 'error');
+  } finally {
+    executionLoading.value = false;
+  }
+}
+
+function executionStatusTone(status: string): 'neutral' | 'primary' | 'secondary' | 'success' | 'warning' | 'error' {
+  if (status === 'DRY_RUN') return 'success';
+  if (status === 'PLANNED') return 'primary';
+  if (status === 'FAILED') return 'error';
+  if (status === 'CANCELLED') return 'warning';
+  return 'neutral';
+}
+
 function toggleDep(depId: string) {
   const idx = selectedDeps.value.indexOf(depId);
   if (idx >= 0) selectedDeps.value.splice(idx, 1);
@@ -688,6 +721,69 @@ function toggleDep(depId: string) {
                   确认覆写进度
                 </button>
               </div>
+            </div>
+          </section>
+
+          <!-- Workflow Agent Execution Observability -->
+          <section class="p-4 rounded-lg border border-light-outline-variant space-y-3 lg:col-span-2">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <h3 class="text-[14px] font-semibold text-light-on-surface">Workflow Agent 执行记录</h3>
+                <p class="text-[11px] text-light-on-surface-variant mt-0.5">只读审计视图；不展示 Token、Prompt 或凭据。</p>
+              </div>
+              <span class="text-[11px] font-mono text-light-on-surface-variant">{{ workflowAgentExecutions.length }} 条</span>
+            </div>
+
+            <div v-if="!workflowAgentExecutions.length" class="p-3 rounded border border-dashed border-light-outline-variant text-[12px] text-light-on-surface-variant">
+              当前任务暂无 Workflow Agent 执行记录。配置 AGENT 节点后，服务端产生执行计划/ Dry Run 记录时会显示在这里。
+            </div>
+
+            <div v-else class="space-y-2">
+              <button
+                v-for="ex in workflowAgentExecutions"
+                :key="String(ex.id)"
+                type="button"
+                class="w-full text-left p-3 rounded border border-light-outline-variant bg-light-surface-container-low/30 hover:bg-light-surface-container-low"
+                :class="selectedExecutionId === String(ex.id) ? 'ring-1 ring-light-primary' : ''"
+                @click="loadExecutionEvents(String(ex.id))"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <StatusTag :label="String(ex.status)" :tone="executionStatusTone(String(ex.status))" />
+                    <span class="font-medium text-[12px]">{{ ex.profile_key }}</span>
+                    <span class="text-[11px] text-light-on-surface-variant">Stage {{ ex.stage_key }}</span>
+                  </div>
+                  <span class="text-[10px] font-mono text-light-on-surface-variant">{{ formatTime(String(ex.created_at || '')) }}</span>
+                </div>
+                <div class="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] text-light-on-surface-variant">
+                  <span>Workflow Run: <b class="font-mono text-light-on-surface">{{ ex.workflow_run_id }}</b></span>
+                  <span>Timeout: <b class="font-mono text-light-on-surface">{{ ex.timeout_seconds }}s</b></span>
+                  <span>Retries: <b class="font-mono text-light-on-surface">{{ ex.max_retries }}</b></span>
+                  <span v-if="ex.status === 'DRY_RUN'" class="text-success">未调用 Agent</span>
+                </div>
+              </button>
+            </div>
+
+            <div v-if="selectedExecutionId" class="pt-3 border-t border-light-outline-variant">
+              <div class="flex items-center justify-between mb-2">
+                <h4 class="text-[12px] font-semibold">审计时间线</h4>
+                <span v-if="executionLoading" class="text-[10px] text-light-on-surface-variant">加载中…</span>
+              </div>
+              <div v-if="!executionEvents.length && !executionLoading" class="text-[11px] text-light-on-surface-variant">
+                暂无审计事件。
+              </div>
+              <ol v-else class="space-y-2 max-h-52 overflow-y-auto">
+                <li v-for="(ev, i) in executionEvents" :key="`${String(ev.created_at)}-${i}`" class="flex gap-2.5 text-[11px]">
+                  <span class="mt-1 w-1.5 h-1.5 rounded-full bg-light-primary shrink-0"></span>
+                  <div class="min-w-0">
+                    <div class="flex flex-wrap gap-x-2 gap-y-0.5">
+                      <span class="font-medium">{{ ev.event_type }}</span>
+                      <span class="font-mono text-light-on-surface-variant">{{ formatTime(String(ev.created_at || '')) }}</span>
+                    </div>
+                    <pre v-if="ev.payload && Object.keys(ev.payload as Record<string, unknown>).length" class="mt-1 whitespace-pre-wrap break-all text-[10px] text-light-on-surface-variant">{{ JSON.stringify(ev.payload, null, 2) }}</pre>
+                  </div>
+                </li>
+              </ol>
             </div>
           </section>
 
