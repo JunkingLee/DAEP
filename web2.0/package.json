@@ -1,12 +1,12 @@
 {
   "name": "daep",
-  "version": "1.0.0-rc8",
+  "version": "1.0.0-rc9",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
-    "build": "tsc && vite build --config vite.config.ts",
-    "start": "node dist/server.js",
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build --config vite.config.ts",
+    "start": "vite preview --host 0.0.0.0",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
