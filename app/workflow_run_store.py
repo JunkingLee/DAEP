@@ -22,10 +22,31 @@ def ensure_workflow_run_schema(conn_factory):
             project_id TEXT NOT NULL, task_id TEXT NOT NULL, event_type TEXT NOT NULL,
             from_stage_key TEXT, to_stage_key TEXT NOT NULL, actor_member_id TEXT,
             actor_type TEXT NOT NULL DEFAULT 'MEMBER', comment TEXT NOT NULL DEFAULT '',
-            stage_snapshot_json TEXT NOT NULL, created_at TEXT NOT NULL
+            stage_snapshot_json TEXT NOT NULL, created_at TEXT NOT NULL, sequence_no INTEGER NOT NULL DEFAULT 0
         )""")
         c.execute("""CREATE INDEX IF NOT EXISTS idx_workflow_run_events_run
             ON workflow_run_events(tenant_id,workflow_run_id,created_at,id)""")
+        columns = {row["name"] for row in c.execute("PRAGMA table_info(workflow_run_events)").fetchall()}
+        if "sequence_no" not in columns:
+            c.execute("ALTER TABLE workflow_run_events ADD COLUMN sequence_no INTEGER NOT NULL DEFAULT 0")
+        # Existing SQLite histories have no sequence field. Preserve their physical insertion order.
+        legacy = c.execute("""SELECT id FROM workflow_run_events WHERE sequence_no=0
+            ORDER BY tenant_id,workflow_run_id,created_at,
+            CASE WHEN event_type IN ('RUN_STARTED','RUN_BASELINED') THEN 0 ELSE 1 END,rowid""").fetchall()
+        counters = {}
+        for event in legacy:
+            row = c.execute("SELECT tenant_id,workflow_run_id FROM workflow_run_events WHERE id=?", (event["id"],)).fetchone()
+            key = (row["tenant_id"], row["workflow_run_id"])
+            counters[key] = counters.get(key, 0) + 1
+            c.execute("UPDATE workflow_run_events SET sequence_no=? WHERE id=?", (counters[key], event["id"]))
+        c.execute("""CREATE INDEX IF NOT EXISTS idx_workflow_run_events_sequence
+            ON workflow_run_events(tenant_id,workflow_run_id,sequence_no)""")
+
+
+def _next_event_sequence(c, tenant_id, run_id):
+    row = c.execute("SELECT COALESCE(MAX(sequence_no),0) AS n FROM workflow_run_events WHERE tenant_id=? AND workflow_run_id=?",
+                    (tenant_id, run_id)).fetchone()
+    return int(row["n"] or 0) + 1
 
 
 def start_workflow_run(c, *, tenant_id, project_id, task_id, actor_member_id,
@@ -49,11 +70,11 @@ def start_workflow_run(c, *, tenant_id, project_id, task_id, actor_member_id,
          json.dumps(stages,ensure_ascii=False),stamp,stamp))
     c.execute("""INSERT INTO workflow_run_events
         (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
-         actor_member_id,actor_type,comment,stage_snapshot_json,created_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+         actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         ("wfre_"+uuid.uuid4().hex[:16],tenant_id,run_id,project_id,task_id,
          "RUN_STARTED",None,stage_key,actor_member_id,actor_type,"",
-         json.dumps(initial,ensure_ascii=False),stamp))
+         json.dumps(initial,ensure_ascii=False),stamp,1))
     return run_id
 
 
@@ -78,11 +99,11 @@ def record_workflow_transition(c, *, tenant_id, project_id, task_id, from_stage,
              json.dumps(stages, ensure_ascii=False), stamp, stamp))
         c.execute("""INSERT INTO workflow_run_events
             (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
-             actor_member_id,actor_type,comment,stage_snapshot_json,created_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+             actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             ("wfre_" + uuid.uuid4().hex[:16], tenant_id, run_id, project_id, task_id,
              "RUN_BASELINED", None, from_stage, actor_member_id, actor_type, "",
-             json.dumps(initial, ensure_ascii=False), stamp))
+             json.dumps(initial, ensure_ascii=False), stamp, 1))
     else:
         run_id = run["id"]
         # READY is a task compatibility status; the run tracks the configured initial stage key.
@@ -90,11 +111,12 @@ def record_workflow_transition(c, *, tenant_id, project_id, task_id, from_stage,
     target = stage_by_key.get(to_stage, {"key": to_stage, "name": to_stage})
     c.execute("""INSERT INTO workflow_run_events
         (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
-         actor_member_id,actor_type,comment,stage_snapshot_json,created_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+         actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         ("wfre_" + uuid.uuid4().hex[:16], tenant_id, run_id, project_id, task_id,
          "STAGE_TRANSITIONED", from_stage, to_stage, actor_member_id, actor_type,
-         comment or "", json.dumps(target, ensure_ascii=False), stamp))
+         comment or "", json.dumps(target, ensure_ascii=False), stamp,
+         _next_event_sequence(c, tenant_id, run_id)))
     if to_stage == "DONE":
         status = "COMPLETED"
     elif to_stage in ("CANCELLED", "CLOSED", "ARCHIVED"):
