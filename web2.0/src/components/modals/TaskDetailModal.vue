@@ -132,6 +132,7 @@ async function loadAll(tid: string) {
       cmRes,
       cpRes,
       cgRes,
+      waeRes,
     ] = await Promise.all([
       api<Record<string, unknown>>(`/api/v1/tasks/${tid}`),
       api<{ items: Array<Record<string, unknown>> }>(`/api/v1/tasks/${tid}/artifact-versions`),
@@ -145,6 +146,11 @@ async function loadAll(tid: string) {
       api<{ items: Array<Record<string, unknown>> }>(`/api/v1/tasks/${tid}/collaboration-messages`).catch(() => ({ items: [] })),
       api<{ items: Array<Record<string, unknown>> }>(`/api/v1/tasks/${tid}/collaboration-proposals`).catch(() => ({ items: [] })),
       api<{ items: Array<Record<string, unknown>> }>(`/api/v1/tasks/${tid}/collaboration-grants`).catch(() => ({ items: [] })),
+      appState.selectedProjectId
+        ? api<{ items: Array<Record<string, unknown>> }>(
+            `/api/v1/projects/${appState.selectedProjectId}/workflow-agent-executions?task_id=${encodeURIComponent(tid)}&limit=50&offset=0`,
+          ).catch(() => ({ items: [] }))
+        : Promise.resolve({ items: [] }),
     ]);
 
     task.value = tData;
