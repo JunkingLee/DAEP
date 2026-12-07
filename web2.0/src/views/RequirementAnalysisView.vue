@@ -8,7 +8,8 @@ interface Analysis {
   id:string; project_id:string; title:string; description:string; acceptance_criteria:string[];
   business_context:string; scenarios:string[]; scope:string[]; risks:string[]; source_reference:string;
   author_type:string; author_member_id:string|null; author_agent_id:string|null;
-  status:string; version:number; created_at:string; updated_at:string; requirement_id?:string|null;
+  status:string; version:number; root_analysis_id?:string|null; supersedes_analysis_id?:string|null;
+  created_at:string; updated_at:string; requirement_id?:string|null;
   reviews?:Array<{id:string;decision:string;comment:string;reviewer_member_id:string;created_at:string}>;
 }
 const items=ref<Analysis[]>([]);
@@ -53,11 +54,13 @@ onMounted(load);
         <button v-for="item in filtered" :key="item.id" class="w-full text-left p-4 border-b border-light-outline-variant/70 hover:bg-light-surface-container-low" :class="selected?.id===item.id?'bg-light-primary/5':''" @click="selected=item">
           <div class="flex justify-between gap-2"><span class="font-medium text-sm">{{item.title}}</span><span class="text-[10px] px-2 py-1 rounded-full bg-light-surface-container">{{item.status==='SUBMITTED'?'待审核':item.status==='CONVERTED'?'已创建':item.status==='REJECTED'?'已驳回':'待修改'}}</span></div>
           <p class="text-xs text-light-on-surface-variant mt-2">{{item.author_type==='AGENT'?'Agent':'Human'}} · v{{item.version}} · {{formatTime(item.created_at)}}</p>
+          <p v-if="item.supersedes_analysis_id" class="text-[11px] text-light-primary mt-1">修订自：{{item.supersedes_analysis_id}}</p>
           <p v-if="item.requirement_id" class="text-xs text-light-primary mt-2">正式需求：{{item.requirement_id}}</p>
         </button>
       </section>
       <section class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-5 min-h-72">
         <template v-if="selected"><div class="flex flex-wrap items-start justify-between gap-3"><div><p class="text-xs text-light-on-surface-variant">分析详情 · {{selected.id}}</p><h2 class="text-lg font-semibold mt-1">{{selected.title}}</h2></div><span class="text-xs text-light-on-surface-variant">分析版本 v{{selected.version}}</span></div>
+          <div v-if="selected.supersedes_analysis_id" class="mt-3 rounded-lg border border-light-outline-variant bg-light-surface-container-low p-3 text-xs text-light-on-surface-variant">这是第 {{selected.version}} 版分析，修订自 {{selected.supersedes_analysis_id}}。审核历史按每个版本独立记录。</div>
           <div class="mt-4 space-y-4 text-sm"><div><h3 class="text-xs font-semibold text-light-on-surface-variant mb-1">需求描述</h3><p class="whitespace-pre-wrap">{{selected.description}}</p></div><div v-if="selected.business_context"><h3 class="text-xs font-semibold text-light-on-surface-variant mb-1">业务背景</h3><p class="whitespace-pre-wrap">{{selected.business_context}}</p></div>
             <div v-if="selected.scenarios.length"><h3 class="text-xs font-semibold text-light-on-surface-variant mb-1">业务场景</h3><ul class="list-disc pl-5"><li v-for="x in selected.scenarios" :key="x">{{x}}</li></ul></div>
             <div v-if="selected.acceptance_criteria.length"><h3 class="text-xs font-semibold text-light-on-surface-variant mb-1">验收标准</h3><ul class="list-disc pl-5"><li v-for="x in selected.acceptance_criteria" :key="x">{{x}}</li></ul></div>
