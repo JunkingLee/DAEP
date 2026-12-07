@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { api, formatTime } from '../api';
-import { appState, showToast } from '../store/appStore';
+import { formatTime } from '../api';
+import { api, appState, showToast } from '../store/appStore';
 
 interface RunItem {
   id:string; task_id:string; task_title:string; requirement_id:string; requirement_title:string;
