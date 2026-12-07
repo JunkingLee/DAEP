@@ -13,6 +13,11 @@ interface RunEvent {
   actor_member_id:string|null; actor_type:string; comment:string;
   stage_snapshot:Record<string,unknown>; created_at:string;
 }
+interface AgentExecution {
+  id:string; workflow_run_id:string; task_id:string; stage_key:string; profile_key:string;
+  status:'PLANNED'|'DRY_RUN'|'FAILED'|'CANCELLED'; created_at:string; updated_at:string;
+  result:Record<string,unknown>;
+}
 interface RunDetail extends RunItem {
   workflow_snapshot:Array<Record<string,unknown>>;
   events:RunEvent[]; events_total:number; events_has_more:boolean; events_before_sequence:number|null;
@@ -27,6 +32,8 @@ const loadingOlderEvents=ref(false);
 const terminationReason=ref('');
 const terminating=ref(false);
 const selected=ref<RunDetail|null>(null);
+const selectedExecutions=ref<AgentExecution[]>([]);
+const loadingExecutions=ref(false);
 const statusFilter=ref('');
 const stageFilter=ref('');
 const error=ref('');
@@ -64,7 +71,7 @@ async function load(){
       api<{items:RunItem[];total:number;has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`)
     ]);
     summary.value=s;runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
-    if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id))selected.value=null;
+    if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];}
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
   finally{loading.value=false;}
 }
@@ -112,8 +119,17 @@ async function terminateRun(){
   finally{terminating.value=false;}
 }
 async function openRun(run:RunItem){
-  try{selected.value=await api<RunDetail>(`/api/v1/projects/${projectId.value}/workflow-runs/${run.id}`);}
-  catch(e){showToast(e instanceof Error?e.message:'加载执行轨迹失败','error');}
+  const runId=run.id;
+  loadingExecutions.value=true;
+  try{
+    const [detail,executions]=await Promise.all([
+      api<RunDetail>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}`),
+      api<{items:AgentExecution[]}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions?workflow_run_id=${encodeURIComponent(runId)}&limit=50&offset=0`)
+    ]);
+    selected.value=detail;
+    selectedExecutions.value=executions.items||[];
+  }catch(e){showToast(e instanceof Error?e.message:'加载执行轨迹失败','error');}
+  finally{loadingExecutions.value=false;}
 }
 watch([projectId,statusFilter,stageFilter],()=>{selected.value=null;void load();});
 onMounted(load);
@@ -179,6 +195,22 @@ onMounted(load);
               <p class="text-sm font-medium">{{ev.event_type==='RUN_STARTED'?'任务创建 · Workflow 启动':ev.event_type==='RUN_BASELINED'?'首次纳入执行追踪':ev.event_type==='RUN_TERMINATED'?'人工终止执行':ev.from_stage_key+' → '+ev.to_stage_key}}</p>
               <p class="text-xs text-light-on-surface-variant mt-1">{{formatTime(ev.created_at)}} · {{ev.actor_type==='AGENT'?'Agent':'Human / System'}} · {{ev.actor_member_id||'系统事件'}}</p>
               <p v-if="ev.comment" class="text-xs mt-1 text-light-on-surface-variant">{{ev.comment}}</p>
+            </div>
+          </div>
+          <div class="mt-5 border-t border-light-outline-variant pt-4">
+            <div class="flex items-center justify-between gap-2"><h3 class="text-sm font-semibold">关联 Agent 执行记录</h3><span class="text-xs text-light-on-surface-variant">{{selectedExecutions.length}} 条</span></div>
+            <p class="text-xs text-light-on-surface-variant mt-1">按 Workflow Run ID 关联。Dry Run 仅代表执行计划演练，不代表真实 Agent 已运行。</p>
+            <p v-if="loadingExecutions" class="text-xs text-light-on-surface-variant py-4">正在加载 Agent 执行记录…</p>
+            <p v-else-if="!selectedExecutions.length" class="text-xs text-light-on-surface-variant py-4">该 Run 暂无关联的 Agent 执行记录。</p>
+            <div v-else class="mt-3 space-y-2">
+              <article v-for="execution in selectedExecutions" :key="execution.id" class="rounded-lg border border-light-outline-variant p-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <p class="text-sm font-medium">{{stageName(execution.stage_key)}} · {{execution.profile_key}}</p>
+                  <span class="text-[11px] px-2 py-1 rounded-full" :class="execution.status==='FAILED'?'bg-light-error-container text-light-error':execution.status==='PLANNED'?'bg-light-secondary-container text-light-on-secondary-container':'bg-light-surface-container text-light-on-surface-variant'">{{execution.status==='PLANNED'?'待执行（计划）':execution.status==='DRY_RUN'?'Dry Run（演练）':execution.status==='FAILED'?'执行失败':'已取消'}}</span>
+                </div>
+                <p class="text-[11px] text-light-on-surface-variant mt-2">Execution {{execution.id}} · 创建 {{formatTime(execution.created_at)}} · 更新 {{formatTime(execution.updated_at)}}</p>
+                <p v-if="typeof execution.result?.message==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.result.message}}</p>
+              </article>
             </div>
           </div>
           <div class="mt-5 p-3 rounded-lg bg-light-surface-container-low"><p class="text-xs font-semibold mb-2">Workflow 阶段快照</p><div class="flex flex-wrap gap-2"><span v-for="stage in selected.workflow_snapshot" :key="String(stage.key)" class="text-[11px] px-2 py-1 rounded border border-light-outline-variant">{{stage.name}} <span class="text-light-on-surface-variant">({{stage.key}})</span></span></div></div>
