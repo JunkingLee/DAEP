@@ -4,7 +4,7 @@ import json
 from fastapi import Header, HTTPException
 
 
-def register_workflow_run_routes(app, conn, actor, require_project_access):
+def register_workflow_run_routes(app, conn, actor, require_project_access, now):
     def project_context(c, project_id, authorization):
         current = actor(authorization)
         if current.get("actor_type") != "MEMBER":
@@ -97,6 +97,50 @@ def register_workflow_run_routes(app, conn, actor, require_project_access):
             data["events_has_more"] = event_total > len(data["events"])
             data["events_before_sequence"] = data["events"][0]["sequence_no"] if data["events"] else None
             return data
+
+    @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/terminate")
+    def terminate_workflow_run(project_id: str, run_id: str, body: dict,
+                               authorization: str = Header(None)):
+        reason = body.get("reason") if isinstance(body, dict) else None
+        if not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 1000:
+            raise HTTPException(422, "A termination reason of 1 to 1000 characters is required")
+        with conn() as c:
+            current, tenant_id = project_context(c, project_id, authorization)
+            # Termination is a governance action: only project owners/managers may do it.
+            require_project_access(c, project_id, current, write=True)
+            row = c.execute("""SELECT id,task_id,current_stage_key,workflow_snapshot_json
+                FROM workflow_runs WHERE tenant_id=? AND project_id=? AND id=? AND status='ACTIVE'""",
+                (tenant_id, project_id, run_id)).fetchone()
+            if not row:
+                exists = c.execute("""SELECT 1 FROM workflow_runs
+                    WHERE tenant_id=? AND project_id=? AND id=?""",
+                    (tenant_id, project_id, run_id)).fetchone()
+                if not exists:
+                    raise HTTPException(404, "Workflow Run not found")
+                raise HTTPException(409, "Only an ACTIVE Workflow Run can be terminated")
+            stamp = now()
+            changed = c.execute("""UPDATE workflow_runs SET status='CANCELLED',
+                completed_at=?,updated_at=? WHERE tenant_id=? AND project_id=? AND id=? AND status='ACTIVE'""",
+                (stamp, stamp, tenant_id, project_id, run_id))
+            if changed.rowcount != 1:
+                raise HTTPException(409, "Workflow Run changed concurrently; refresh and retry")
+            try:
+                snapshot = json.loads(row["workflow_snapshot_json"] or "[]")
+            except (TypeError, ValueError):
+                snapshot = []
+            stage = next((item for item in snapshot if isinstance(item, dict)
+                          and str(item.get("key")) == row["current_stage_key"]), {})
+            c.execute("""INSERT INTO workflow_run_events
+                (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,
+                 to_stage_key,actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ("wfre_" + __import__("uuid").uuid4().hex[:16], tenant_id, run_id,
+                 project_id, row["task_id"], "RUN_TERMINATED", row["current_stage_key"],
+                 row["current_stage_key"], current["id"], "MEMBER", reason.strip(),
+                 json.dumps(stage, ensure_ascii=False), stamp,
+                 c.execute("""SELECT COALESCE(MAX(sequence_no),0)+1 AS n FROM workflow_run_events
+                    WHERE tenant_id=? AND workflow_run_id=?""", (tenant_id, run_id)).fetchone()["n"]))
+            return {"id": run_id, "status": "CANCELLED", "completed_at": stamp}
 
     @app.get("/api/v1/projects/{project_id}/workflow-runs/{run_id}/events")
     def list_workflow_run_events(project_id: str, run_id: str, before_sequence: int,
