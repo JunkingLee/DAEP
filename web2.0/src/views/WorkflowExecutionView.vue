@@ -26,7 +26,26 @@ const stageFilter=ref('');
 const error=ref('');
 const projectId=computed(()=>appState.selectedProjectId);
 const stages=computed(()=>appState.workflow?.stages||[]);
+
 const stageName=(key:string)=>stages.value.find(s=>s.key===key)?.name||key;
+// Prefer the immutable stage definition recorded with this Run over today's Workflow config.
+function eventStageName(index:number,key:string){
+  if(!selected.value)return stageName(key);
+  const prior=selected.value.events.slice(0,index+1).reverse().find(ev=>ev.to_stage_key===key&&typeof ev.stage_snapshot?.name==='string');
+  if(prior)return String(prior.stage_snapshot.name);
+  const original=selected.value.workflow_snapshot.find(stage=>stage.key===key);
+  return typeof original?.name==='string'?original.name:stageName(key);
+}
+function selectedStageName(){
+  if(!selected.value)return '';
+  for(let i=selected.value.events.length-1;i>=0;i--){
+    const ev=selected.value.events[i];
+    if(ev.to_stage_key===selected.value.current_stage_key&&typeof ev.stage_snapshot?.name==='string')
+      return String(ev.stage_snapshot.name);
+  }
+  const original=selected.value.workflow_snapshot.find(stage=>stage.key===selected.value.current_stage_key);
+  return typeof original?.name==='string'?original.name:stageName(selected.value.current_stage_key);
+}
 async function load(){
   if(!projectId.value)return;
   loading.value=true;error.value='';
@@ -90,7 +109,7 @@ onMounted(load);
       </section>
       <section class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4 min-h-64">
         <template v-if="selected">
-          <div class="flex items-start justify-between gap-3"><div><p class="text-xs text-light-on-surface-variant">执行轨迹</p><h2 class="font-semibold mt-1">{{selected.task_title}}</h2><p class="text-xs text-light-on-surface-variant mt-1">Run {{selected.id}}</p></div><span class="text-xs text-light-primary">{{stageName(selected.current_stage_key)}}</span></div>
+          <div class="flex items-start justify-between gap-3"><div><p class="text-xs text-light-on-surface-variant">执行轨迹</p><h2 class="font-semibold mt-1">{{selected.task_title}}</h2><p class="text-xs text-light-on-surface-variant mt-1">Run {{selected.id}}</p></div><span class="text-xs text-light-primary">{{selectedStageName()}}</span></div>
           <div class="mt-5 space-y-0">
             <div v-for="(ev,index) in selected.events" :key="ev.id" class="relative pl-6 pb-5 last:pb-0">
               <span class="absolute left-[5px] top-1 w-2.5 h-2.5 rounded-full bg-light-primary"></span><span v-if="index!==selected.events.length-1" class="absolute left-[9px] top-4 bottom-0 border-l border-light-outline-variant"></span>
