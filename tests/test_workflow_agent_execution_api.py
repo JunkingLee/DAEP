@@ -180,6 +180,7 @@ def test_worker_claim_and_heartbeat_are_authenticated_leased_and_audited():
         "2026-12-07T00:01:00+00:00",
         "2026-12-07T00:01:30+00:00",
         "2026-12-07T00:01:31+00:00",
+        "2026-12-07T00:01:32+00:00",
     ])
     auth_calls = []
     def require_worker(authorization):
