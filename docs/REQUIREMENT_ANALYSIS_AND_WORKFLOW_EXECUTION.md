@@ -14,7 +14,7 @@
 - `GET /api/v1/projects/{project_id}/requirement-analyses/{analysis_id}`：分析详情及审核历史。
 - `POST /api/v1/projects/{project_id}/requirement-analyses/{analysis_id}/review`：Human 审核，decision 为 APPROVE、REJECT 或 CHANGES_REQUESTED。
 
-APPROVE 会原子地创建 Requirement、保存 review 和 source link；同一 analysis 只能创建一个 Requirement。创建失败时整个事务回滚，可在修复后重新审核。已 APPROVE/REJECT 的最终状态不可重复决策；CHANGES_REQUESTED 后可由 Agent 提交新版本的分析记录（当前版本以新记录重新提交，避免覆盖已审核快照）。
+Agent MCP Adapter 提供 `submit_requirement_analysis` 工具，Agent 可将结构化分析直接提交到其已绑定的项目；工具不提供审核或正式需求创建权限。\n\nAPPROVE 会原子地创建 Requirement、保存 review 和 source link；同一 analysis 只能创建一个 Requirement。创建失败时整个事务回滚，可在修复后重新审核。已 APPROVE/REJECT 的最终状态不可重复决策；CHANGES_REQUESTED 后可由 Agent 提交新版本的分析记录（当前版本以新记录重新提交，避免覆盖已审核快照）。
 
 ## 数据与安全
 

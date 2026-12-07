@@ -165,3 +165,29 @@ def test_agent_collaboration_tools_use_real_http_transport(monkeypatch):
     assert received[2][1]=='/api/v1/tasks/task-42/collaboration-messages?grant_id=grant-42&limit=10'
     assert received[3][1]=='/api/v1/tasks/task-42/collaboration-messages'
     assert received[3][3]=={'grant_id':'grant-42','content':'hello','metadata':{},'resource_id':'resource-7'}
+
+
+
+def test_agent_allowlist_allows_only_requirement_analysis_submission_route(monkeypatch):
+    server=load_server(monkeypatch)
+    assert server._agent_path_allowed('POST','/api/v1/projects/project-1/requirement-analyses')
+    assert not server._agent_path_allowed('GET','/api/v1/projects/project-1/requirement-analyses')
+    assert not server._agent_path_allowed('POST','/api/v1/projects/project-1/requirements')
+
+
+def test_agent_requirement_analysis_tool_submits_structured_analysis(monkeypatch):
+    server=load_server(monkeypatch)
+    calls=[]
+    monkeypatch.setattr(server,'call',lambda method,path,payload=None: calls.append((method,path,payload)) or {'status':'SUBMITTED'})
+    result=server.submit_requirement_analysis(
+        'project 1','订单查询','统一订单检索能力',['按订单号查询'],
+        business_context='运营场景',scenarios=['查询异常订单'],
+        scope=['查询接口'],risks=['历史数据兼容'],source_reference='TAPD-123')
+    assert result=={'status':'SUBMITTED'}
+    assert calls==[('POST','/api/v1/projects/project%201/requirement-analyses',{
+        'title':'订单查询','description':'统一订单检索能力',
+        'acceptance_criteria':['按订单号查询'],'business_context':'运营场景',
+        'scenarios':['查询异常订单'],'scope':['查询接口'],'risks':['历史数据兼容'],
+        'source_reference':'TAPD-123'})]
+    with pytest.raises(ValueError,match='description'):
+        server.submit_requirement_analysis('p','标题','',[])
