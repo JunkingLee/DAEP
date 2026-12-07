@@ -780,7 +780,7 @@ function toggleDep(depId: string) {
                       <span class="font-medium">{{ ev.event_type }}</span>
                       <span class="font-mono text-light-on-surface-variant">{{ formatTime(String(ev.created_at || '')) }}</span>
                     </div>
-                    <pre v-if="ev.payload && Object.keys(ev.payload as Record<string, unknown>).length" class="mt-1 whitespace-pre-wrap break-all text-[10px] text-light-on-surface-variant">{{ JSON.stringify(ev.payload, null, 2) }}</pre>
+                    <pre v-if="ev.payload && Object.keys(ev.payload || {}).length" class="mt-1 whitespace-pre-wrap break-all text-[10px] text-light-on-surface-variant">{{ JSON.stringify(ev.payload, null, 2) }}</pre>
                   </div>
                 </li>
               </ol>
