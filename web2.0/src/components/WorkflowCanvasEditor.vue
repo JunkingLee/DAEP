@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue';
 import { formatSlaDuration, workflowNodeTypeMeta } from '../api';
-import type { WorkflowStage, WorkflowStageKind } from '../types';
+import type { WorkflowNodeType, WorkflowStage } from '../types';
 
 const props = withDefaults(
   defineProps<{
@@ -21,7 +21,7 @@ const emit = defineEmits<{
   'connect-reject': [fromKey: string, toKey: string];
   'disconnect-next': [fromKey: string, toKey: string];
   'disconnect-reject': [fromKey: string];
-  'drop-new-node': [nodeType: WorkflowStageKind, pos: { x: number; y: number }];
+  'drop-new-node': [nodeType: WorkflowNodeType, pos: { x: number; y: number }];
   'auto-layout': [];
   'sync-order': [];
 }>();
@@ -34,11 +34,13 @@ const viewportRef = ref<HTMLElement | null>(null);
 const zoom = ref<0.85 | 1 | 1.15>(1);
 const hoveredEdgeId = ref<string | null>(null);
 
-const PALETTE_ITEMS: Array<{ type: WorkflowStageKind; label: string; icon: string; desc: string }> = [
-  { type: 'AGENT', label: 'Agent 执行节点', icon: 'smart_toy', desc: '由本地 Agent 认领执行并提交交付物' },
-  { type: 'QUALITY_GATE', label: '自动化质量门禁', icon: 'verified_user', desc: '核验测试覆盖率、失败用例与证据' },
-  { type: 'HUMAN_GATE', label: '人工审批关口', icon: 'gavel', desc: '需审核员/管理员确认放行或退回' },
-  { type: 'MILESTONE', label: '流程里程碑', icon: 'flag', desc: '阶段准入或交付闭环检查点' },
+const PALETTE_ITEMS: Array<{ type: WorkflowNodeType; label: string; icon: string; desc: string }> = [
+  { type: 'MANUAL', label: '人工执行', icon: 'person', desc: '由成员人工执行并推进流程' },
+  { type: 'AGENT', label: 'Agent 执行', icon: 'smart_toy', desc: '引用服务端注册的 Agent Profile' },
+  { type: 'SCRIPT', label: '受控脚本', icon: 'terminal', desc: '引用服务端登记的 Script Registry Key' },
+  { type: 'CONDITION', label: '条件分支', icon: 'account_tree', desc: '使用声明式条件规则进行判断' },
+  { type: 'SUBWORKFLOW', label: '子流程', icon: 'account_tree', desc: '引用受控 Workflow 模板并限制嵌套深度' },
+  { type: 'SYSTEM', label: '系统节点', icon: 'settings', desc: '系统治理节点；DONE 固定为终态' },
 ];
 
 function getNodePos(stage: WorkflowStage, fallbackIdx: number): { x: number; y: number } {
@@ -272,7 +274,7 @@ onUnmounted(() => {
 });
 
 // HTML5 Drag & Drop from Node Palette onto Canvas
-function onPaletteDragStart(e: DragEvent, nodeType: WorkflowStageKind) {
+function onPaletteDragStart(e: DragEvent, nodeType: WorkflowNodeType) {
   if (props.readonly || !e.dataTransfer) return;
   e.dataTransfer.setData('application/x-daep-node-type', nodeType);
   e.dataTransfer.effectAllowed = 'copy';
@@ -280,7 +282,7 @@ function onPaletteDragStart(e: DragEvent, nodeType: WorkflowStageKind) {
 
 function onCanvasDrop(e: DragEvent) {
   if (props.readonly || !e.dataTransfer) return;
-  const nodeType = e.dataTransfer.getData('application/x-daep-node-type') as WorkflowStageKind;
+  const nodeType = e.dataTransfer.getData('application/x-daep-node-type') as WorkflowNodeType;
   if (!nodeType) return;
   const p = clientToCanvas(e.clientX, e.clientY);
   emit('drop-new-node', nodeType, {
@@ -289,7 +291,7 @@ function onCanvasDrop(e: DragEvent) {
   });
 }
 
-function quickAddFromPalette(nodeType: WorkflowStageKind) {
+function quickAddFromPalette(nodeType: WorkflowNodeType) {
   if (props.readonly) return;
   const maxX = positionedStages.value.reduce((m, item) => Math.max(m, item.pos.x), 40);
   emit('drop-new-node', nodeType, { x: snap(maxX + 40, 24), y: 204 });
