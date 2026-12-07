@@ -30,3 +30,53 @@ docker compose -f compose.production.yaml ps
 The broker/gateway must deduplicate deliveries by DAEP Outbox ID or message ID:
 delivery is at-least-once. Without a running worker, Outbox events remain
 unprocessed and scheduled grant reminders/expiry materialization do not run.
+
+
+## Optional Agent Runtime execution adapter
+
+The same Worker can also execute Workflow Agent runs when an external Agent Runtime
+is explicitly configured. Set:
+
+- `DAEP_AGENT_RUNTIME_URL`: HTTPS endpoint implementing the DAEP execution protocol
+  (plain HTTP is accepted only for localhost development).
+- `DAEP_AGENT_RUNTIME_TOKEN`: independent bearer credential with at least 32 characters.
+
+If `DAEP_AGENT_RUNTIME_URL` is empty, Agent execution polling is disabled and the
+existing Outbox/reminder behavior is unchanged.
+
+For each claimed execution, the Worker sends a JSON request with protocol
+`daep.agent-execution.v1`, execution/idempotency ID, profile key, tenant/project/task
+scope, Workflow Run/stage, attempt number, and timeout. It does **not** forward the
+DAEP Worker credential or lease token. The Runtime must return JSON containing
+`outcome` (`SUCCEEDED` or `FAILED`) and a non-empty `summary` (up to 2,000
+characters). The Worker renews the DAEP lease while the Runtime call is in progress
+and reports the result through the lease-protected DAEP result endpoint.
+
+The adapter intentionally does not send task descriptions, source files, prompts,
+or user credentials yet. A Runtime integration must obtain any additional context
+through separately authorized DAEP APIs. A Worker-reported `SUCCEEDED` remains
+pending business acceptance; it does not mark the Task or Workflow Run accepted.
+
+Example Runtime request:
+
+```json
+{
+  "protocol": "daep.agent-execution.v1",
+  "execution_id": "execution-id",
+  "idempotency_key": "execution-id",
+  "profile_key": "engineering.default",
+  "tenant_id": "tenant-id",
+  "project_id": "project-id",
+  "task_id": "task-id",
+  "workflow_run_id": "workflow-run-id",
+  "stage_key": "IMPLEMENT",
+  "attempt": 1,
+  "timeout_seconds": 120
+}
+```
+
+Example response:
+
+```json
+{"outcome":"SUCCEEDED","summary":"Implementation completed; awaiting review."}
+```
