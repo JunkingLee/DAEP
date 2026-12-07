@@ -55,12 +55,13 @@ def test_workflow_run_persists_stage_snapshot_and_rework_history():
     assert run["current_stage_key"] == "IMPLEMENT"
     assert run["status"] == "ACTIVE"
     events = db.execute(
-        "SELECT * FROM workflow_run_events WHERE workflow_run_id=? ORDER BY created_at,CASE WHEN event_type IN ('RUN_STARTED','RUN_BASELINED') THEN 0 ELSE 1 END,id",
+        "SELECT * FROM workflow_run_events WHERE workflow_run_id=? ORDER BY sequence_no,id",
         (first,),
     ).fetchall()
     assert [x["event_type"] for x in events] == [
         "RUN_BASELINED", "STAGE_TRANSITIONED", "STAGE_TRANSITIONED", "STAGE_TRANSITIONED"
     ]
+    assert [x["sequence_no"] for x in events] == [1, 2, 3, 4]
     assert events[-1]["from_stage_key"] == "TEST"
     assert events[-1]["to_stage_key"] == "IMPLEMENT"
     assert json.loads(events[-1]["stage_snapshot_json"])["name"] == "研发实施"
@@ -304,3 +305,4 @@ def test_workflow_run_closes_on_cancel_and_reopen_starts_a_new_run_without_losin
     new_events=db.execute("SELECT event_type FROM workflow_run_events WHERE workflow_run_id=? ORDER BY rowid",(second,)).fetchall()
     assert old_events==2
     assert [x["event_type"] for x in new_events]==["RUN_BASELINED","STAGE_TRANSITIONED"]
+    assert [x["sequence_no"] for x in db.execute("SELECT sequence_no FROM workflow_run_events WHERE workflow_run_id=? ORDER BY sequence_no",(second,)).fetchall()]==[1,2]
