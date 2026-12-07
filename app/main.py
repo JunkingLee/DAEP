@@ -670,7 +670,11 @@ def web2_index():
 def web2_spa(path: str):
     # Static assets are served by the mounted /v2/assets route above.
     requested = os.path.abspath(os.path.join(WEB2_DIST_DIR,path))
-    if requested.startswith(os.path.abspath(WEB2_DIST_DIR)) and os.path.isfile(requested):
+    try:
+        inside_dist = os.path.commonpath([requested, os.path.abspath(WEB2_DIST_DIR)]) == os.path.abspath(WEB2_DIST_DIR)
+    except ValueError:
+        inside_dist = False
+    if inside_dist and os.path.isfile(requested):
         return FileResponse(requested)
     return FileResponse(os.path.join(WEB2_DIST_DIR,'index.html'))
 def _oidc_discovery():
