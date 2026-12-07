@@ -1,7 +1,7 @@
-"""Read-only API for Workflow Agent execution records and audit timelines.
+"""Member observability and authenticated Worker lease APIs for Agent executions.
 
-The API is intentionally observational: it never changes execution state and
-never exposes prompts, credentials, artifact contents, or failure messages.
+Worker routes only claim and renew metadata leases; they do not invoke Agents or
+expose prompts, credentials, artifact contents, or failure messages.
 """
 
 from __future__ import annotations
