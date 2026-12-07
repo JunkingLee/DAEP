@@ -3702,12 +3702,15 @@ def test_artifact_versions_are_monotonic_immutable_and_reviewed_by_exact_version
     agent_artifacts=client.get(f'/api/v1/tasks/{tid}/artifacts',headers=agent_headers)
     assert agent_artifacts.status_code==200 and len(agent_artifacts.json())==4
     agent_versions=client.get(f'/api/v1/tasks/{tid}/artifact-versions',headers=agent_headers)
-    assert agent_versions.status_code==200 and len(agent_versions.json())==4
+    assert agent_versions.status_code==200 and len(agent_versions.json()['items'])==4
+    assert agent_versions.json()['total']==4
     agent_quality=client.get(f'/api/v1/tasks/{tid}/artifact-quality',headers=agent_headers)
     assert agent_quality.status_code==200 and agent_quality.json()['artifact_count']==4
     versions=client.get(f'/api/v1/tasks/{tid}/artifact-versions',headers=ADMIN)
     assert versions.status_code==200,versions.text
-    rows=versions.json()
+    payload=versions.json()
+    assert payload['total']==4
+    rows=payload['items']
     assert [x['version_number'] for x in rows]==[4,3,2,1]
     assert [x['review_status'] for x in rows]==['APPROVED','REJECTED','PENDING','PENDING']
     assert rows[0]['actor_type']=='AGENT' and rows[0]['agent_id']==agent['id']
