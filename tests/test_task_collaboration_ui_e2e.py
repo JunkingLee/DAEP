@@ -17,6 +17,19 @@ from playwright.sync_api import expect, sync_playwright
 from test_agent_management_e2e import ADMIN_PASSWORD, ADMIN_USERNAME, daep_server
 
 
+def open_task_with_retry(page, task_id):
+    opened = page.evaluate("""async (id) => {
+        for (let attempt = 0; attempt < 3; attempt++) {
+            await openTask(id);
+            const body = document.querySelector('#modalBody');
+            if (body && body.textContent.trim()) return true;
+            await new Promise(resolve => setTimeout(resolve, 200));
+        }
+        return false;
+    }""", task_id)
+    assert opened, "Task detail modal did not open"
+
+
 def test_task_collaboration_workspace_proposal_and_messages(daep_server):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -75,7 +88,7 @@ def test_task_collaboration_workspace_proposal_and_messages(daep_server):
                 return {projectId:project.id,taskId:task.id,proposalId:proposal.id,pendingProposalId:pendingProposal.id,sessionId:session.id,grantId:grant.id,agentId,agentToken};
             }""")
             page.evaluate("(id) => selectProject(id)", setup["projectId"])
-            page.evaluate("(id) => openTask(id)", setup["taskId"])
+            open_task_with_retry(page, setup["taskId"])
             modal = page.locator("#modalBody")
             expect(modal).to_contain_text("Task 协作空间")
             expect(modal).to_contain_text("Session OPEN")
