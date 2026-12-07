@@ -245,7 +245,7 @@ def register_workflow_agent_execution_routes(
             rows = c.execute(
                 f"""SELECT id,tenant_id,project_id,task_id,workflow_run_id,stage_key,
                            profile_key,initiated_by_member_id,idempotency_key,status,
-                           timeout_seconds,max_retries,retry_delay_seconds,result_json,worker_id,lease_expires_at,heartbeat_at,attempt_count,\n                           worker_outcome,worker_result_json,worker_finished_at,
+                           timeout_seconds,max_retries,retry_delay_seconds,result_json,worker_id,lease_expires_at,heartbeat_at,attempt_count,\n                          worker_outcome,worker_result_json,worker_finished_at,\n                           worker_outcome,worker_result_json,worker_finished_at,
                            created_at,updated_at
                     FROM workflow_agent_executions
                     WHERE {where}
@@ -275,7 +275,7 @@ def register_workflow_agent_execution_routes(
             row = c.execute(
                 """SELECT id,tenant_id,project_id,task_id,workflow_run_id,stage_key,
                           profile_key,initiated_by_member_id,idempotency_key,status,
-                          timeout_seconds,max_retries,retry_delay_seconds,result_json,worker_id,lease_expires_at,heartbeat_at,attempt_count,
+                          timeout_seconds,max_retries,retry_delay_seconds,result_json,worker_id,lease_expires_at,heartbeat_at,attempt_count,\n                          worker_outcome,worker_result_json,worker_finished_at,
                           created_at,updated_at
                    FROM workflow_agent_executions
                    WHERE tenant_id=? AND project_id=? AND id=?""",
