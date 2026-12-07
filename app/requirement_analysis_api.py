@@ -114,11 +114,11 @@ def register_requirement_analysis_routes(app, conn, actor, require_project_acces
         if limit < 1 or limit > 100 or offset < 0: raise HTTPException(422,"Invalid pagination")
         with conn() as c:
             tenant_id = project(c,project_id,current)
-            clauses = ["tenant_id=?","project_id=?"]; args=[tenant_id,project_id]
+            clauses = ["a.tenant_id=?","a.project_id=?"]; args=[tenant_id,project_id]
             if status:
                 if status not in ("SUBMITTED","APPROVED","REJECTED","CHANGES_REQUESTED","CONVERTED"):
                     raise HTTPException(422,"Unsupported analysis status")
-                clauses.append("status=?"); args.append(status)
+                clauses.append("a.status=?"); args.append(status)
             where=" AND ".join(clauses)
             total=c.execute(f"SELECT COUNT(*) AS n FROM requirement_analyses WHERE {where}",tuple(args)).fetchone()["n"]
             rows=c.execute(f"""SELECT a.*,l.requirement_id FROM requirement_analyses a
