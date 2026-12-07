@@ -17,8 +17,10 @@ ADMIN_TOKEN=os.getenv('DAEP_ADMIN_TOKEN','change-me-before-use')
 async def lifespan(app):
     bootstrap()
     from app.agent_identity import ensure_agent_schema
+    from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
     if not DATABASE_URL.startswith(('postgresql://','postgres://')):
         ensure_agent_schema(conn)
+        ensure_workflow_agent_execution_schema(conn)
     yield
 
 app=FastAPI(title='DAEP Enterprise Platform API',version='1.0.0-rc9',description='Task-centric distributed agent engineering platform',lifespan=lifespan)
