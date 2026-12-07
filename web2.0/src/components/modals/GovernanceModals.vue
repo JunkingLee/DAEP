@@ -20,7 +20,7 @@ import {
   refreshCurrentProject,
   showToast,
 } from '../../store/appStore';
-import type { MemberCandidate, WorkflowStage, WorkflowStageKind } from '../../types';
+import type { MemberCandidate, WorkflowNodeType, WorkflowStage, WorkflowNodeConfig } from '../../types';
 
 const busy = ref(false);
 
@@ -86,7 +86,7 @@ const presetPickId = ref<string>('');
 const newStage = reactive<{
   key: string;
   name: string;
-  node_type: WorkflowStageKind;
+  node_type: WorkflowNodeType;
   approval_role: string;
 }>({
   key: '',
@@ -98,6 +98,42 @@ const newStage = reactive<{
 const selectedStage = computed(() =>
   wfStages.value.find((s) => s.key === selectedStageKey.value) || wfStages.value[0] || null
 );
+
+function defaultNodeConfig(nodeType: WorkflowNodeType, stageKey = ''): WorkflowNodeConfig {
+  const system = nodeType === 'SYSTEM';
+  return {
+    config_version: 1,
+    node_type: system ? 'SYSTEM' : nodeType,
+    inputs: [],
+    outputs: [],
+    agent_profile_key: null,
+    script_registry_key: null,
+    condition_rules: [],
+    condition_match: 'ALL',
+    subworkflow_template_id: null,
+    subworkflow_max_depth: 3,
+    timeout_seconds: 3600,
+    max_retries: system || nodeType === 'MANUAL' ? 0 : 0,
+    retry_delay_seconds: 30,
+  };
+}
+
+function normalizedStageNodeConfig(stage: WorkflowStage): WorkflowNodeConfig {
+  const base = defaultNodeConfig(stage.node_type || (stage.key === 'DONE' ? 'SYSTEM' : 'MANUAL'), stage.key);
+  const cfg = stage.node_config ? { ...base, ...stage.node_config } : base;
+  cfg.node_type = stage.key === 'DONE' ? 'SYSTEM' : (stage.node_type || cfg.node_type);
+  if (cfg.node_type === 'MANUAL' || cfg.node_type === 'SYSTEM') cfg.max_retries = 0;
+  return cfg;
+}
+
+function syncSelectedNodeType() {
+  const stage = selectedStage.value;
+  if (!stage) return;
+  if (stage.key === 'DONE') stage.node_type = 'SYSTEM';
+  if (stage.key === 'REVIEW' && !['MANUAL', 'SYSTEM'].includes(stage.node_type)) stage.node_type = 'MANUAL';
+  stage.node_config = normalizedStageNodeConfig(stage);
+  stage.node_config.node_type = stage.node_type;
+}
 
 function ensureCanvasPositions(stages: WorkflowStage[]): WorkflowStage[] {
   return stages.map((s, idx) => {
@@ -128,7 +164,8 @@ watch(
         .sort((a, b) => a.order - b.order)
         .map((s) => ({
           ...s,
-          node_type: s.node_type || 'AGENT',
+          node_type: s.node_type || (s.key === 'DONE' ? 'SYSTEM' : 'MANUAL'),
+          node_config: normalizedStageNodeConfig({ ...s, node_type: s.node_type || (s.key === 'DONE' ? 'SYSTEM' : 'MANUAL') }),
           owner_function: s.owner_function || '',
           reject_target_key: s.reject_target_key ?? null,
           description: s.description || '',
@@ -150,7 +187,8 @@ function loadPresetIntoDraft() {
   wfTemplateName.value = tpl.name;
   const cloned = tpl.stages.map((s) => ({
     ...s,
-    node_type: s.node_type || 'AGENT',
+    node_type: s.node_type || (s.key === 'DONE' ? 'SYSTEM' : 'MANUAL'),
+    node_config: normalizedStageNodeConfig({ ...s, node_type: s.node_type || (s.key === 'DONE' ? 'SYSTEM' : 'MANUAL') }),
     owner_function: s.owner_function || '',
     reject_target_key: s.reject_target_key ?? null,
     description: s.description || '',
@@ -168,10 +206,7 @@ function addStage() {
     showToast('请输入唯一且有效的阶段 Key（例如 SECURITY_GATE）', 'error');
     return;
   }
-  const approvalRole =
-    newStage.node_type === 'HUMAN_GATE' && newStage.approval_role === 'none'
-      ? 'reviewer'
-      : newStage.approval_role;
+  const approvalRole = newStage.node_type === 'SYSTEM' ? 'none' : newStage.approval_role;
   const maxX = wfStages.value.reduce((m, s) => Math.max(m, s.position?.x ?? 48), 48);
   const stage: WorkflowStage = {
     key,
@@ -182,7 +217,7 @@ function addStage() {
     owner_function: '',
     sla_seconds: 86400,
     next_keys: ['REVIEW'],
-    reject_target_key: newStage.node_type === 'QUALITY_GATE' || newStage.node_type === 'HUMAN_GATE' ? 'IN_PROGRESS' : null,
+    reject_target_key: ['CONDITION', 'AGENT', 'SCRIPT', 'SUBWORKFLOW'].includes(newStage.node_type) ? 'IN_PROGRESS' : null,
     description: '',
     required_evidence: [],
     position: { x: maxX + 180, y: 180 },
@@ -198,18 +233,22 @@ function addStage() {
   newStage.name = '';
 }
 
-function onDropNewNode(nodeType: WorkflowStageKind, pos: { x: number; y: number }) {
-  const prefixMap: Record<WorkflowStageKind, string> = {
+function onDropNewNode(nodeType: WorkflowNodeType, pos: { x: number; y: number }) {
+  const prefixMap: Record<WorkflowNodeType, string> = {
+    MANUAL: 'MANUAL_STEP',
     AGENT: 'AGENT_STEP',
-    QUALITY_GATE: 'QA_GATE',
-    HUMAN_GATE: 'APPROVAL_GATE',
-    MILESTONE: 'CHECKPOINT',
+    SCRIPT: 'SCRIPT_STEP',
+    CONDITION: 'CONDITION',
+    SUBWORKFLOW: 'SUBFLOW',
+    SYSTEM: 'SYSTEM_STEP',
   };
-  const nameMap: Record<WorkflowStageKind, string> = {
+  const nameMap: Record<WorkflowNodeType, string> = {
+    MANUAL: '新增人工阶段',
     AGENT: '新增 Agent 阶段',
-    QUALITY_GATE: '新增质量门禁',
-    HUMAN_GATE: '新增人工关口',
-    MILESTONE: '新增里程碑',
+    SCRIPT: '新增受控脚本',
+    CONDITION: '新增条件分支',
+    SUBWORKFLOW: '新增子流程',
+    SYSTEM: '新增系统节点',
   };
   const prefix = prefixMap[nodeType];
   let idx = 1;
@@ -220,13 +259,13 @@ function onDropNewNode(nodeType: WorkflowStageKind, pos: { x: number; y: number 
     name: `${nameMap[nodeType]} ${idx}`,
     order: wfStages.value.length + 1,
     node_type: nodeType,
-    approval_role: nodeType === 'HUMAN_GATE' ? 'reviewer' : 'none',
-    owner_function: nodeType === 'QUALITY_GATE' ? 'tester' : nodeType === 'AGENT' ? 'developer' : '',
+    approval_role: nodeType === 'MANUAL' ? 'none' : 'none',
+    owner_function: nodeType === 'SCRIPT' ? 'developer' : nodeType === 'AGENT' ? 'developer' : nodeType === 'CONDITION' ? 'architect' : '',
     sla_seconds: 86400,
     next_keys: ['REVIEW'],
-    reject_target_key: nodeType === 'QUALITY_GATE' || nodeType === 'HUMAN_GATE' ? 'IN_PROGRESS' : null,
+    reject_target_key: ['CONDITION', 'AGENT', 'SCRIPT', 'SUBWORKFLOW'].includes(nodeType) ? 'IN_PROGRESS' : null,
     description: '',
-    required_evidence: nodeType === 'QUALITY_GATE' ? ['test_report'] : [],
+    required_evidence: nodeType === 'SCRIPT' ? ['git_commit'] : [],
     position: pos,
   };
   const doneIdx = wfStages.value.findIndex((s) => s.key === 'DONE');
@@ -359,6 +398,7 @@ async function saveWorkflow() {
           order: i + 1,
           owner_function: s.owner_function || undefined,
           reject_target_key: s.reject_target_key || null,
+          node_config: { ...normalizedStageNodeConfig(s), node_type: s.key === 'DONE' ? 'SYSTEM' : s.node_type },
           ...(s.position ? { position: s.position } : {}),
         })),
       }),
@@ -809,10 +849,12 @@ async function removeProjectMember(mid: string) {
                   v-model="newStage.node_type"
                   class="flex-1 h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
                 >
+                  <option value="MANUAL">人工执行节点</option>
                   <option value="AGENT">Agent 执行节点</option>
-                  <option value="QUALITY_GATE">自动化质量门禁</option>
-                  <option value="HUMAN_GATE">人工审批关口</option>
-                  <option value="MILESTONE">流程里程碑</option>
+                  <option value="SCRIPT">受控脚本节点</option>
+                  <option value="CONDITION">条件分支节点</option>
+                  <option value="SUBWORKFLOW">子流程节点</option>
+                  <option value="SYSTEM">系统节点</option>
                 </select>
                 <button
                   type="button"
@@ -867,12 +909,16 @@ async function removeProjectMember(mid: string) {
                 <label class="block text-[12px] font-medium mb-1">节点类型</label>
                 <select
                   v-model="selectedStage.node_type"
+                  :disabled="selectedStage.key === 'DONE' || selectedStage.key === 'REVIEW'"
                   class="w-full h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
+                  @change="syncSelectedNodeType"
                 >
+                  <option value="MANUAL">人工执行节点</option>
                   <option value="AGENT">Agent 执行节点</option>
-                  <option value="QUALITY_GATE">自动化质量门禁</option>
-                  <option value="HUMAN_GATE">人工审批关口</option>
-                  <option value="MILESTONE">流程里程碑</option>
+                  <option value="SCRIPT">受控脚本节点</option>
+                  <option value="CONDITION">条件分支节点</option>
+                  <option value="SUBWORKFLOW">子流程节点</option>
+                  <option value="SYSTEM">系统节点</option>
                 </select>
               </div>
             </div>
@@ -972,6 +1018,77 @@ async function removeProjectMember(mid: string) {
                   <span>{{ evidenceTypeLabel(ev) }}</span>
                 </label>
               </div>
+            </div>
+
+            <div class="p-3 rounded border border-light-outline-variant bg-light-surface-container-lowest space-y-3">
+              <div class="text-[12px] font-semibold text-light-on-surface">执行器与运行策略</div>
+
+              <div v-if="selectedStage.node_type === 'AGENT'">
+                <label class="block text-[12px] font-medium mb-1">Agent Profile Key *</label>
+                <input
+                  v-model="selectedStage.node_config!.agent_profile_key"
+                  type="text"
+                  placeholder="例如：delivery-agent"
+                  class="w-full h-8 px-2.5 rounded border border-light-outline-variant text-[12px] font-mono"
+                />
+                <p class="text-[10px] text-light-on-surface-variant mt-1">仅引用服务端已注册 Profile，不保存 Token、Prompt 或凭据。</p>
+              </div>
+
+              <div v-else-if="selectedStage.node_type === 'SCRIPT'">
+                <label class="block text-[12px] font-medium mb-1">Script Registry Key *</label>
+                <input
+                  v-model="selectedStage.node_config!.script_registry_key"
+                  type="text"
+                  placeholder="例如：run-tests"
+                  class="w-full h-8 px-2.5 rounded border border-light-outline-variant text-[12px] font-mono"
+                />
+                <p class="text-[10px] text-light-on-surface-variant mt-1">仅引用服务端登记脚本，禁止内联 Shell/代码。</p>
+              </div>
+
+              <div v-else-if="selectedStage.node_type === 'SUBWORKFLOW'">
+                <div class="grid grid-cols-2 gap-2">
+                  <div>
+                    <label class="block text-[12px] font-medium mb-1">Workflow Template ID *</label>
+                    <input v-model="selectedStage.node_config!.subworkflow_template_id" type="text" class="w-full h-8 px-2.5 rounded border border-light-outline-variant text-[12px] font-mono" />
+                  </div>
+                  <div>
+                    <label class="block text-[12px] font-medium mb-1">最大嵌套深度</label>
+                    <input v-model.number="selectedStage.node_config!.subworkflow_max_depth" type="number" min="1" max="5" class="w-full h-8 px-2.5 rounded border border-light-outline-variant text-[12px] font-mono" />
+                  </div>
+                </div>
+              </div>
+
+              <div v-else-if="selectedStage.node_type === 'CONDITION'">
+                <div class="grid grid-cols-[1fr_90px_1fr] gap-2">
+                  <input v-model="selectedStage.node_config!.condition_rules[0].field" type="text" placeholder="字段，如 task.status" class="h-8 px-2 rounded border border-light-outline-variant text-[12px] font-mono" />
+                  <select v-model="selectedStage.node_config!.condition_rules[0].operator" class="h-8 px-2 rounded border border-light-outline-variant text-[12px]">
+                    <option value="eq">eq</option><option value="ne">ne</option><option value="in">in</option><option value="not_in">not_in</option><option value="gt">gt</option><option value="gte">gte</option><option value="lt">lt</option><option value="lte">lte</option><option value="exists">exists</option>
+                  </select>
+                  <input v-model="selectedStage.node_config!.condition_rules[0].value" type="text" placeholder="值" class="h-8 px-2 rounded border border-light-outline-variant text-[12px] font-mono" />
+                </div>
+                <div class="mt-2 flex items-center gap-2">
+                  <label class="text-[11px]">匹配方式</label>
+                  <select v-model="selectedStage.node_config!.condition_match" class="h-8 px-2 rounded border border-light-outline-variant text-[12px]">
+                    <option value="ALL">全部条件</option><option value="ANY">任一条件</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-3 gap-2">
+                <div>
+                  <label class="block text-[11px] font-medium mb-1">超时（秒）</label>
+                  <input v-model.number="selectedStage.node_config!.timeout_seconds" type="number" min="30" max="86400" class="w-full h-8 px-2 rounded border border-light-outline-variant text-[11px] font-mono" />
+                </div>
+                <div>
+                  <label class="block text-[11px] font-medium mb-1">最大重试</label>
+                  <input v-model.number="selectedStage.node_config!.max_retries" type="number" min="0" max="5" :disabled="['MANUAL','SYSTEM'].includes(selectedStage.node_type)" class="w-full h-8 px-2 rounded border border-light-outline-variant text-[11px] font-mono" />
+                </div>
+                <div>
+                  <label class="block text-[11px] font-medium mb-1">重试间隔（秒）</label>
+                  <input v-model.number="selectedStage.node_config!.retry_delay_seconds" type="number" min="1" max="3600" class="w-full h-8 px-2 rounded border border-light-outline-variant text-[11px] font-mono" />
+                </div>
+              </div>
+              <div class="text-[10px] text-light-on-surface-variant">当前仅保存受控配置引用；尚未启用真实 Agent 调度、脚本执行、条件求值或子流程执行器。</div>
             </div>
 
             <div>
