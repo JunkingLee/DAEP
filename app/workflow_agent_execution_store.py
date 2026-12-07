@@ -193,7 +193,7 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
                SET status='FAILED',failure_code='LEASE_EXPIRED_RETRIES_EXHAUSTED',
                    failure_message='Worker lease expired after retry budget was exhausted',
                    updated_at=?
-               WHERE id=? AND tenant_id=? AND status='PLANNED'
+               WHERE id=? AND tenant_id=? AND status='PLANNED' AND worker_outcome IS NULL
                  AND lease_expires_at<=? AND attempt_count>max_retries""",
             (timestamp, item["id"], item["tenant_id"], timestamp),
         )
