@@ -221,7 +221,8 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
                SET worker_id=?,lease_token=?,lease_expires_at=?,heartbeat_at=?,
                    attempt_count=attempt_count+1,updated_at=?
                WHERE id=? AND tenant_id=? AND status='PLANNED'
-                 AND worker_outcome IS NULL\n                 AND (lease_expires_at IS NULL OR lease_expires_at<=?)""",
+                 AND worker_outcome IS NULL
+                 AND (lease_expires_at IS NULL OR lease_expires_at<=?)""",
             (worker_id, token, lease_expires_at, timestamp, timestamp,
              candidate["id"], candidate["tenant_id"], timestamp),
         )
