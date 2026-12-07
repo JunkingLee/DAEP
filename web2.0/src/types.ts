@@ -101,7 +101,7 @@ export interface TaskItem {
   dependencies?: string[];
 }
 
-export type WorkflowStageKind = 'AGENT' | 'QUALITY_GATE' | 'HUMAN_GATE' | 'MILESTONE';
+export type WorkflowNodeType = 'MANUAL' | 'AGENT' | 'SCRIPT' | 'CONDITION' | 'SUBWORKFLOW' | 'SYSTEM';
 
 export interface WorkflowStage {
   key: string;
@@ -110,12 +110,73 @@ export interface WorkflowStage {
   approval_role: string;
   sla_seconds: number | null;
   next_keys: string[];
-  node_type?: WorkflowStageKind;
+  node_type?: WorkflowNodeType;
+  node_config?: WorkflowNodeConfig;
   owner_function?: string;
   reject_target_key?: string | null;
   description?: string;
   required_evidence?: string[];
   position?: { x: number; y: number };
+}
+
+export interface WorkflowArtifactDeclaration {
+  name: string;
+  artifact_type: string;
+  required: boolean;
+  description: string;
+}
+
+export interface WorkflowConditionRule {
+  field: string;
+  operator: 'eq' | 'ne' | 'in' | 'not_in' | 'gt' | 'gte' | 'lt' | 'lte' | 'exists';
+  value: string | number | boolean | null | Array<string | number | boolean>;
+}
+
+export interface WorkflowNodeConfig {
+  config_version: 1;
+  node_type: WorkflowNodeType;
+  inputs: WorkflowArtifactDeclaration[];
+  outputs: WorkflowArtifactDeclaration[];
+  agent_profile_key: string | null;
+  script_registry_key: string | null;
+  condition_rules: WorkflowConditionRule[];
+  condition_match: 'ALL' | 'ANY';
+  subworkflow_template_id: string | null;
+  subworkflow_max_depth: number;
+  timeout_seconds: number;
+  max_retries: number;
+  retry_delay_seconds: number;
+}
+
+export interface WorkflowAgentExecution {
+  id: string;
+  tenant_id: string;
+  project_id: string;
+  task_id: string;
+  workflow_run_id: string;
+  stage_key: string;
+  profile_key: string;
+  initiated_by_member_id: string;
+  idempotency_key: string;
+  status: 'PLANNED' | 'DRY_RUN' | 'FAILED' | 'CANCELLED';
+  timeout_seconds: number;
+  max_retries: number;
+  retry_delay_seconds: number;
+  result: {
+    message?: string;
+    timeout_seconds?: number;
+    max_retries?: number;
+    retry_delay_seconds?: number;
+  };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkflowAgentExecutionEvent {
+  event_type: string;
+  actor_member_id: string | null;
+  payload: Record<string, unknown>;
+  created_at: string;
 }
 
 export interface WorkflowConfig {
