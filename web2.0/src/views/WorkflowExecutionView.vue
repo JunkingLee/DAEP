@@ -73,7 +73,7 @@ onMounted(load);
         <button v-for="s in summary.stage_distribution" :key="s.stage_key" class="px-3 py-2 rounded-lg border text-sm"
           :class="stageFilter===s.stage_key?'border-light-primary bg-light-primary/10 text-light-primary':'border-light-outline-variant'"
           @click="stageFilter=stageFilter===s.stage_key?'':s.stage_key"><span class="font-medium">{{stageName(s.stage_key)}}</span><span class="ml-2 tabular-nums">{{s.count}}</span></button>
-      </div><p v-else class="text-sm text-light-on-surface-variant">当前项目还没有 Workflow Run。任务首次发生阶段流转后会建立执行实例。</p>
+      </div><p v-else class="text-sm text-light-on-surface-variant">当前项目还没有可展示的 Workflow Run。新任务会在创建时建立执行实例；存量任务会在首次阶段流转时建立追踪基线。</p>
     </div>
     <div class="grid xl:grid-cols-[minmax(0,1fr)_minmax(340px,.9fr)] gap-4 items-start">
       <section class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest overflow-hidden">
