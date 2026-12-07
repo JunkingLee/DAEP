@@ -10,7 +10,7 @@ from app.requirement_analysis_api import (
     ensure_requirement_analysis_schema,
     register_requirement_analysis_routes,
 )
-from app.workflow_run_store import ensure_workflow_run_schema, record_workflow_transition
+from app.workflow_run_store import ensure_workflow_run_schema, record_workflow_transition, start_workflow_run
 
 
 class FakeApp:
@@ -55,11 +55,11 @@ def test_workflow_run_persists_stage_snapshot_and_rework_history():
     assert run["current_stage_key"] == "IMPLEMENT"
     assert run["status"] == "ACTIVE"
     events = db.execute(
-        "SELECT * FROM workflow_run_events WHERE workflow_run_id=? ORDER BY created_at,id",
+        "SELECT * FROM workflow_run_events WHERE workflow_run_id=? ORDER BY created_at,CASE WHEN event_type IN ('RUN_STARTED','RUN_BASELINED') THEN 0 ELSE 1 END,id",
         (first,),
     ).fetchall()
     assert [x["event_type"] for x in events] == [
-        "RUN_STARTED", "STAGE_TRANSITIONED", "STAGE_TRANSITIONED", "STAGE_TRANSITIONED"
+        "RUN_BASELINED", "STAGE_TRANSITIONED", "STAGE_TRANSITIONED", "STAGE_TRANSITIONED"
     ]
     assert events[-1]["from_stage_key"] == "TEST"
     assert events[-1]["to_stage_key"] == "IMPLEMENT"
@@ -146,3 +146,37 @@ def test_agent_cannot_submit_analysis_without_project_binding():
     with pytest.raises(HTTPException) as denied:
         create("p1",payload,authorization="Bearer agent")
     assert denied.value.status_code==403
+
+
+
+def test_new_task_run_starts_at_creation_and_transition_uses_configured_initial_stage():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    ensure_workflow_run_schema(lambda: db)
+    stages = [
+        {"key":"OPEN","name":"需求待办","order":1},
+        {"key":"IMPLEMENT","name":"研发实施","order":2},
+        {"key":"DONE","name":"完成","order":3},
+    ]
+    first = start_workflow_run(
+        db,tenant_id="tenant-a",project_id="p1",task_id="t-new",
+        actor_member_id="member-a",actor_type="MEMBER",stages=stages,
+        stamp="2026-12-07T09:00:00+00:00")
+    replay = start_workflow_run(
+        db,tenant_id="tenant-a",project_id="p1",task_id="t-new",
+        actor_member_id="member-a",actor_type="MEMBER",stages=stages,
+        stamp="2026-12-07T09:01:00+00:00")
+    assert replay == first
+    run = db.execute("SELECT * FROM workflow_runs WHERE id=?",(first,)).fetchone()
+    assert run["current_stage_key"] == "OPEN"
+    assert run["started_at"] == "2026-12-07T09:00:00+00:00"
+    record_workflow_transition(
+        db,tenant_id="tenant-a",project_id="p1",task_id="t-new",
+        from_stage="READY",to_stage="IMPLEMENT",actor_member_id="member-a",
+        actor_type="MEMBER",comment="",stages=stages,
+        stamp="2026-12-07T10:00:00+00:00")
+    transition = db.execute(
+        "SELECT * FROM workflow_run_events WHERE workflow_run_id=? AND event_type='STAGE_TRANSITIONED'",
+        (first,)).fetchone()
+    assert transition["from_stage_key"] == "OPEN"
+    assert transition["to_stage_key"] == "IMPLEMENT"

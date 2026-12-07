@@ -28,6 +28,35 @@ def ensure_workflow_run_schema(conn_factory):
             ON workflow_run_events(tenant_id,workflow_run_id,created_at,id)""")
 
 
+def start_workflow_run(c, *, tenant_id, project_id, task_id, actor_member_id,
+                       actor_type, stages, stamp):
+    """Create the initial run at task creation; safe to call more than once."""
+    existing = c.execute(
+        "SELECT id FROM workflow_runs WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE' ORDER BY started_at DESC LIMIT 1",
+        (tenant_id, project_id, task_id),
+    ).fetchone()
+    if existing:
+        return existing["id"]
+    ordered = sorted((x for x in stages if isinstance(x, dict)),
+                     key=lambda x: (int(x.get("order", 999)), str(x.get("key", ""))))
+    initial = ordered[0] if ordered else {"key": "READY", "name": "待开始"}
+    stage_key = str(initial.get("key") or "READY")
+    run_id = "wfr_" + uuid.uuid4().hex[:16]
+    c.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?)""",
+        (run_id,tenant_id,project_id,task_id,"ACTIVE",stage_key,
+         json.dumps(stages,ensure_ascii=False),stamp,stamp))
+    c.execute("""INSERT INTO workflow_run_events
+        (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
+         actor_member_id,actor_type,comment,stage_snapshot_json,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        ("wfre_"+uuid.uuid4().hex[:16],tenant_id,run_id,project_id,task_id,
+         "RUN_STARTED",None,stage_key,actor_member_id,actor_type,"",
+         json.dumps(initial,ensure_ascii=False),stamp))
+    return run_id
+
+
 def record_workflow_transition(c, *, tenant_id, project_id, task_id, from_stage,
                                to_stage, actor_member_id, actor_type, comment,
                                stages, stamp):
@@ -39,6 +68,7 @@ def record_workflow_transition(c, *, tenant_id, project_id, task_id, from_stage,
     run = rows[0] if rows else None
     stage_by_key = {str(s.get("key")): s for s in stages if isinstance(s, dict)}
     if run is None:
+        # Existing tasks predating run tracking are baselined at the first observed transition.
         run_id = "wfr_" + uuid.uuid4().hex[:16]
         initial = stage_by_key.get(from_stage, {"key": from_stage, "name": from_stage})
         c.execute("""INSERT INTO workflow_runs
@@ -51,10 +81,12 @@ def record_workflow_transition(c, *, tenant_id, project_id, task_id, from_stage,
              actor_member_id,actor_type,comment,stage_snapshot_json,created_at)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             ("wfre_" + uuid.uuid4().hex[:16], tenant_id, run_id, project_id, task_id,
-             "RUN_STARTED", None, from_stage, actor_member_id, actor_type, "",
+             "RUN_BASELINED", None, from_stage, actor_member_id, actor_type, "",
              json.dumps(initial, ensure_ascii=False), stamp))
     else:
         run_id = run["id"]
+        # READY is a task compatibility status; the run tracks the configured initial stage key.
+        from_stage = run["current_stage_key"]
     target = stage_by_key.get(to_stage, {"key": to_stage, "name": to_stage})
     c.execute("""INSERT INTO workflow_run_events
         (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
@@ -65,8 +97,12 @@ def record_workflow_transition(c, *, tenant_id, project_id, task_id, from_stage,
          comment or "", json.dumps(target, ensure_ascii=False), stamp))
     status = "COMPLETED" if to_stage == "DONE" else "ACTIVE"
     completed_at = stamp if status == "COMPLETED" else None
-    c.execute("""UPDATE workflow_runs SET current_stage_key=?,status=?,updated_at=?,
-        completed_at=CASE WHEN ? IS NULL THEN completed_at ELSE ? END
-        WHERE tenant_id=? AND id=?""",
-        (to_stage, status, stamp, completed_at, completed_at, tenant_id, run_id))
+    if completed_at:
+        c.execute("""UPDATE workflow_runs SET current_stage_key=?,status=?,updated_at=?,completed_at=?
+            WHERE tenant_id=? AND id=?""",
+            (to_stage,status,stamp,completed_at,tenant_id,run_id))
+    else:
+        c.execute("""UPDATE workflow_runs SET current_stage_key=?,status=?,updated_at=?
+            WHERE tenant_id=? AND id=?""",
+            (to_stage,status,stamp,tenant_id,run_id))
     return run_id

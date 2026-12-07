@@ -82,7 +82,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access):
             data["workflow_snapshot"] = json.loads(data.pop("workflow_snapshot_json") or "[]")
             events = c.execute("""SELECT id,event_type,from_stage_key,to_stage_key,actor_member_id,
                 actor_type,comment,stage_snapshot_json,created_at FROM workflow_run_events
-                WHERE tenant_id=? AND project_id=? AND workflow_run_id=? ORDER BY created_at,id""",
+                WHERE tenant_id=? AND project_id=? AND workflow_run_id=? ORDER BY created_at,CASE WHEN event_type IN ('RUN_STARTED','RUN_BASELINED') THEN 0 ELSE 1 END,id""",
                 (tenant_id,project_id,run_id)).fetchall()
             data["events"] = []
             for event in events:

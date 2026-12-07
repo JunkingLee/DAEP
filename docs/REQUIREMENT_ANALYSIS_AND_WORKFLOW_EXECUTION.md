@@ -28,7 +28,7 @@ APPROVE 会原子地创建 Requirement、保存 review 和 source link；同一 
 
 ## 运行记录
 
-任务每次成功执行 Workflow 阶段流转时，系统维护一个 Workflow Run 投影，并追加不可变的阶段事件。记录包含 tenant、project、task、Workflow 配置快照、当前阶段、操作者类型、阶段流转意见和时间戳。回退流转按普通阶段事件保留，因此可以追踪 TEST → IMPLEMENT 等返工路径。
+新建任务时，系统即创建 Workflow Run，并按项目 Workflow 配置记录初始阶段快照；任务每次成功执行阶段流转时，系统更新 Run 当前阶段并追加不可变事件。历史任务若在功能启用前没有 Run，则在首次观察到阶段流转时建立基线，不伪造之前的历史。记录包含 tenant、project、task、Workflow 配置快照、当前阶段、操作者类型、阶段流转意见和时间戳。回退流转按普通阶段事件保留，因此可以追踪 TEST → IMPLEMENT 等返工路径。
 
 ## API
 
@@ -36,4 +36,4 @@ APPROVE 会原子地创建 Requirement、保存 review 和 source link；同一 
 - `GET /api/v1/projects/{project_id}/workflow-runs`：按状态和阶段筛选执行实例，支持分页。
 - `GET /api/v1/projects/{project_id}/workflow-runs/{run_id}`：Workflow 快照和完整阶段事件时间线。
 
-当前历史数据不会被伪造补录。功能上线前已发生的阶段变化仍保留在原审计事件中，但不宣称具备完整阶段时间线；执行中心会将未建立 Run 的任务单独统计。Agent 节点执行记录与 Workflow Run 是不同实体；现有 Agent Runtime 仍为 Dry Run，不代表真实 Agent 调度。
+当前历史数据不会被伪造补录。新任务从创建时开始记录完整 Run；功能上线前已存在的任务会在首次阶段流转时建立追踪基线，之前的变化仍保留在原审计事件中，但不宣称具备完整阶段时间线；执行中心会将未建立 Run 的任务单独统计。Agent 节点执行记录与 Workflow Run 是不同实体；现有 Agent Runtime 仍为 Dry Run，不代表真实 Agent 调度。

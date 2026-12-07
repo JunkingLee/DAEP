@@ -94,7 +94,7 @@ onMounted(load);
           <div class="mt-5 space-y-0">
             <div v-for="(ev,index) in selected.events" :key="ev.id" class="relative pl-6 pb-5 last:pb-0">
               <span class="absolute left-[5px] top-1 w-2.5 h-2.5 rounded-full bg-light-primary"></span><span v-if="index!==selected.events.length-1" class="absolute left-[9px] top-4 bottom-0 border-l border-light-outline-variant"></span>
-              <p class="text-sm font-medium">{{ev.event_type==='RUN_STARTED'?'执行实例启动':ev.from_stage_key+' → '+ev.to_stage_key}}</p>
+              <p class="text-sm font-medium">{{ev.event_type==='RUN_STARTED'?'任务创建 · Workflow 启动':ev.event_type==='RUN_BASELINED'?'首次纳入执行追踪':ev.from_stage_key+' → '+ev.to_stage_key}}</p>
               <p class="text-xs text-light-on-surface-variant mt-1">{{formatTime(ev.created_at)}} · {{ev.actor_type==='AGENT'?'Agent':'Human / System'}} · {{ev.actor_member_id||'系统事件'}}</p>
               <p v-if="ev.comment" class="text-xs mt-1 text-light-on-surface-variant">{{ev.comment}}</p>
             </div>

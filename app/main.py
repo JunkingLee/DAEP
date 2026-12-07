@@ -2731,7 +2731,8 @@ def create_task(b:TaskIn,authorization:str=Header(None)):
             if not c.execute('SELECT 1 FROM tasks WHERE id=?',(dep,)).fetchone(): raise HTTPException(400,f'Unknown dependency {dep}')
             require_task_access(c,dep,a)
             if task_project(c,dep) != req['project_id']: raise HTTPException(400,'Dependencies must belong to the same project')
-        c.execute('INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?)',(tid,b.requirement_id,b.title,b.description,'READY',0,now(),now()))
+        task_stamp=now()
+        c.execute('INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?)',(tid,b.requirement_id,b.title,b.description,'READY',0,task_stamp,task_stamp))
         for mid in b.assignee_member_ids:
             member_row=c.execute('SELECT tenant_id FROM members WHERE id=?',(mid,)).fetchone()
             if not member_row: raise HTTPException(400,f'Unknown member {mid}')
@@ -2741,6 +2742,13 @@ def create_task(b:TaskIn,authorization:str=Header(None)):
             c.execute("INSERT OR IGNORE INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,'other',?)",(req['project_id'],mid,'member',now()))
         for dep in b.dependencies: c.execute('INSERT INTO dependencies VALUES(?,?)',(tid,dep))
         event(c,'task.created',a['id'],tid,{'title':b.title})
+        from app.workflow_run_store import start_workflow_run
+        project_row=c.execute('SELECT tenant_id FROM projects WHERE id=?',(req['project_id'],)).fetchone()
+        workflow_config=project_workflow_config(c,req['project_id'])
+        start_workflow_run(
+            c,tenant_id=project_row['tenant_id'],project_id=req['project_id'],task_id=tid,
+            actor_member_id=a['id'],actor_type='MEMBER',
+            stages=workflow_config.get('stages',[]),stamp=task_stamp)
     return task_detail(tid,authorization)
 def task_detail(tid,authorization):
     a=actor(authorization)
