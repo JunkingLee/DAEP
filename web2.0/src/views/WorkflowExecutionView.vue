@@ -20,7 +20,6 @@ interface RunDetail extends RunItem {
 const loading=ref(false);
 const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,stage_distribution:[] as Array<{stage_key:string;count:number}>});
 const runs=ref<RunItem[]>([]);
-const runsOffset=ref(0);
 const runsTotal=ref(0);
 const runsHasMore=ref(false);
 const loadingMoreRuns=ref(false);
@@ -53,7 +52,7 @@ function selectedStageName(){
 }
 async function load(){
   if(!projectId.value)return;
-  loading.value=true;error.value='';runsOffset.value=0;
+  loading.value=true;error.value='';
   try{
     const qs=new URLSearchParams({limit:'50',offset:'0'});
     if(statusFilter.value)qs.set('status',statusFilter.value);
@@ -62,7 +61,7 @@ async function load(){
       api<typeof summary.value & {project_id:string}>(`/api/v1/projects/${projectId.value}/workflow-runs/summary`),
       api<{items:RunItem[];total:number;has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`)
     ]);
-    summary.value=s;runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore=ref(l.has_more||false);
+    summary.value=s;runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id))selected.value=null;
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
   finally{loading.value=false;}
@@ -71,12 +70,12 @@ async function loadMoreRuns(){
   if(!projectId.value||!runsHasMore.value||loadingMoreRuns.value)return;
   loadingMoreRuns.value=true;
   try{
-    const offset=runsOffset.value+runs.value.length;
+    const offset=runs.value.length;
     const qs=new URLSearchParams({limit:'50',offset:String(offset)});
     if(statusFilter.value)qs.set('status',statusFilter.value);
     if(stageFilter.value)qs.set('stage_key',stageFilter.value);
     const page=await api<{items:RunItem[];has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`);
-    runs.value=[...runs.value,...(page.items||[])];runsOffset.value=offset;runsHasMore.value=page.has_more;
+    runs.value=[...runs.value,...(page.items||[])];runsHasMore.value=page.has_more;
   }catch(e){showToast(e instanceof Error?e.message:'加载更多执行实例失败','error');}
   finally{loadingMoreRuns.value=false;}
 }
