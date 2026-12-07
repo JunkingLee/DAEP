@@ -15,6 +15,7 @@ class RequirementAnalysisIn(BaseModel):
     scope: list[str] = Field(default_factory=list, max_length=50)
     risks: list[str] = Field(default_factory=list, max_length=50)
     source_reference: str = Field(default="", max_length=2048)
+    supersedes_analysis_id: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class RequirementAnalysisReviewIn(BaseModel):
@@ -31,9 +32,18 @@ def ensure_requirement_analysis_schema(conn_factory):
             risks_json TEXT NOT NULL, source_reference TEXT NOT NULL,
             author_type TEXT NOT NULL, author_member_id TEXT, author_agent_id TEXT,
             status TEXT NOT NULL CHECK(status IN ('SUBMITTED','APPROVED','REJECTED','CHANGES_REQUESTED','CONVERTED')),
-            version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            version INTEGER NOT NULL DEFAULT 1, root_analysis_id TEXT, supersedes_analysis_id TEXT,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
             UNIQUE(tenant_id,id)
         )""")
+        columns = {r["name"] for r in c.execute("PRAGMA table_info(requirement_analyses)").fetchall()}
+        if "root_analysis_id" not in columns:
+            c.execute("ALTER TABLE requirement_analyses ADD COLUMN root_analysis_id TEXT")
+        if "supersedes_analysis_id" not in columns:
+            c.execute("ALTER TABLE requirement_analyses ADD COLUMN supersedes_analysis_id TEXT")
+        c.execute("UPDATE requirement_analyses SET root_analysis_id=id WHERE root_analysis_id IS NULL OR root_analysis_id=''")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_requirement_analysis_revision ON requirement_analyses(tenant_id,root_analysis_id,version)")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_requirement_analysis_successor ON requirement_analyses(tenant_id,supersedes_analysis_id) WHERE supersedes_analysis_id IS NOT NULL")
         c.execute("""CREATE INDEX IF NOT EXISTS idx_requirement_analyses_project
             ON requirement_analyses(tenant_id,project_id,status,created_at DESC)""")
         c.execute("""CREATE TABLE IF NOT EXISTS requirement_analysis_reviews (
@@ -91,21 +101,41 @@ def register_requirement_analysis_routes(app, conn, actor, require_project_acces
                                  (project_id,current["id"])).fetchone()
                 if not role and not (current.get("role") == "admin" and current.get("tenant_id") == "tenant-default"):
                     raise HTTPException(403,"Project membership required")
+            root_analysis_id = analysis_id
+            supersedes_analysis_id = body.supersedes_analysis_id
+            revision_no = 1
+            if supersedes_analysis_id:
+                parent = c.execute("""SELECT id,tenant_id,project_id,status,version,root_analysis_id
+                    FROM requirement_analyses WHERE tenant_id=? AND project_id=? AND id=?""",
+                    (tenant_id,project_id,supersedes_analysis_id)).fetchone()
+                if not parent:
+                    raise HTTPException(404,"Previous requirement analysis not found")
+                if parent["status"] != "CHANGES_REQUESTED":
+                    raise HTTPException(409,"Only an analysis returned for changes can be resubmitted")
+                successor = c.execute("SELECT id FROM requirement_analyses WHERE tenant_id=? AND supersedes_analysis_id=?",
+                                      (tenant_id,supersedes_analysis_id)).fetchone()
+                if successor:
+                    raise HTTPException(409,"A newer revision has already been submitted")
+                root_analysis_id = parent["root_analysis_id"] or parent["id"]
+                revision_no = int(parent["version"]) + 1
             c.execute("""INSERT INTO requirement_analyses
                 (id,tenant_id,project_id,title,description,acceptance_criteria_json,business_context,
                  scenarios_json,scope_json,risks_json,source_reference,author_type,author_member_id,
-                 author_agent_id,status,version,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 author_agent_id,status,version,root_analysis_id,supersedes_analysis_id,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (analysis_id,tenant_id,project_id,body.title,body.description,
                  json.dumps(body.acceptance_criteria,ensure_ascii=False),body.business_context,
                  json.dumps(body.scenarios,ensure_ascii=False),json.dumps(body.scope,ensure_ascii=False),
                  json.dumps(body.risks,ensure_ascii=False),body.source_reference,current.get("actor_type"),
                  current["id"] if current.get("actor_type")=="MEMBER" else None,
-                 current.get("agent_id"),"SUBMITTED",1,stamp,stamp))
+                 current.get("agent_id"),"SUBMITTED",revision_no,root_analysis_id,
+                 supersedes_analysis_id,stamp,stamp))
             event(c,"requirement.analysis.submitted",current["id"],None,
                   {"project_id":project_id,"analysis_id":analysis_id,"author_type":current.get("actor_type"),
-                   "version":1},tenant_override=tenant_id)
-            return {"id":analysis_id,"project_id":project_id,"status":"SUBMITTED","version":1,"created_at":stamp}
+                   "version":revision_no,"root_analysis_id":root_analysis_id,
+                   "supersedes_analysis_id":supersedes_analysis_id},tenant_override=tenant_id)
+            return {"id":analysis_id,"project_id":project_id,"status":"SUBMITTED","version":revision_no,
+                    "root_analysis_id":root_analysis_id,"supersedes_analysis_id":supersedes_analysis_id,"created_at":stamp}
 
     @app.get("/api/v1/projects/{project_id}/requirement-analyses")
     def list_analyses(project_id: str, status: str = "", limit: int = 50, offset: int = 0,
