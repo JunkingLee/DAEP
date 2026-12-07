@@ -220,4 +220,11 @@ def test_worker_claim_and_heartbeat_are_authenticated_leased_and_audited():
         "workflow.agent_execution.lease_claimed", "workflow.agent_execution.heartbeat"
     ]
     assert all(row["worker_id"] == "worker-a" for row in events)
+    timeline = routes["/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/events"](
+        "project-a", record["id"], limit=10, offset=0, authorization="Bearer member"
+    )
+    worker_events = [item for item in timeline["items"] if item["actor_type"] == "WORKER"]
+    assert [item["event_type"] for item in worker_events] == [
+        "workflow.agent_execution.lease_claimed", "workflow.agent_execution.heartbeat"
+    ]
     assert len(auth_calls) == 4
