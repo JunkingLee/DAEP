@@ -49,7 +49,7 @@ export function projectRoleLabel(v?: string | null): string {
   return (v && map[v]) || '项目成员';
 }
 
-import type { WorkflowStage } from './types';
+import type { WorkflowNodeType, WorkflowStage } from './types';
 
 export function taskStatusMeta(
   status: string,
@@ -73,7 +73,7 @@ export function taskStatusMeta(
   return map[status] || { label: status, tone: 'neutral', icon: 'label' };
 }
 
-export function workflowNodeTypeMeta(nodeType?: string): {
+export function workflowNodeTypeMeta(nodeType?: WorkflowNodeType): {
   label: string;
   shortLabel: string;
   tone: 'neutral' | 'primary' | 'secondary' | 'success' | 'warning' | 'error';
@@ -82,38 +82,18 @@ export function workflowNodeTypeMeta(nodeType?: string): {
 } {
   switch (nodeType) {
     case 'AGENT':
-      return {
-        label: 'Agent 执行节点',
-        shortLabel: 'Agent 执行',
-        tone: 'primary',
-        icon: 'smart_toy',
-        hint: '由本地 Agent 认领并上报代码或设计交付物',
-      };
-    case 'QUALITY_GATE':
-      return {
-        label: '自动化质量门禁',
-        shortLabel: '质量门禁',
-        tone: 'secondary',
-        icon: 'verified_user',
-        hint: '校验测试覆盖率、失败用例数与证据完整性',
-      };
-    case 'HUMAN_GATE':
-      return {
-        label: '人工审批关口',
-        shortLabel: '人工关口',
-        tone: 'warning',
-        icon: 'gavel',
-        hint: '需指定角色人工确认放行，未通过可退回指定节点',
-      };
-    case 'MILESTONE':
+      return { label: 'Agent 执行节点', shortLabel: 'Agent 执行', tone: 'primary', icon: 'smart_toy', hint: '引用服务端注册的 Agent Profile；当前仅保存受控配置' };
+    case 'SCRIPT':
+      return { label: '受控脚本节点', shortLabel: '受控脚本', tone: 'secondary', icon: 'terminal', hint: '引用服务端登记的 Script Registry Key，不允许内联代码' };
+    case 'CONDITION':
+      return { label: '条件分支节点', shortLabel: '条件分支', tone: 'warning', icon: 'account_tree', hint: '使用声明式规则进行条件判断，不执行动态表达式' };
+    case 'SUBWORKFLOW':
+      return { label: '子流程节点', shortLabel: '子流程', tone: 'secondary', icon: 'account_tree', hint: '引用受控 Workflow 模板，嵌套深度最多 5 层' };
+    case 'SYSTEM':
+      return { label: '系统节点', shortLabel: '系统', tone: 'success', icon: 'settings', hint: '由系统治理；DONE 固定为系统终态节点' };
+    case 'MANUAL':
     default:
-      return {
-        label: '流程里程碑',
-        shortLabel: '里程碑',
-        tone: 'neutral',
-        icon: 'flag',
-        hint: '流程准入或交付闭环检查点',
-      };
+      return { label: '人工执行节点', shortLabel: '人工执行', tone: 'neutral', icon: 'person', hint: '由人工执行并推进流程' };
   }
 }
 
