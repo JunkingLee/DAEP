@@ -290,7 +290,6 @@ main.content{container-type:inline-size}
 .wf-template-detail-stage>div{min-width:0}.wf-template-detail-stage b{display:block;margin:2px 0 4px}
 @media(max-width:760px){#modal.workflow-template-modal .modal-card{padding:16px}.wf-template-intro{align-items:stretch;flex-direction:column}.wf-template-search{width:100%}.wf-template-grid,.wf-template-detail-list{grid-template-columns:1fr}.wf-template-card p{min-height:0}}
 @media(prefers-reduced-motion:reduce){.wf-template-card{transition:none}}
-<style>
 .wf-agent-execution-panel{margin-top:18px}
 .wf-agent-execution-list{display:grid;gap:10px}
 .wf-agent-execution{border:1px solid var(--border,#d9dee7);border-radius:10px;padding:12px;background:var(--surface,#fff)}
@@ -300,8 +299,7 @@ main.content{container-type:inline-size}
 .wf-agent-execution-events{margin-top:10px;padding-top:10px;border-top:1px solid var(--border,#e5e7eb)}
 .wf-agent-event{display:grid;grid-template-columns:150px 1fr;gap:10px;padding:7px 0}
 .wf-agent-event + .wf-agent-event{border-top:1px dashed var(--border,#e5e7eb)}
-.wf-agent-dryrun{margin-top:8px}
-</style></style>
+.wf-agent-dryrun{margin-top:8px}</style>
 </head>
 <body>
 <div id="boot" class="boot-screen" role="status" aria-live="polite"><div class="boot-card"><span class="boot-spinner" aria-hidden="true"></span><span>正在恢复登录状态…</span></div></div>
@@ -835,7 +833,7 @@ document.addEventListener('click',e=>{const button=e.target.closest?.('[data-act
 window.addEventListener('storage',event=>{if(event.key!==AUTH_STORAGE_KEY||event.newValue===token)return;authSessionSeq++;token=event.newValue||'';projectSelectionSeq++;taskOpenRequestSeq++;me=null;projects=[];users=[];memberCandidates=[];selectedProject='';selectedProjectRole='';selectedWorkFunction='';requirements=[];projectTasks=[];projectMembers=[];workflowConfig=null;gateConfig={};qualityPolicy={};projectHealthItems=[];projectHealthScore=null;projectAgents=[];projectDelegations=[];activeTaskDetail=null;taskCollabDrafts={};taskCollabDraftTaskId='';closeModal();$('app').classList.add('hidden');if(token){$('auth').classList.add('hidden');$('boot').classList.remove('hidden');restoreSession()}else{$('boot').classList.add('hidden');$('auth').classList.remove('hidden');$('authmsg').textContent='登录状态已在其他标签页变更，请重新登录'}});
 restoreSession();
 </script>
-<script src="/static/agents.js"><script>
+<script src="/static/agents.js">
 function renderWorkflowAgentExecutions(items, taskId){
  const rows=(items||[]).map(x=>{
   const dry=x.status==='DRY_RUN';
@@ -854,6 +852,6 @@ async function loadWorkflowAgentExecutionEvents(executionId, taskId){
   target.innerHTML=items.map(e=>'<div class="wf-agent-event"><span class="muted small">'+esc(e.created_at||'')+'</span><span><b>'+esc(e.event_type||'')+'</b><br><span class="muted small">'+esc(e.actor_member_id||'系统')+'</span></span></div>').join('')||'<div class="empty">暂无审计事件</div>';
  }catch(e){target.hidden=false;target.innerHTML='<div class="notice">'+esc(e?.message||'加载审计时间线失败')+'</div>'}
 }
-</script></script>
+</script>
 </body>
 </html>
