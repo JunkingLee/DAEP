@@ -74,7 +74,7 @@ def _event(c, execution_id: str, tenant_id: str, event_type: str,
 def create_or_get_execution(c, plan, timestamp: str) -> tuple[dict[str, Any], bool]:
     """Atomically create one PLANNED record per tenant/idempotency key."""
     execution_id = f"wfaexec_{uuid.uuid4().hex}"
-    c.execute(
+    insert_cursor = c.execute(
         """INSERT OR IGNORE INTO workflow_agent_executions
            (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
             initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
@@ -85,7 +85,7 @@ def create_or_get_execution(c, plan, timestamp: str) -> tuple[dict[str, Any], bo
          plan.initiated_by_member_id, plan.idempotency_key, plan.timeout_seconds,
          plan.max_retries, plan.retry_delay_seconds, timestamp, timestamp),
     )
-    created = c.execute("SELECT changes() AS changed").fetchone()["changed"] == 1
+    created = insert_cursor.rowcount == 1
     row = c.execute(
         """SELECT * FROM workflow_agent_executions
            WHERE tenant_id=? AND idempotency_key=?""",
@@ -112,13 +112,13 @@ def complete_dry_run(c, *, tenant_id: str, execution_id: str,
         ) if key in result
     }
     encoded = json.dumps(safe_result, sort_keys=True, separators=(",", ":"))
-    c.execute(
+    update_cursor = c.execute(
         """UPDATE workflow_agent_executions
            SET status='DRY_RUN',result_json=?,updated_at=?
            WHERE tenant_id=? AND id=? AND status='PLANNED'""",
         (encoded, timestamp, tenant_id, execution_id),
     )
-    changed = c.execute("SELECT changes() AS changed").fetchone()["changed"]
+    changed = update_cursor.rowcount
     if changed:
         _event(c, execution_id, tenant_id, "workflow.agent_execution.dry_run",
                actor_member_id, {"status": "DRY_RUN", "result": safe_result}, timestamp)
