@@ -285,6 +285,7 @@ def test_worker_result_requires_live_lease_and_records_success_and_failure():
         "2026-12-07T00:01:06+00:00",
         "2026-12-07T00:02:00+00:00",
         "2026-12-07T00:02:05+00:00",
+        "2026-12-07T00:02:06+00:00",
     ])
 
     def require_worker(authorization):
