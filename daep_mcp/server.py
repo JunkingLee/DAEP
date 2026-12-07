@@ -118,11 +118,13 @@ def submit_requirement_analysis(project_id: str, title: str, description: str,
     if not title.strip(): raise ValueError('title is required')
     if not description.strip(): raise ValueError('description is required')
     if not isinstance(acceptance_criteria,list): raise ValueError('acceptance_criteria must be a list')
-    return call('POST',f'/api/v1/projects/{urllib.parse.quote(project_id,safe="")}/requirement-analyses',{
+    payload={
         'title':title,'description':description,'acceptance_criteria':acceptance_criteria,
         'business_context':business_context,'scenarios':scenarios or [],
-        'scope':scope or [],'risks':risks or [],'source_reference':source_reference,
-        'supersedes_analysis_id':supersedes_analysis_id or None})
+        'scope':scope or [],'risks':risks or [],'source_reference':source_reference}
+    if supersedes_analysis_id:
+        payload['supersedes_analysis_id']=supersedes_analysis_id
+    return call('POST',f'/api/v1/projects/{urllib.parse.quote(project_id,safe="")}/requirement-analyses',payload)
 
 
 @mcp.tool()
