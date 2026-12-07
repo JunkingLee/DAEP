@@ -272,3 +272,69 @@ def test_worker_expired_lease_retries_are_bounded_and_audited():
     ).fetchone()
     assert event["event_type"] == "workflow.agent_execution.lease_exhausted"
     assert json.loads(event["payload_json"])["max_retries"] == 1
+
+def test_worker_result_requires_live_lease_and_records_success_and_failure():
+    from dataclasses import replace
+
+    c = _setup()
+    success_record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    failure_plan = replace(_plan(), idempotency_key="wfagent_failure_case")
+    failure_record, _ = create_or_get_execution(c, failure_plan, "2026-12-07T00:00:01+00:00")
+    stamps = iter([
+        "2026-12-07T00:01:00+00:00",
+        "2026-12-07T00:01:05+00:00",
+        "2026-12-07T00:01:06+00:00",
+        "2026-12-07T00:02:00+00:00",
+        "2026-12-07T00:02:05+00:00",
+    ])
+
+    def require_worker(authorization):
+        if authorization != "Bearer worker-secret":
+            raise HTTPException(401, "invalid worker")
+
+    routes = _routes(c, require_worker=require_worker, now=lambda: next(stamps))
+    claim = routes["/internal/v1/workflow-agent-executions/claim"]
+    report = routes["/internal/v1/workflow-agent-executions/{execution_id}/result"]
+
+    first = claim({"worker_id": "worker-a", "lease_seconds": 10},
+                  authorization="Bearer worker-secret")
+    success_lease = first["items"][0]
+    assert success_lease["id"] == success_record["id"]
+
+    success = report(success_record["id"], {
+        "worker_id": "worker-a", "lease_token": success_lease["lease_token"],
+        "outcome": "SUCCEEDED", "summary": "Worker completed its assigned operation",
+    }, authorization="Bearer worker-secret")
+    assert success["worker_outcome"] == "SUCCEEDED"
+    assert success["status"] == "PLANNED"  # Worker success is not business acceptance.
+    assert success["worker_result"]["summary"] == "Worker completed its assigned operation"
+
+    assert claim({"worker_id": "worker-b"}, authorization="Bearer worker-secret")["count"] == 0
+    with pytest.raises(HTTPException) as duplicate:
+        report(success_record["id"], {
+            "worker_id": "worker-a", "lease_token": success_lease["lease_token"],
+            "outcome": "SUCCEEDED", "summary": "duplicate",
+        }, authorization="Bearer worker-secret")
+    assert duplicate.value.status_code == 409
+
+    second = claim({"worker_id": "worker-c", "lease_seconds": 10},
+                   authorization="Bearer worker-secret")
+    failure_lease = second["items"][0]
+    assert failure_lease["id"] == failure_record["id"]
+    failure = report(failure_record["id"], {
+        "worker_id": "worker-c", "lease_token": failure_lease["lease_token"],
+        "outcome": "FAILED", "summary": "Worker could not complete the operation",
+    }, authorization="Bearer worker-secret")
+    assert failure["worker_outcome"] == "FAILED"
+    assert failure["status"] == "FAILED"
+
+    audit = c.execute(
+        """SELECT event_type,worker_id,payload_json
+           FROM workflow_agent_execution_worker_events
+           WHERE event_type='workflow.agent_execution.result_reported'
+           ORDER BY created_at,id"""
+    ).fetchall()
+    assert [json.loads(row["payload_json"])["outcome"] for row in audit] == [
+        "SUCCEEDED", "FAILED"
+    ]
+    assert [row["worker_id"] for row in audit] == ["worker-a", "worker-c"]
