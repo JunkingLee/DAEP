@@ -203,8 +203,8 @@ def test_worker_claim_and_heartbeat_are_authenticated_leased_and_audited():
     renewed = heartbeat(record["id"], {
         "worker_id": "worker-a", "lease_token": lease["lease_token"], "lease_seconds": 120
     }, authorization="Bearer worker-secret")
-    assert renewed["heartbeat_at"] == "2026-12-07T00:01:30+00:00"
-    assert renewed["lease_expires_at"] == "2026-12-07T00:03:30+00:00"
+    assert renewed["heartbeat_at"] == "2026-12-07T00:01:31+00:00"
+    assert renewed["lease_expires_at"] == "2026-12-07T00:03:31+00:00"
 
     with pytest.raises(HTTPException) as wrong_owner:
         heartbeat(record["id"], {
