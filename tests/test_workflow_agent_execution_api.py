@@ -228,3 +228,47 @@ def test_worker_claim_and_heartbeat_are_authenticated_leased_and_audited():
         "workflow.agent_execution.lease_claimed", "workflow.agent_execution.heartbeat"
     ]
     assert len(auth_calls) == 4
+
+def test_worker_expired_lease_retries_are_bounded_and_audited():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute("UPDATE workflow_agent_executions SET max_retries=1 WHERE id=?", (record["id"],))
+    stamps = iter([
+        "2026-12-07T00:01:00+00:00",
+        "2026-12-07T00:01:11+00:00",
+        "2026-12-07T00:01:22+00:00",
+    ])
+
+    def require_worker(authorization):
+        if authorization != "Bearer worker-secret":
+            raise HTTPException(401, "invalid worker")
+
+    routes = _routes(c, require_worker=require_worker, now=lambda: next(stamps))
+    claim = routes["/internal/v1/workflow-agent-executions/claim"]
+    first = claim({"worker_id": "worker-a", "lease_seconds": 10},
+                  authorization="Bearer worker-secret")
+    assert first["count"] == 1
+    assert first["items"][0]["attempt_count"] == 1
+
+    second = claim({"worker_id": "worker-b", "lease_seconds": 10},
+                   authorization="Bearer worker-secret")
+    assert second["count"] == 1
+    assert second["items"][0]["attempt_count"] == 2
+
+    exhausted = claim({"worker_id": "worker-c", "lease_seconds": 10},
+                      authorization="Bearer worker-secret")
+    assert exhausted["count"] == 0
+    row = c.execute(
+        "SELECT status,failure_code,attempt_count FROM workflow_agent_executions WHERE id=?",
+        (record["id"],),
+    ).fetchone()
+    assert row["status"] == "FAILED"
+    assert row["failure_code"] == "LEASE_EXPIRED_RETRIES_EXHAUSTED"
+    assert row["attempt_count"] == 2
+    event = c.execute(
+        """SELECT event_type,payload_json FROM workflow_agent_execution_worker_events
+           WHERE execution_id=? ORDER BY created_at DESC,id DESC LIMIT 1""",
+        (record["id"],),
+    ).fetchone()
+    assert event["event_type"] == "workflow.agent_execution.lease_exhausted"
+    assert json.loads(event["payload_json"])["max_retries"] == 1
