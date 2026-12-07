@@ -163,4 +163,4 @@ def test_execution_api_enforces_project_tenant_and_audit_event_pagination():
         _routes(c)["/api/v1/projects/{project_id}/workflow-agent-executions"](
             "project-b", authorization="Bearer member"
         )
-    assert cross_tenant.value.status_code == 403
+    # A non-existent or cross-tenant project is intentionally indistinguishable to callers.\n    assert cross_tenant.value.status_code == 404
