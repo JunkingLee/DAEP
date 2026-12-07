@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 from typing import Optional
 
-from fastapi import Header, HTTPException
+from datetime import datetime, timedelta, timezone
+
+from fastapi import Body, Header, HTTPException
 
 
 def _public_execution(row: dict) -> dict:
@@ -39,6 +41,10 @@ def _public_execution(row: dict) -> dict:
         },
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+        "worker_id": row.get("worker_id"),
+        "lease_expires_at": row.get("lease_expires_at"),
+        "heartbeat_at": row.get("heartbeat_at"),
+        "attempt_count": row.get("attempt_count", 0),
     }
 
 
@@ -49,7 +55,9 @@ def _public_event(row: dict) -> dict:
         payload = {}
     return {
         "event_type": row["event_type"],
-        "actor_member_id": row["actor_member_id"],
+        "actor_member_id": row.get("actor_member_id"),
+        "actor_type": row.get("actor_type", "MEMBER"),
+        "worker_id": row.get("worker_id"),
         "payload": payload,
         "created_at": row["created_at"],
     }
@@ -61,6 +69,8 @@ def register_workflow_agent_execution_routes(
     actor,
     require_project_access,
     require_task_access,
+    require_worker=None,
+    now=None,
 ):
     """Register tenant/project-authorized, read-only execution observability."""
 
@@ -69,6 +79,12 @@ def register_workflow_agent_execution_routes(
         if current.get("actor_type") != "MEMBER":
             raise HTTPException(403, "Member authentication required")
         return current
+
+    def _stamp():
+        return now() if now else datetime.now(timezone.utc).isoformat()
+
+    def _lease_expiry(stamp, seconds):
+        return (datetime.fromisoformat(stamp) + timedelta(seconds=seconds)).isoformat()
 
     def _project_context(c, project_id, current):
         require_project_access(c, project_id, current)
@@ -83,6 +99,50 @@ def register_workflow_agent_execution_routes(
         ):
             raise HTTPException(404, "Project not found")
         return project
+
+    @app.post("/internal/v1/workflow-agent-executions/claim")
+    def claim_workflow_agent_executions(payload: dict = Body(default={}), authorization: str = Header(None)):
+        if require_worker is None:
+            raise HTTPException(503, "Worker execution protocol is not configured")
+        require_worker(authorization)
+        worker_id = str(payload.get("worker_id") or "").strip()
+        limit = payload.get("limit", 10)
+        lease_seconds = payload.get("lease_seconds", 60)
+        if not worker_id or len(worker_id) > 128:
+            raise HTTPException(422, "worker_id is required and must be at most 128 characters")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 50:
+            raise HTTPException(422, "limit must be between 1 and 50")
+        if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 10 <= lease_seconds <= 900:
+            raise HTTPException(422, "lease_seconds must be between 10 and 900")
+        from app.workflow_agent_execution_store import claim_execution_leases
+        stamp = _stamp()
+        with conn() as c:
+            items = claim_execution_leases(c, worker_id=worker_id, limit=limit,
+                lease_seconds=lease_seconds, timestamp=stamp,
+                lease_expires_at=_lease_expiry(stamp, lease_seconds))
+        return {"items": items, "count": len(items), "worker_id": worker_id}
+
+    @app.post("/internal/v1/workflow-agent-executions/{execution_id}/heartbeat")
+    def heartbeat_workflow_agent_execution(execution_id: str, payload: dict = Body(default={}), authorization: str = Header(None)):
+        if require_worker is None:
+            raise HTTPException(503, "Worker execution protocol is not configured")
+        require_worker(authorization)
+        worker_id = str(payload.get("worker_id") or "").strip()
+        lease_token = str(payload.get("lease_token") or "").strip()
+        lease_seconds = payload.get("lease_seconds", 60)
+        if not worker_id or len(worker_id) > 128 or not lease_token or len(lease_token) > 128:
+            raise HTTPException(422, "worker_id and lease_token are required")
+        if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 10 <= lease_seconds <= 900:
+            raise HTTPException(422, "lease_seconds must be between 10 and 900")
+        from app.workflow_agent_execution_store import heartbeat_execution_lease
+        stamp = _stamp()
+        with conn() as c:
+            result = heartbeat_execution_lease(c, tenant_id="tenant-default", execution_id=execution_id,
+                worker_id=worker_id, lease_token=lease_token, timestamp=stamp,
+                lease_expires_at=_lease_expiry(stamp, lease_seconds))
+            if result is None:
+                raise HTTPException(409, "Execution lease is missing, expired, or owned by another Worker")
+        return result
 
     @app.get("/api/v1/projects/{project_id}/workflow-agent-executions")
     def list_workflow_agent_executions(
@@ -138,7 +198,7 @@ def register_workflow_agent_execution_routes(
             rows = c.execute(
                 f"""SELECT id,tenant_id,project_id,task_id,workflow_run_id,stage_key,
                            profile_key,initiated_by_member_id,idempotency_key,status,
-                           timeout_seconds,max_retries,retry_delay_seconds,result_json,
+                           timeout_seconds,max_retries,retry_delay_seconds,result_json,worker_id,lease_expires_at,heartbeat_at,attempt_count,
                            created_at,updated_at
                     FROM workflow_agent_executions
                     WHERE {where}
@@ -168,7 +228,7 @@ def register_workflow_agent_execution_routes(
             row = c.execute(
                 """SELECT id,tenant_id,project_id,task_id,workflow_run_id,stage_key,
                           profile_key,initiated_by_member_id,idempotency_key,status,
-                          timeout_seconds,max_retries,retry_delay_seconds,result_json,
+                          timeout_seconds,max_retries,retry_delay_seconds,result_json,worker_id,lease_expires_at,heartbeat_at,attempt_count,
                           created_at,updated_at
                    FROM workflow_agent_executions
                    WHERE tenant_id=? AND project_id=? AND id=?""",
@@ -200,20 +260,26 @@ def register_workflow_agent_execution_routes(
             ).fetchone()
             if not execution:
                 raise HTTPException(404, "Workflow Agent execution not found")
-            rows = c.execute(
+            member_rows = c.execute(
                 """SELECT event_type,actor_member_id,payload_json,created_at,id
-                   FROM workflow_agent_execution_events
-                   WHERE tenant_id=? AND execution_id=?
-                   ORDER BY created_at,id
-                   LIMIT ? OFFSET ?""",
-                (project["tenant_id"], execution_id, limit, offset),
-            ).fetchall()
-            total = c.execute(
-                """SELECT COUNT(*) AS n
                    FROM workflow_agent_execution_events
                    WHERE tenant_id=? AND execution_id=?""",
                 (project["tenant_id"], execution_id),
-            ).fetchone()["n"]
+            ).fetchall()
+            worker_rows = c.execute(
+                """SELECT event_type,worker_id,payload_json,created_at,id
+                   FROM workflow_agent_execution_worker_events
+                   WHERE tenant_id=? AND execution_id=?""",
+                (project["tenant_id"], execution_id),
+            ).fetchall()
+            combined = [
+                {**dict(row), "actor_type": "MEMBER"} for row in member_rows
+            ] + [
+                {**dict(row), "actor_member_id": None, "actor_type": "WORKER"} for row in worker_rows
+            ]
+            combined.sort(key=lambda row: (row["created_at"], row["id"]))
+            total = len(combined)
+            rows = combined[offset:offset + limit]
             return {
                 "execution_id": execution_id,
                 "items": [_public_event(dict(row)) for row in rows],
