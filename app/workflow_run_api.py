@@ -114,11 +114,13 @@ def register_workflow_run_routes(app, conn, actor, require_project_access):
                 actor_type,comment,stage_snapshot_json,created_at,sequence_no
                 FROM workflow_run_events WHERE tenant_id=? AND project_id=? AND workflow_run_id=?
                 AND sequence_no<? ORDER BY sequence_no DESC,id DESC LIMIT ?""",
-                (tenant_id,project_id,run_id,before_sequence,limit)).fetchall()
+                (tenant_id,project_id,run_id,before_sequence,limit + 1)).fetchall()
+            has_more = len(rows) > limit
+            rows = rows[:limit]
             items=[]
             for event in reversed(rows):
                 item=dict(event)
                 item["stage_snapshot"]=json.loads(item.pop("stage_snapshot_json") or "{}")
                 items.append(item)
-            return {"items":items,"has_more":len(rows)==limit,
+            return {"items":items,"has_more":has_more,
                     "before_sequence":items[0]["sequence_no"] if items else None}
