@@ -4467,7 +4467,7 @@ def task_artifact_versions(tid:str,authorization:str=Header(None)):
             try: item['metadata']=json.loads(item.get('metadata') or '{}')
             except Exception: item['metadata']={}
             result.append(item)
-        return result
+        return {'items': result, 'total': len(result)}
 
 @app.post('/api/v1/artifact-versions/{version_id}/review')
 def review_artifact_version(version_id:str,b:dict,authorization:str=Header(None)):
