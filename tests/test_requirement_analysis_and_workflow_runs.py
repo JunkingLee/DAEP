@@ -301,6 +301,6 @@ def test_workflow_run_closes_on_cancel_and_reopen_starts_a_new_run_without_losin
     assert [(x["id"],x["status"],x["current_stage_key"]) for x in runs]==[
         (first,"CANCELLED","CANCELLED"),(second,"ACTIVE","OPEN")]
     old_events=db.execute("SELECT COUNT(*) AS n FROM workflow_run_events WHERE workflow_run_id=?",(first,)).fetchone()["n"]
-    new_events=db.execute("SELECT event_type FROM workflow_run_events WHERE workflow_run_id=? ORDER BY created_at,id",(second,)).fetchall()
+    new_events=db.execute("SELECT event_type FROM workflow_run_events WHERE workflow_run_id=? ORDER BY rowid",(second,)).fetchall()
     assert old_events==2
     assert [x["event_type"] for x in new_events]==["RUN_BASELINED","STAGE_TRANSITIONED"]
