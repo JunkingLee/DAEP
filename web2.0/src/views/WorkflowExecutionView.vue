@@ -16,6 +16,7 @@ interface RunEvent {
 interface AgentExecution {
   id:string; workflow_run_id:string; task_id:string; stage_key:string; profile_key:string;
   status:'PLANNED'|'DRY_RUN'|'FAILED'|'CANCELLED'; created_at:string; updated_at:string;
+  worker_id?:string|null; lease_expires_at?:string|null; heartbeat_at?:string|null; attempt_count?:number;
   result:Record<string,unknown>;
 }
 interface RunDetail extends RunItem {
@@ -41,6 +42,10 @@ const projectId=computed(()=>appState.selectedProjectId);
 const stages=computed(()=>appState.workflow?.stages||[]);
 
 const stageName=(key:string)=>stages.value.find(s=>s.key===key)?.name||key;
+const workerLeaseLabel=(execution:AgentExecution)=>{
+  if(!execution.worker_id||!execution.lease_expires_at)return '等待 Worker 领取';
+  return new Date(execution.lease_expires_at).getTime()>Date.now()?'Worker 租约有效':'Worker 租约已过期';
+};
 // Prefer the immutable stage definition recorded with this Run over today's Workflow config.
 function eventStageName(index:number,key:string){
   if(!selected.value)return stageName(key);
@@ -209,6 +214,7 @@ onMounted(load);
                   <span class="text-[11px] px-2 py-1 rounded-full" :class="execution.status==='FAILED'?'bg-light-error-container text-light-error':execution.status==='PLANNED'?'bg-light-secondary-container text-light-on-secondary-container':'bg-light-surface-container text-light-on-surface-variant'">{{execution.status==='PLANNED'?'待执行（计划）':execution.status==='DRY_RUN'?'Dry Run（演练）':execution.status==='FAILED'?'执行失败':'已取消'}}</span>
                 </div>
                 <p class="text-[11px] text-light-on-surface-variant mt-2">Execution {{execution.id}} · 创建 {{formatTime(execution.created_at)}} · 更新 {{formatTime(execution.updated_at)}}</p>
+                <p class="text-[11px] text-light-on-surface-variant mt-1">{{workerLeaseLabel(execution)}}<span v-if="execution.worker_id"> · {{execution.worker_id}}</span><span v-if="execution.attempt_count"> · 领取次数 {{execution.attempt_count}}</span><span v-if="execution.heartbeat_at"> · 心跳 {{formatTime(execution.heartbeat_at)}}</span></p>
                 <p v-if="typeof execution.result?.message==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.result.message}}</p>
               </article>
             </div>
