@@ -69,6 +69,34 @@ def upgrade():
         op.execute(f"GRANT SELECT, INSERT, UPDATE ON public.{table} TO daep_runtime")
         op.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON public.{table} TO daep_privileged_login")
 
+    # RC53 ran before later migrations. Transfer every public table/sequence
+    # here so the final schema remains owned by the dedicated NOLOGIN role.
+    op.execute("GRANT daep_schema_owner TO CURRENT_USER")
+    op.execute("""
+        DO $daep_owner_transfer$
+        DECLARE item record;
+        BEGIN
+            FOR item IN
+                SELECT tablename FROM pg_tables WHERE schemaname = 'public'
+            LOOP
+                EXECUTE format(
+                    'ALTER TABLE public.%I OWNER TO daep_schema_owner',
+                    item.tablename
+                );
+            END LOOP;
+
+            FOR item IN
+                SELECT sequencename FROM pg_sequences WHERE schemaname = 'public'
+            LOOP
+                EXECUTE format(
+                    'ALTER SEQUENCE public.%I OWNER TO daep_schema_owner',
+                    item.sequencename
+                );
+            END LOOP;
+        END $daep_owner_transfer$;
+    """)
+    op.execute("REVOKE daep_schema_owner FROM CURRENT_USER")
+
 
 def downgrade():
     if op.get_bind().dialect.name != "postgresql":
