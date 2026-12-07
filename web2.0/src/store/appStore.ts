@@ -207,6 +207,9 @@ export const appState = reactive<AppState>({
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let wsConn: WebSocket | null = null;
+let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let wsReconnectAttempt = 0;
+let wsLastSeq = 0;
 
 export function showToast(message: string, tone: 'neutral' | 'error' | 'success' = 'neutral') {
   appState.toast = { visible: true, message, tone };
@@ -332,8 +335,15 @@ export async function api<T = unknown>(path: string, opts: RequestInit = {}): Pr
 }
 
 function stopWebSocket() {
+  if (wsReconnectTimer) {
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
+  wsReconnectAttempt = 0;
+  wsLastSeq = 0;
   if (wsConn) {
     try {
+      wsConn.onclose = null;
       wsConn.close();
     } catch {
       // ignore
@@ -342,26 +352,58 @@ function stopWebSocket() {
   }
 }
 
+function scheduleWebSocketReconnect() {
+  if (!appState.token || wsReconnectTimer) return;
+  const delay = Math.min(30000, 1000 * Math.pow(2, wsReconnectAttempt));
+  wsReconnectAttempt = Math.min(wsReconnectAttempt + 1, 5);
+  wsReconnectTimer = setTimeout(() => {
+    wsReconnectTimer = null;
+    connectWebSocket();
+  }, delay);
+}
+
 function connectWebSocket() {
-  stopWebSocket();
   if (!appState.token) return;
+  if (wsConn && (wsConn.readyState === WebSocket.OPEN || wsConn.readyState === WebSocket.CONNECTING)) return;
+
   try {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/ws/v1?token=${encodeURIComponent(appState.token)}`);
+    const query = new URLSearchParams({
+      token: appState.token,
+      ...(wsLastSeq > 0 ? { after: String(wsLastSeq) } : {}),
+    });
+    const ws = new WebSocket(`${proto}//${location.host}/ws/v1?${query.toString()}`);
+    ws.onopen = () => {
+      wsReconnectAttempt = 0;
+    };
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
+        if (msg.type === 'connected') {
+          const cursor = Number(msg.cursor);
+          if (Number.isFinite(cursor)) wsLastSeq = Math.max(wsLastSeq, cursor);
+          return;
+        }
         if (msg.type === 'notification') {
+          const seq = Number(msg.message?.seq);
+          if (Number.isFinite(seq)) wsLastSeq = Math.max(wsLastSeq, seq);
           loadInbox().catch(() => {});
           showToast(`新消息：${msg.message?.title || '协作通知'}`);
         }
       } catch {
-        // ignore
+        // ignore malformed best-effort frames
       }
+    };
+    ws.onclose = () => {
+      if (wsConn === ws) wsConn = null;
+      scheduleWebSocketReconnect();
+    };
+    ws.onerror = () => {
+      // onclose performs the reconnect; keep the channel best-effort.
     };
     wsConn = ws;
   } catch {
-    // ignore WebSocket fallback silently
+    scheduleWebSocketReconnect();
   }
 }
 
