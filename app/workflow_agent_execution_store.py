@@ -13,7 +13,7 @@ _TERMINAL = frozenset({"DRY_RUN", "FAILED", "CANCELLED"})
 
 
 def ensure_workflow_agent_execution_schema(conn) -> None:
-    """Create the SQLite schema. PostgreSQL is managed by Alembic migration 0053."""
+    """Create the SQLite schema. PostgreSQL is managed by Alembic migrations."""
     with conn() as c:
         c.execute("""
             CREATE TABLE IF NOT EXISTS workflow_agent_executions (
