@@ -42,13 +42,13 @@ def test_workflow_run_persists_stage_snapshot_and_rework_history():
         db, tenant_id="tenant-a", project_id="p1", task_id="t1",
         from_stage="IMPLEMENT", to_stage="TEST", actor_member_id="m2",
         actor_type="MEMBER", comment="提交测试", stages=stages,
-        stamp="2026-12-07T11:00:00+00:00",
+        stamp="2026-12-07T10:00:00+00:00",
     )
     third = record_workflow_transition(
         db, tenant_id="tenant-a", project_id="p1", task_id="t1",
         from_stage="TEST", to_stage="IMPLEMENT", actor_member_id="m2",
         actor_type="MEMBER", comment="测试失败，回退修复", stages=stages,
-        stamp="2026-12-07T12:00:00+00:00",
+        stamp="2026-12-07T10:00:00+00:00",
     )
     assert first == second == third
     run = db.execute("SELECT * FROM workflow_runs WHERE id=?", (first,)).fetchone()
@@ -306,3 +306,32 @@ def test_workflow_run_closes_on_cancel_and_reopen_starts_a_new_run_without_losin
     assert old_events==2
     assert [x["event_type"] for x in new_events]==["RUN_BASELINED","STAGE_TRANSITIONED"]
     assert [x["sequence_no"] for x in db.execute("SELECT sequence_no FROM workflow_run_events WHERE workflow_run_id=? ORDER BY sequence_no",(second,)).fetchall()]==[1,2]
+
+
+def test_workflow_run_event_sequence_backfills_legacy_sqlite_rows_in_insertion_order():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute("""CREATE TABLE workflow_run_events (
+        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, workflow_run_id TEXT NOT NULL,
+        project_id TEXT NOT NULL, task_id TEXT NOT NULL, event_type TEXT NOT NULL,
+        from_stage_key TEXT, to_stage_key TEXT NOT NULL, actor_member_id TEXT,
+        actor_type TEXT NOT NULL DEFAULT 'MEMBER', comment TEXT NOT NULL DEFAULT '',
+        stage_snapshot_json TEXT NOT NULL, created_at TEXT NOT NULL
+    )""")
+    stamp = "2026-12-07T10:00:00+00:00"
+    # Deliberately use IDs whose lexical order differs from their insertion order.
+    for event_id, event_type, stage in (
+        ("z-baseline", "RUN_BASELINED", "OPEN"),
+        ("a-first", "STAGE_TRANSITIONED", "IMPLEMENT"),
+        ("m-second", "STAGE_TRANSITIONED", "TEST"),
+    ):
+        db.execute("""INSERT INTO workflow_run_events
+            (id,tenant_id,workflow_run_id,project_id,task_id,event_type,to_stage_key,
+             stage_snapshot_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)""",
+            (event_id,"tenant-a","run-a","p1","t1",event_type,stage,"{}",stamp))
+    ensure_workflow_run_schema(lambda: db)
+    events = db.execute("SELECT id,sequence_no FROM workflow_run_events
+        WHERE workflow_run_id='run-a' ORDER BY sequence_no").fetchall()
+    assert [(row["id"], row["sequence_no"]) for row in events] == [
+        ("z-baseline", 1), ("a-first", 2), ("m-second", 3)
+    ]
