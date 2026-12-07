@@ -5032,3 +5032,7 @@ register_agent_collaboration_routes(
 
 from app.notification_governance_api import register_notification_governance_routes
 register_notification_governance_routes(app, conn, actor, now)
+from app.workflow_agent_execution_api import register_workflow_agent_execution_routes
+register_workflow_agent_execution_routes(
+    app, conn, actor, require_project_access, require_task_access,
+)
