@@ -14,6 +14,9 @@ class FakeApp:
     def get(self, path, **kwargs):
         return lambda fn: self.routes.setdefault(("GET", path), fn) or fn
 
+    def post(self, path, **kwargs):
+        return lambda fn: self.routes.setdefault(("POST", path), fn) or fn
+
 
 def test_workflow_run_list_and_event_history_are_paginated_and_tenant_scoped():
     db = sqlite3.connect(":memory:")
@@ -50,7 +53,7 @@ def test_workflow_run_list_and_event_history_are_paginated_and_tenant_scoped():
         if project_id != "p1":
             raise HTTPException(404, "Project not found")
 
-    register_workflow_run_routes(app, lambda: db, actor, require_project_access)
+    register_workflow_run_routes(app, lambda: db, actor, require_project_access, lambda: "2026-12-07T02:00:00Z")
     list_runs = app.routes[("GET","/api/v1/projects/{project_id}/workflow-runs")]
     detail = app.routes[("GET","/api/v1/projects/{project_id}/workflow-runs/{run_id}")]
     list_events = app.routes[("GET","/api/v1/projects/{project_id}/workflow-runs/{run_id}/events")]
@@ -86,3 +89,74 @@ def test_workflow_run_list_and_event_history_are_paginated_and_tenant_scoped():
         assert exc.status_code == 404
     else:
         raise AssertionError("cross-tenant Workflow Run access must be rejected")
+
+
+def test_workflow_run_termination_requires_project_manager_and_records_audit_event():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
+        CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL);
+        CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL);
+        INSERT INTO projects VALUES('p1','tenant-a');
+        INSERT INTO requirements VALUES('req1','p1','Requirement');
+        INSERT INTO tasks VALUES('task1','req1','Task');
+    """)
+    ensure_workflow_run_schema(lambda: db)
+    db.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+         started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)""",
+        ("run1","tenant-a","p1","task1","ACTIVE","BUILD",
+         json.dumps([{"key":"BUILD","name":"开发"}]),"2026-12-07T00:00:00Z","2026-12-07T01:00:00Z"))
+    db.commit()
+    current = {"id":"member1","actor_type":"MEMBER","tenant_id":"tenant-a","role":"member"}
+    app = FakeApp()
+
+    def actor(_authorization):
+        return dict(current)
+
+    def require_project_access(_c, project_id, _actor, write=False):
+        if project_id != "p1":
+            raise HTTPException(404, "Project not found")
+        if write and current["role"] not in ("owner","manager"):
+            raise HTTPException(403, "Project manager role required")
+
+    register_workflow_run_routes(app, lambda: db, actor, require_project_access,
+                                 lambda: "2026-12-07T02:00:00Z")
+    terminate = app.routes[("POST","/api/v1/projects/{project_id}/workflow-runs/{run_id}/terminate")]
+
+    try:
+        terminate("p1","run1",{"reason":"测试终止"},authorization="member")
+    except HTTPException as exc:
+        assert exc.status_code == 403
+    else:
+        raise AssertionError("ordinary project members cannot terminate Workflow Runs")
+
+    current["role"] = "manager"
+    result = terminate("p1","run1",{"reason":"确认该执行实例已无后续工作"},authorization="manager")
+    assert result["status"] == "CANCELLED"
+    run = db.execute("SELECT status,completed_at FROM workflow_runs WHERE id='run1'").fetchone()
+    assert run["status"] == "CANCELLED"
+    assert run["completed_at"] == "2026-12-07T02:00:00Z"
+    event = db.execute("""SELECT event_type,actor_member_id,actor_type,comment,sequence_no
+        FROM workflow_run_events WHERE workflow_run_id='run1' ORDER BY sequence_no DESC LIMIT 1""").fetchone()
+    assert dict(event) == {"event_type":"RUN_TERMINATED","actor_member_id":"member1",
+                           "actor_type":"MEMBER","comment":"确认该执行实例已无后续工作","sequence_no":1}
+    try:
+        terminate("p1","run1",{"reason":"重复终止"},authorization="manager")
+    except HTTPException as exc:
+        assert exc.status_code == 409
+    else:
+        raise AssertionError("terminal Workflow Runs cannot be terminated again")
+    try:
+        terminate("p1","missing",{"reason":"不存在"},authorization="manager")
+    except HTTPException as exc:
+        assert exc.status_code == 404
+    else:
+        raise AssertionError("unknown Workflow Run must be hidden")
+    try:
+        terminate("p1","run1",{"reason":" "},authorization="manager")
+    except HTTPException as exc:
+        assert exc.status_code == 422
+    else:
+        raise AssertionError("termination reason is mandatory")
