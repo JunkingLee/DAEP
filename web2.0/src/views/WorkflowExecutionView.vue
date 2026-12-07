@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { formatTime } from '../api';
-import { api, appState, showToast } from '../store/appStore';
+import { api, appState, isManager, showToast } from '../store/appStore';
 
 interface RunItem {
   id:string; task_id:string; task_title:string; requirement_id:string; requirement_title:string;
@@ -9,7 +9,7 @@ interface RunItem {
   started_at:string; updated_at:string; completed_at:string|null;
 }
 interface RunEvent {
-  id:string; event_type:string; from_stage_key:string|null; to_stage_key:string;
+  id:string; event_type:string; from_stage_key:string|null; to_stage_key:string; sequence_no?:number;
   actor_member_id:string|null; actor_type:string; comment:string;
   stage_snapshot:Record<string,unknown>; created_at:string;
 }
@@ -24,6 +24,8 @@ const runsTotal=ref(0);
 const runsHasMore=ref(false);
 const loadingMoreRuns=ref(false);
 const loadingOlderEvents=ref(false);
+const terminationReason=ref('');
+const terminating=ref(false);
 const selected=ref<RunDetail|null>(null);
 const statusFilter=ref('');
 const stageFilter=ref('');
@@ -89,6 +91,26 @@ async function loadOlderEvents(){
   }catch(e){showToast(e instanceof Error?e.message:'加载更早的执行事件失败','error');}
   finally{loadingOlderEvents.value=false;}
 }
+async function terminateRun(){
+  if(!selected.value||selected.value.status!=='ACTIVE'||!isManager.value||terminating.value)return;
+  if(!terminationReason.value.trim()){
+    showToast('请填写终止原因','error');
+    return;
+  }
+  terminating.value=true;
+  try{
+    await api<{id:string;status:'CANCELLED'}>(`/api/v1/projects/${projectId.value}/workflow-runs/${selected.value.id}/terminate`,{
+      method:'POST',body:JSON.stringify({reason:terminationReason.value.trim()})
+    });
+    const runId=selected.value.id;
+    terminationReason.value='';
+    showToast('Workflow Run 已人工终止，审计事件已记录','success');
+    await load();
+    const item=runs.value.find(run=>run.id===runId);
+    if(item)await openRun(item);
+  }catch(e){showToast(e instanceof Error?e.message:'终止 Workflow Run 失败','error');}
+  finally{terminating.value=false;}
+}
 async function openRun(run:RunItem){
   try{selected.value=await api<RunDetail>(`/api/v1/projects/${projectId.value}/workflow-runs/${run.id}`);}
   catch(e){showToast(e instanceof Error?e.message:'加载执行轨迹失败','error');}
@@ -130,7 +152,7 @@ onMounted(load);
         <button v-for="run in runs" :key="run.id" class="w-full text-left p-4 border-b border-light-outline-variant/70 hover:bg-light-surface-container-low"
           :class="selected?.id===run.id?'bg-light-primary/5':''" @click="openRun(run)">
           <div class="flex justify-between items-start gap-3"><div class="min-w-0"><p class="font-medium text-sm truncate">{{run.task_title}}</p><p class="text-xs text-light-on-surface-variant mt-1 truncate">{{run.requirement_title}} · {{run.task_id}}</p></div>
-            <span class="shrink-0 text-[11px] px-2 py-1 rounded-full" :class="run.status==='COMPLETED'?'bg-light-tertiary-container text-light-on-tertiary-container':run.status==='ACTIVE'?'bg-light-primary/10 text-light-primary':'bg-light-surface-container text-light-on-surface-variant'">{{run.status==='ACTIVE'?'执行中':run.status==='COMPLETED'?'已完成':'已取消'}}</span></div>
+            <span class="shrink-0 text-[11px] px-2 py-1 rounded-full" :title="run.status==='ACTIVE'?'ACTIVE仅表示Run尚未结束，不代表Agent正在运行或有心跳':'Workflow Run状态'" :class="run.status==='COMPLETED'?'bg-light-tertiary-container text-light-on-tertiary-container':run.status==='ACTIVE'?'bg-light-primary/10 text-light-primary':'bg-light-surface-container text-light-on-surface-variant'">{{run.status==='ACTIVE'?'未结束':run.status==='COMPLETED'?'已完成':'已取消'}}</span></div>
           <div class="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs"><span class="font-semibold text-light-primary">{{stageName(run.current_stage_key)}}</span><span class="text-light-on-surface-variant">开始 {{formatTime(run.started_at)}}</span><span class="text-light-on-surface-variant">更新 {{formatTime(run.updated_at)}}</span></div>
         </button>
         <div v-if="runsHasMore" class="p-3 border-t border-light-outline-variant text-center">
@@ -141,6 +163,12 @@ onMounted(load);
       <section class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4 min-h-64">
         <template v-if="selected">
           <div class="flex items-start justify-between gap-3"><div><p class="text-xs text-light-on-surface-variant">执行轨迹</p><h2 class="font-semibold mt-1">{{selected.task_title}}</h2><p class="text-xs text-light-on-surface-variant mt-1">Run {{selected.id}}</p></div><span class="text-xs text-light-primary">{{selectedStageName()}}</span></div>
+          <div v-if="selected.status==='ACTIVE'&&isManager" class="mt-4 rounded-lg border border-light-outline-variant p-3">
+            <p class="text-sm font-medium">人工终止执行</p>
+            <p class="text-xs text-light-on-surface-variant mt-1">仅结束当前 Workflow Run，不会修改 Task 状态。终止原因将写入不可变执行轨迹。</p>
+            <textarea v-model="terminationReason" rows="2" maxlength="1000" placeholder="填写终止原因（必填）" class="mt-3 w-full rounded-lg border border-light-outline-variant bg-transparent p-2 text-sm"></textarea>
+            <div class="mt-2 flex justify-end"><button class="h-9 px-3 rounded bg-light-error text-white text-sm disabled:opacity-50" :disabled="terminating||!terminationReason.trim()" @click="terminateRun">{{terminating?'正在终止…':'确认终止 Run'}}</button></div>
+          </div>
           <div class="mt-5 space-y-0">
             <div v-if="selected.events_has_more" class="pb-4">
               <button class="h-8 px-3 rounded border border-light-outline-variant text-xs" :disabled="loadingOlderEvents" @click="loadOlderEvents">{{loadingOlderEvents?'正在加载…':'加载更早的事件'}}</button>
@@ -148,7 +176,7 @@ onMounted(load);
             </div>
             <div v-for="(ev,index) in selected.events" :key="ev.id" class="relative pl-6 pb-5 last:pb-0">
               <span class="absolute left-[5px] top-1 w-2.5 h-2.5 rounded-full bg-light-primary"></span><span v-if="index!==selected.events.length-1" class="absolute left-[9px] top-4 bottom-0 border-l border-light-outline-variant"></span>
-              <p class="text-sm font-medium">{{ev.event_type==='RUN_STARTED'?'任务创建 · Workflow 启动':ev.event_type==='RUN_BASELINED'?'首次纳入执行追踪':ev.from_stage_key+' → '+ev.to_stage_key}}</p>
+              <p class="text-sm font-medium">{{ev.event_type==='RUN_STARTED'?'任务创建 · Workflow 启动':ev.event_type==='RUN_BASELINED'?'首次纳入执行追踪':ev.event_type==='RUN_TERMINATED'?'人工终止执行':ev.from_stage_key+' → '+ev.to_stage_key}}</p>
               <p class="text-xs text-light-on-surface-variant mt-1">{{formatTime(ev.created_at)}} · {{ev.actor_type==='AGENT'?'Agent':'Human / System'}} · {{ev.actor_member_id||'系统事件'}}</p>
               <p v-if="ev.comment" class="text-xs mt-1 text-light-on-surface-variant">{{ev.comment}}</p>
             </div>
