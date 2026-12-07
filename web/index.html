@@ -833,7 +833,6 @@ document.addEventListener('click',e=>{const button=e.target.closest?.('[data-act
 window.addEventListener('storage',event=>{if(event.key!==AUTH_STORAGE_KEY||event.newValue===token)return;authSessionSeq++;token=event.newValue||'';projectSelectionSeq++;taskOpenRequestSeq++;me=null;projects=[];users=[];memberCandidates=[];selectedProject='';selectedProjectRole='';selectedWorkFunction='';requirements=[];projectTasks=[];projectMembers=[];workflowConfig=null;gateConfig={};qualityPolicy={};projectHealthItems=[];projectHealthScore=null;projectAgents=[];projectDelegations=[];activeTaskDetail=null;taskCollabDrafts={};taskCollabDraftTaskId='';closeModal();$('app').classList.add('hidden');if(token){$('auth').classList.add('hidden');$('boot').classList.remove('hidden');restoreSession()}else{$('boot').classList.add('hidden');$('auth').classList.remove('hidden');$('authmsg').textContent='登录状态已在其他标签页变更，请重新登录'}});
 restoreSession();
 </script>
-<script src="/static/agents.js"></script>
 function renderWorkflowAgentExecutions(items, taskId){
  const rows=(items||[]).map(x=>{
   const dry=x.status==='DRY_RUN';
@@ -853,5 +852,7 @@ async function loadWorkflowAgentExecutionEvents(executionId, taskId){
  }catch(e){target.hidden=false;target.innerHTML='<div class="notice">'+esc(e?.message||'加载审计时间线失败')+'</div>'}
 }
 </script>
+<script src="/static/agents.js"></script>
+
 </body>
 </html>
