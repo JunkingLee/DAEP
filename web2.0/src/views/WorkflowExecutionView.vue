@@ -43,6 +43,8 @@ const stages=computed(()=>appState.workflow?.stages||[]);
 
 const stageName=(key:string)=>stages.value.find(s=>s.key===key)?.name||key;
 const workerLeaseLabel=(execution:AgentExecution)=>{
+  if(execution.worker_outcome==='SUCCEEDED')return 'Worker 已回报成功 · 待业务验收';
+  if(execution.worker_outcome==='FAILED')return 'Worker 已回报失败';
   if(!execution.worker_id||!execution.lease_expires_at)return '等待 Worker 领取';
   return new Date(execution.lease_expires_at).getTime()>Date.now()?'Worker 租约有效':'Worker 租约已过期';
 };
