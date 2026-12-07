@@ -165,8 +165,8 @@ def register_requirement_analysis_routes(app, conn, actor, require_project_acces
             if not row: raise HTTPException(404,"Requirement analysis not found")
             linked=c.execute("SELECT requirement_id FROM requirement_analysis_links WHERE analysis_id=?",(analysis_id,)).fetchone()
             if linked: raise HTTPException(409,detail={"message":"Formal Requirement already created","requirement_id":linked["requirement_id"]})
-            if row["status"] in ("APPROVED","CONVERTED","REJECTED"):
-                raise HTTPException(409,"Analysis has already received a final decision")
+            if row["status"] in ("APPROVED","CONVERTED","REJECTED","CHANGES_REQUESTED"):
+                raise HTTPException(409,"This analysis version has already received a decision; submit a new analysis version for another review")
             review_id="rqar_"+uuid.uuid4().hex[:16]
             requirement_id=None
             if body.decision=="APPROVE":

@@ -180,3 +180,21 @@ def test_new_task_run_starts_at_creation_and_transition_uses_configured_initial_
         (first,)).fetchone()
     assert transition["from_stage_key"] == "OPEN"
     assert transition["to_stage_key"] == "IMPLEMENT"
+
+
+
+def test_changes_requested_analysis_version_cannot_be_reapproved_without_resubmission():
+    db,current,routes=_analysis_api()
+    create=routes[("POST","/api/v1/projects/{project_id}/requirement-analyses")]
+    review=routes[("POST","/api/v1/projects/{project_id}/requirement-analyses/{analysis_id}/review")]
+    created=create("p1",RequirementAnalysisIn(title="需要补充的需求",description="分析尚不完整"),
+                   authorization="Bearer agent")
+    current.update({"id":"reviewer-1","actor_type":"MEMBER","agent_id":None,"role":"reviewer"})
+    returned=review("p1",created["id"],RequirementAnalysisReviewIn(
+        decision="CHANGES_REQUESTED",comment="请补充异常场景"),
+        authorization="Bearer reviewer")
+    assert returned["status"]=="CHANGES_REQUESTED"
+    with pytest.raises(HTTPException) as repeated:
+        review("p1",created["id"],RequirementAnalysisReviewIn(decision="APPROVE"),
+               authorization="Bearer reviewer")
+    assert repeated.value.status_code==409
