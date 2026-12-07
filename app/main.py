@@ -24,8 +24,12 @@ async def lifespan(app):
     yield
 
 app=FastAPI(title='DAEP Enterprise Platform API',version='1.0.0-rc9',description='Task-centric distributed agent engineering platform',lifespan=lifespan)
-WEB_DIR=os.path.join(os.path.dirname(os.path.dirname(__file__)),'web')
+ROOT_DIR=os.path.dirname(os.path.dirname(__file__))
+WEB_DIR=os.path.join(ROOT_DIR,'web')
+WEB2_DIST_DIR=os.path.join(ROOT_DIR,'web2.0','dist')
 app.mount('/static',StaticFiles(directory=WEB_DIR),name='static')
+if os.path.isdir(os.path.join(WEB2_DIST_DIR,'assets')):
+    app.mount('/v2/assets',StaticFiles(directory=os.path.join(WEB2_DIST_DIR,'assets')),name='web2-assets')
 app.add_middleware(CORSMiddleware,allow_origins=os.getenv('CORS_ORIGINS','http://localhost:3000').split(','),allow_credentials=False,allow_methods=['*'],allow_headers=['*'])
 @app.middleware('http')
 async def tenant_context(request, call_next):
@@ -651,7 +655,24 @@ def enqueue_member_notification(c, recipient_member_id, tenant_id, task_id, proj
     return message_id
 
 @app.get('/',include_in_schema=False)
-def dashboard(): return FileResponse(os.path.join(os.path.dirname(os.path.dirname(__file__)),'web','index.html'))
+def dashboard():
+    return FileResponse(os.path.join(WEB_DIR,'index.html'))
+
+@app.get('/v2',include_in_schema=False)
+def web2_root():
+    return RedirectResponse('/v2/')
+
+@app.get('/v2/',include_in_schema=False)
+def web2_index():
+    return FileResponse(os.path.join(WEB2_DIST_DIR,'index.html'))
+
+@app.get('/v2/{path:path}',include_in_schema=False)
+def web2_spa(path: str):
+    # Static assets are served by the mounted /v2/assets route above.
+    requested = os.path.abspath(os.path.join(WEB2_DIST_DIR,path))
+    if requested.startswith(os.path.abspath(WEB2_DIST_DIR)) and os.path.isfile(requested):
+        return FileResponse(requested)
+    return FileResponse(os.path.join(WEB2_DIST_DIR,'index.html'))
 def _oidc_discovery():
     issuer=os.getenv('DAEP_OIDC_ISSUER','').rstrip('/')
     if not issuer: raise HTTPException(503,'OIDC is not configured')
