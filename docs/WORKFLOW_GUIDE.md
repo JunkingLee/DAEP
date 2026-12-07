@@ -61,6 +61,18 @@ Workflow Designer 的阶段编辑器现在提供节点配置面板，可配置�
 
 面板只保存执行配置引用，不会直接运行 Agent、脚本、条件求值或子流程。执行器必须另行接入受控运行时。
  
+### Agent 节点执行记录与审计（Dry Run 阶段）
+
+执行计划现可写入独立的 Workflow Agent 执行记录表，并以独立事件表记录审计轨迹：
+
+- 每条记录绑定租户、项目、任务、Workflow Run、阶段、Profile、发起成员和幂等键。
+- 数据库以 `(tenant_id, idempotency_key)` 唯一约束保证重复请求复用同一条执行记录，不重复生成计划事件。
+- 状态从 `PLANNED` 进入 `DRY_RUN` 后不可重复转换；事件表只追加计划和 Dry Run 事件。
+- 查询必须同时指定租户 ID 与执行记录 ID；PostgreSQL 表启用并强制 RLS。
+- 仅保存经过白名单筛选的结果摘要和运行策略，不保存 Token、Prompt 或 Artifact 内容。
+
+当前这一层提供持久化仓储、SQLite 启动建表和 PostgreSQL Alembic 迁移（0053）。**尚未开放 HTTP 执行/查询 API，也未接入真实 Agent 调度**；Dry Run 仍不触发外部执行。执行查询 API、完整审计状态机和 Artifact 引用绑定将在后续阶段接入。
+
 ### Agent 节点受控执行基础（当前为 Dry Run）
 
 Agent 节点运行时第一阶段提供服务端受控 Profile Registry、执行计划校验和 Dry Run：
