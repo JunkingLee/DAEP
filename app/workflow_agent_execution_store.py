@@ -250,7 +250,7 @@ def heartbeat_execution_lease(c, *, tenant_id: str, execution_id: str,
     updated = c.execute(
         """UPDATE workflow_agent_executions
            SET heartbeat_at=?,lease_expires_at=?,updated_at=?
-           WHERE tenant_id=? AND id=? AND status='PLANNED'
+           WHERE tenant_id=? AND id=? AND status='PLANNED' AND worker_outcome IS NULL
              AND worker_id=? AND lease_token=? AND lease_expires_at>?""",
         (timestamp, lease_expires_at, timestamp, tenant_id, execution_id,
          worker_id, lease_token, timestamp),
