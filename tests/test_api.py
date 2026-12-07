@@ -6466,7 +6466,7 @@ def test_rc62_workflow_template_migration_adds_tenant_rls():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert '0052_rc62_workflow_templates (head)' in heads
+    assert '0053_rc63_workflow_agent_executions (head)' in heads
     migration=(root/'alembic/versions/0052_rc62_workflow_templates.py').read_text()
     for marker in [
         'down_revision = "0051_rc61_agent_identity_scope"',
