@@ -351,12 +351,14 @@ def test_workflow_run_schema_enforces_one_active_run_per_task_and_refuses_legacy
         db.execute("""INSERT INTO workflow_runs
             (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
             VALUES('wfr_duplicate','tenant-a','p1','t-unique','ACTIVE','OPEN','[]','2026-12-07T09:02:00Z','2026-12-07T09:02:00Z')""")
-    # Simulate a pre-constraint database with duplicate ACTIVE rows. Startup must
-    # fail explicitly rather than silently discard or rewrite audit history.
+    # Persist the valid state first, then simulate legacy duplicate rows in a
+    # separate committed transaction. Startup's failure must not roll back history.
+    db.commit()
     db.execute("DROP INDEX idx_workflow_runs_one_active_task")
     db.execute("""INSERT INTO workflow_runs
         (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
         VALUES('wfr_legacy_duplicate','tenant-a','p1','t-unique','ACTIVE','OPEN','[]','2026-12-07T09:03:00Z','2026-12-07T09:03:00Z')""")
+    db.commit()
     with pytest.raises(RuntimeError,match="Multiple ACTIVE Workflow Runs"):
         ensure_workflow_run_schema(lambda:db)
     assert db.execute("SELECT COUNT(*) FROM workflow_runs WHERE task_id='t-unique' AND status='ACTIVE'").fetchone()[0]==2
