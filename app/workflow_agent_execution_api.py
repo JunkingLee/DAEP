@@ -45,6 +45,9 @@ def _public_execution(row: dict) -> dict:
         "lease_expires_at": row.get("lease_expires_at"),
         "heartbeat_at": row.get("heartbeat_at"),
         "attempt_count": row.get("attempt_count", 0),
+        "worker_outcome": row.get("worker_outcome"),
+        "worker_result": json.loads(row.get("worker_result_json") or "{}"),
+        "worker_finished_at": row.get("worker_finished_at"),
     }
 
 
@@ -139,7 +142,7 @@ def register_workflow_agent_execution_routes(
         with conn() as c:
             owner = c.execute(
                 """SELECT tenant_id FROM workflow_agent_executions
-                   WHERE id=? AND worker_id=? AND lease_token=?""",
+                   WHERE id=? AND worker_id=? AND lease_token=? AND worker_outcome IS NULL""",
                 (execution_id, worker_id, lease_token),
             ).fetchone()
             if not owner:
@@ -147,6 +150,43 @@ def register_workflow_agent_execution_routes(
             result = heartbeat_execution_lease(c, tenant_id=owner["tenant_id"], execution_id=execution_id,
                 worker_id=worker_id, lease_token=lease_token, timestamp=stamp,
                 lease_expires_at=_lease_expiry(stamp, lease_seconds))
+            if result is None:
+                raise HTTPException(409, "Execution lease is missing, expired, or owned by another Worker")
+        return result
+
+
+    @app.post("/internal/v1/workflow-agent-executions/{execution_id}/result")
+    def report_workflow_agent_execution_result(
+        execution_id: str, payload: dict = Body(default={}), authorization: str = Header(None)
+    ):
+        if require_worker is None:
+            raise HTTPException(503, "Worker execution protocol is not configured")
+        require_worker(authorization)
+        worker_id = str(payload.get("worker_id") or "").strip()
+        lease_token = str(payload.get("lease_token") or "").strip()
+        outcome = str(payload.get("outcome") or "").strip().upper()
+        summary = str(payload.get("summary") or "").strip()
+        if not worker_id or len(worker_id) > 128 or not lease_token or len(lease_token) > 128:
+            raise HTTPException(422, "worker_id and lease_token are required")
+        if outcome not in ("SUCCEEDED", "FAILED"):
+            raise HTTPException(422, "outcome must be SUCCEEDED or FAILED")
+        if not summary or len(summary) > 2000:
+            raise HTTPException(422, "summary is required and must be at most 2000 characters")
+        from app.workflow_agent_execution_store import report_execution_result
+        stamp = _stamp()
+        with conn() as c:
+            owner = c.execute(
+                """SELECT tenant_id FROM workflow_agent_executions
+                   WHERE id=? AND worker_id=? AND lease_token=?""",
+                (execution_id, worker_id, lease_token),
+            ).fetchone()
+            if not owner:
+                raise HTTPException(409, "Execution lease is missing, expired, or owned by another Worker")
+            result = report_execution_result(
+                c, tenant_id=owner["tenant_id"], execution_id=execution_id,
+                worker_id=worker_id, lease_token=lease_token, outcome=outcome,
+                summary=summary, timestamp=stamp,
+            )
             if result is None:
                 raise HTTPException(409, "Execution lease is missing, expired, or owned by another Worker")
         return result
