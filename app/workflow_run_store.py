@@ -95,14 +95,14 @@ def record_workflow_transition(c, *, tenant_id, project_id, task_id, from_stage,
         ("wfre_" + uuid.uuid4().hex[:16], tenant_id, run_id, project_id, task_id,
          "STAGE_TRANSITIONED", from_stage, to_stage, actor_member_id, actor_type,
          comment or "", json.dumps(target, ensure_ascii=False), stamp))
-    status = "COMPLETED" if to_stage == "DONE" else "ACTIVE"
-    completed_at = stamp if status == "COMPLETED" else None
-    if completed_at:
-        c.execute("""UPDATE workflow_runs SET current_stage_key=?,status=?,updated_at=?,completed_at=?
-            WHERE tenant_id=? AND id=?""",
-            (to_stage,status,stamp,completed_at,tenant_id,run_id))
+    if to_stage == "DONE":
+        status = "COMPLETED"
+    elif to_stage in ("CANCELLED", "CLOSED", "ARCHIVED"):
+        status = "CANCELLED"
     else:
-        c.execute("""UPDATE workflow_runs SET current_stage_key=?,status=?,updated_at=?
-            WHERE tenant_id=? AND id=?""",
-            (to_stage,status,stamp,tenant_id,run_id))
+        status = "ACTIVE"
+    completed_at = stamp if status in ("COMPLETED", "CANCELLED") else None
+    c.execute("""UPDATE workflow_runs SET current_stage_key=?,status=?,updated_at=?,completed_at=?
+        WHERE tenant_id=? AND id=?""",
+        (to_stage,status,stamp,completed_at,tenant_id,run_id))
     return run_id
