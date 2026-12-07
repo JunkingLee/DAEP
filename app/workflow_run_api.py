@@ -80,13 +80,45 @@ def register_workflow_run_routes(app, conn, actor, require_project_access):
             if not row: raise HTTPException(404,"Workflow Run not found")
             data = dict(row)
             data["workflow_snapshot"] = json.loads(data.pop("workflow_snapshot_json") or "[]")
+            event_total = c.execute("""SELECT COUNT(*) AS n FROM workflow_run_events
+                WHERE tenant_id=? AND project_id=? AND workflow_run_id=?""",
+                (tenant_id,project_id,run_id)).fetchone()["n"]
             events = c.execute("""SELECT id,event_type,from_stage_key,to_stage_key,actor_member_id,
                 actor_type,comment,stage_snapshot_json,created_at,sequence_no FROM workflow_run_events
-                WHERE tenant_id=? AND project_id=? AND workflow_run_id=? ORDER BY sequence_no,id""",
+                WHERE tenant_id=? AND project_id=? AND workflow_run_id=?
+                ORDER BY sequence_no DESC,id DESC LIMIT 50""",
                 (tenant_id,project_id,run_id)).fetchall()
             data["events"] = []
-            for event in events:
+            for event in reversed(events):
                 item = dict(event)
                 item["stage_snapshot"] = json.loads(item.pop("stage_snapshot_json") or "{}")
                 data["events"].append(item)
+            data["events_total"] = event_total
+            data["events_has_more"] = event_total > len(data["events"])
+            data["events_before_sequence"] = data["events"][0]["sequence_no"] if data["events"] else None
             return data
+
+    @app.get("/api/v1/projects/{project_id}/workflow-runs/{run_id}/events")
+    def list_workflow_run_events(project_id: str, run_id: str, before_sequence: int,
+                                 limit: int = 50, authorization: str = Header(None)):
+        if limit < 1 or limit > 100 or before_sequence < 1:
+            raise HTTPException(422, "Invalid event pagination")
+        with conn() as c:
+            _, tenant_id = project_context(c, project_id, authorization)
+            exists = c.execute("""SELECT 1 FROM workflow_runs
+                WHERE tenant_id=? AND project_id=? AND id=?""",
+                (tenant_id,project_id,run_id)).fetchone()
+            if not exists:
+                raise HTTPException(404,"Workflow Run not found")
+            rows = c.execute("""SELECT id,event_type,from_stage_key,to_stage_key,actor_member_id,
+                actor_type,comment,stage_snapshot_json,created_at,sequence_no
+                FROM workflow_run_events WHERE tenant_id=? AND project_id=? AND workflow_run_id=?
+                AND sequence_no<? ORDER BY sequence_no DESC,id DESC LIMIT ?""",
+                (tenant_id,project_id,run_id,before_sequence,limit)).fetchall()
+            items=[]
+            for event in reversed(rows):
+                item=dict(event)
+                item["stage_snapshot"]=json.loads(item.pop("stage_snapshot_json") or "{}")
+                items.append(item)
+            return {"items":items,"has_more":len(rows)==limit,
+                    "before_sequence":items[0]["sequence_no"] if items else None}
