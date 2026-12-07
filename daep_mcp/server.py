@@ -111,7 +111,8 @@ def revoke_agent_task_assignment(assignment_id: str, reason: str = '') -> dict:
 def submit_requirement_analysis(project_id: str, title: str, description: str,
                                 acceptance_criteria: list, business_context: str = '',
                                 scenarios: list = None, scope: list = None,
-                                risks: list = None, source_reference: str = '') -> dict:
+                                risks: list = None, source_reference: str = '',
+                                supersedes_analysis_id: str = '') -> dict:
     """Submit a structured Agent requirement analysis for Human review; this tool never approves or creates a formal Requirement."""
     if not project_id.strip(): raise ValueError('project_id is required')
     if not title.strip(): raise ValueError('title is required')
@@ -120,7 +121,8 @@ def submit_requirement_analysis(project_id: str, title: str, description: str,
     return call('POST',f'/api/v1/projects/{urllib.parse.quote(project_id,safe="")}/requirement-analyses',{
         'title':title,'description':description,'acceptance_criteria':acceptance_criteria,
         'business_context':business_context,'scenarios':scenarios or [],
-        'scope':scope or [],'risks':risks or [],'source_reference':source_reference})
+        'scope':scope or [],'risks':risks or [],'source_reference':source_reference,
+        'supersedes_analysis_id':supersedes_analysis_id or None})
 
 
 @mcp.tool()
