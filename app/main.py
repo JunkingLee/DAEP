@@ -492,6 +492,12 @@ def init():
         c.execute('CREATE INDEX IF NOT EXISTS idx_messages_tenant_seq ON messages(tenant_id,seq)')
         c.execute("INSERT OR IGNORE INTO project_members(project_id,member_id,role,joined_at) SELECT id,created_by,'owner',created_at FROM projects WHERE created_by IS NOT NULL")
         c.execute("INSERT OR IGNORE INTO project_members(project_id,member_id,role,joined_at) SELECT DISTINCT r.project_id,a.member_id,'member',t.created_at FROM assignments a JOIN tasks t ON t.id=a.task_id JOIN requirements r ON r.id=t.requirement_id")
+    # Keep direct init() callers (including maintenance scripts and tests) schema-complete.
+    from app.workflow_run_store import ensure_workflow_run_schema
+    from app.requirement_analysis_api import ensure_requirement_analysis_schema
+    ensure_workflow_run_schema(conn)
+    ensure_requirement_analysis_schema(conn)
+
 def hash_password(password):
     salt=secrets.token_bytes(16)
     digest=hashlib.pbkdf2_hmac('sha256',password.encode(),salt,310000)
