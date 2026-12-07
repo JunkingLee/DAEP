@@ -42,6 +42,36 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
             CREATE INDEX IF NOT EXISTS idx_workflow_agent_executions_task
             ON workflow_agent_executions(tenant_id, project_id, task_id, created_at DESC)
         """)
+        columns = {row["name"] for row in c.execute("PRAGMA table_info(workflow_agent_executions)").fetchall()}
+        for name, definition in (
+            ("worker_id", "TEXT"),
+            ("lease_token", "TEXT"),
+            ("lease_expires_at", "TEXT"),
+            ("heartbeat_at", "TEXT"),
+            ("attempt_count", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if name not in columns:
+                c.execute(f"ALTER TABLE workflow_agent_executions ADD COLUMN {name} {definition}")
+        c.execute("""
+            CREATE INDEX IF NOT EXISTS idx_workflow_agent_executions_worker_lease
+            ON workflow_agent_executions(status, lease_expires_at, created_at)
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS workflow_agent_execution_worker_events (
+                id TEXT PRIMARY KEY,
+                execution_id TEXT NOT NULL,
+                tenant_id TEXT NOT NULL,
+                worker_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(execution_id) REFERENCES workflow_agent_executions(id)
+            )
+        """)
+        c.execute("""
+            CREATE INDEX IF NOT EXISTS idx_workflow_agent_worker_events_execution
+            ON workflow_agent_execution_worker_events(tenant_id, execution_id, created_at)
+        """)
         c.execute("""
             CREATE TABLE IF NOT EXISTS workflow_agent_execution_events (
                 id TEXT PRIMARY KEY,
@@ -128,6 +158,82 @@ def complete_dry_run(c, *, tenant_id: str, execution_id: str,
     ).fetchone()
     if not row:
         raise LookupError("execution record not found")
+    return dict(row)
+
+
+def _worker_event(c, execution_id: str, tenant_id: str, worker_id: str,
+                  event_type: str, payload: dict[str, Any], timestamp: str) -> None:
+    c.execute(
+        """INSERT INTO workflow_agent_execution_worker_events
+           (id,execution_id,tenant_id,worker_id,event_type,payload_json,created_at)
+           VALUES(?,?,?,?,?,?,?)""",
+        (f"wfaw_evt_{uuid.uuid4().hex}", execution_id, tenant_id, worker_id,
+         event_type, json.dumps(payload, sort_keys=True, separators=(",", ":")), timestamp),
+    )
+
+
+def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
+                            timestamp: str, lease_expires_at: str) -> list[dict[str, Any]]:
+    """Atomically lease available PLANNED executions; never dispatch an Agent."""
+    rows = c.execute(
+        """SELECT id,tenant_id FROM workflow_agent_executions
+           WHERE status='PLANNED'
+             AND (lease_expires_at IS NULL OR lease_expires_at<=?)
+           ORDER BY created_at,id LIMIT ?""",
+        (timestamp, limit),
+    ).fetchall()
+    claimed = []
+    for candidate in rows:
+        token = uuid.uuid4().hex
+        updated = c.execute(
+            """UPDATE workflow_agent_executions
+               SET worker_id=?,lease_token=?,lease_expires_at=?,heartbeat_at=?,
+                   attempt_count=attempt_count+1,updated_at=?
+               WHERE id=? AND tenant_id=? AND status='PLANNED'
+                 AND (lease_expires_at IS NULL OR lease_expires_at<=?)""",
+            (worker_id, token, lease_expires_at, timestamp, timestamp,
+             candidate["id"], candidate["tenant_id"], timestamp),
+        )
+        if updated.rowcount != 1:
+            continue
+        row = c.execute(
+            """SELECT id,tenant_id,project_id,task_id,workflow_run_id,stage_key,
+                      profile_key,status,timeout_seconds,max_retries,retry_delay_seconds,
+                      attempt_count,worker_id,lease_expires_at,heartbeat_at,created_at,updated_at
+               FROM workflow_agent_executions WHERE id=? AND tenant_id=?""",
+            (candidate["id"], candidate["tenant_id"]),
+        ).fetchone()
+        _worker_event(c, row["id"], row["tenant_id"], worker_id,
+                      "workflow.agent_execution.lease_claimed",
+                      {"attempt_count": row["attempt_count"], "lease_expires_at": lease_expires_at},
+                      timestamp)
+        claimed.append(dict(row))
+    return claimed
+
+
+def heartbeat_execution_lease(c, *, tenant_id: str, execution_id: str,
+                              worker_id: str, lease_token: str, timestamp: str,
+                              lease_expires_at: str) -> dict[str, Any] | None:
+    """Renew only a live lease owned by the presenting Worker."""
+    updated = c.execute(
+        """UPDATE workflow_agent_executions
+           SET heartbeat_at=?,lease_expires_at=?,updated_at=?
+           WHERE tenant_id=? AND id=? AND status='PLANNED'
+             AND worker_id=? AND lease_token=? AND lease_expires_at>?""",
+        (timestamp, lease_expires_at, timestamp, tenant_id, execution_id,
+         worker_id, lease_token, timestamp),
+    )
+    if updated.rowcount != 1:
+        return None
+    row = c.execute(
+        """SELECT id,tenant_id,project_id,task_id,workflow_run_id,status,
+                  worker_id,lease_expires_at,heartbeat_at,attempt_count,updated_at
+           FROM workflow_agent_executions WHERE tenant_id=? AND id=?""",
+        (tenant_id, execution_id),
+    ).fetchone()
+    _worker_event(c, execution_id, tenant_id, worker_id,
+                  "workflow.agent_execution.heartbeat",
+                  {"lease_expires_at": lease_expires_at}, timestamp)
     return dict(row)
 
 
