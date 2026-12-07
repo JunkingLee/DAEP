@@ -215,3 +215,61 @@ def test_requirement_analysis_list_qualifies_join_filters_and_returns_formal_lin
     assert result["items"][0]["id"]==created["id"]
     assert result["items"][0]["requirement_id"]
     assert result["items"][0]["status"]=="CONVERTED"
+
+
+
+def test_requirement_analysis_revisions_form_a_single_auditable_lineage():
+    db,current,routes=_analysis_api()
+    create=routes[("POST","/api/v1/projects/{project_id}/requirement-analyses")]
+    review=routes[("POST","/api/v1/projects/{project_id}/requirement-analyses/{analysis_id}/review")]
+    first=create("p1",RequirementAnalysisIn(title="订单查询",description="初版分析"),
+                 authorization="Bearer agent")
+    current.update({"id":"reviewer-1","actor_type":"MEMBER","agent_id":None,"role":"reviewer"})
+    review("p1",first["id"],RequirementAnalysisReviewIn(
+        decision="CHANGES_REQUESTED",comment="补充权限和异常场景"),
+        authorization="Bearer reviewer")
+    current.update({"id":"agent-owner","actor_type":"AGENT","agent_id":"agent-1"})
+    second=create("p1",RequirementAnalysisIn(
+        title="订单查询",description="补充权限和异常场景后的分析",
+        supersedes_analysis_id=first["id"],acceptance_criteria=["权限隔离","异常可追踪"]),
+        authorization="Bearer agent")
+    assert second["version"]==2
+    assert second["root_analysis_id"]==first["id"]
+    assert second["supersedes_analysis_id"]==first["id"]
+    row=db.execute("SELECT * FROM requirement_analyses WHERE id=?",(second["id"],)).fetchone()
+    assert row["version"]==2
+    assert row["root_analysis_id"]==first["id"]
+    current.update({"id":"reviewer-1","actor_type":"MEMBER","agent_id":None,"role":"reviewer"})
+    approved=review("p1",second["id"],RequirementAnalysisReviewIn(decision="APPROVE"),
+                    authorization="Bearer reviewer")
+    assert approved["status"]=="CONVERTED"
+    assert db.execute("SELECT analysis_version FROM requirement_analysis_links WHERE analysis_id=?",
+                      (second["id"],)).fetchone()["analysis_version"]==2
+    detail=routes[("GET","/api/v1/projects/{project_id}/requirement-analyses/{analysis_id}")](
+        "p1",second["id"],authorization="Bearer reviewer")
+    assert detail["version"]==2
+    assert detail["root_analysis_id"]==first["id"]
+    assert detail["supersedes_analysis_id"]==first["id"]
+    assert detail["reviews"][0]["analysis_version"]==2
+
+
+def test_requirement_analysis_revision_requires_changes_requested_parent_and_is_single_successor():
+    db,current,routes=_analysis_api()
+    create=routes[("POST","/api/v1/projects/{project_id}/requirement-analyses")]
+    first=create("p1",RequirementAnalysisIn(title="需求",description="分析"),authorization="Bearer agent")
+    with pytest.raises(HTTPException) as invalid_parent:
+        create("p1",RequirementAnalysisIn(title="需求",description="修改",supersedes_analysis_id=first["id"]),
+               authorization="Bearer agent")
+    assert invalid_parent.value.status_code==409
+    current.update({"id":"reviewer-1","actor_type":"MEMBER","agent_id":None,"role":"reviewer"})
+    review=routes[("POST","/api/v1/projects/{project_id}/requirement-analyses/{analysis_id}/review")]
+    review("p1",first["id"],RequirementAnalysisReviewIn(decision="CHANGES_REQUESTED"),
+           authorization="Bearer reviewer")
+    current.update({"id":"agent-owner","actor_type":"AGENT","agent_id":"agent-1"})
+    second=create("p1",RequirementAnalysisIn(title="需求",description="修改1",supersedes_analysis_id=first["id"]),
+                  authorization="Bearer agent")
+    with pytest.raises(HTTPException) as duplicate_successor:
+        create("p1",RequirementAnalysisIn(title="需求",description="修改2",supersedes_analysis_id=first["id"]),
+               authorization="Bearer agent")
+    assert duplicate_successor.value.status_code==409
+    assert second["version"]==2
