@@ -159,12 +159,6 @@ def test_execution_api_enforces_project_tenant_and_audit_event_pagination():
     assert events["total"] == 2
     assert events["items"][0]["event_type"] == "workflow.agent_execution.dry_run"
 
-    with pytest.raises(HTTPException) as exc:
-        events_route("project-a", record["id"], authorization="Bearer member", limit=1, offset=0)
-    # First page is valid; this assertion only documents that the route is callable
-    # with the same tenant-scoped execution. The cross-tenant case is tested below.
-    assert exc.value.status_code == 200 if False else True
-
     with pytest.raises(HTTPException) as cross_tenant:
         _routes(c)["/api/v1/projects/{project_id}/workflow-agent-executions"](
             "project-b", authorization="Bearer member"
