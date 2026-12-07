@@ -120,7 +120,7 @@ def register_requirement_analysis_routes(app, conn, actor, require_project_acces
                     raise HTTPException(422,"Unsupported analysis status")
                 clauses.append("a.status=?"); args.append(status)
             where=" AND ".join(clauses)
-            total=c.execute(f"SELECT COUNT(*) AS n FROM requirement_analyses WHERE {where}",tuple(args)).fetchone()["n"]
+            total=c.execute(f"SELECT COUNT(*) AS n FROM requirement_analyses a WHERE {where}",tuple(args)).fetchone()["n"]
             rows=c.execute(f"""SELECT a.*,l.requirement_id FROM requirement_analyses a
                 LEFT JOIN requirement_analysis_links l ON l.analysis_id=a.id
                 WHERE {where} ORDER BY a.created_at DESC,a.id LIMIT ? OFFSET ?""",
