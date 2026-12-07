@@ -108,7 +108,7 @@ function defaultNodeConfig(nodeType: WorkflowNodeType, stageKey = ''): WorkflowN
     outputs: [],
     agent_profile_key: null,
     script_registry_key: null,
-    condition_rules: [],
+    condition_rules: nodeType === 'CONDITION' ? [{ field: 'task.status', operator: 'eq', value: 'REVIEW' }] : [],
     condition_match: 'ALL',
     subworkflow_template_id: null,
     subworkflow_max_depth: 3,
@@ -385,6 +385,32 @@ function setStageSlaHours(stage: WorkflowStage, val: string) {
 
 async function saveWorkflow() {
   if (!appState.selectedProjectId || isProjectClosed.value) return;
+
+  for (const stage of wfStages.value) {
+    stage.node_config = normalizedStageNodeConfig(stage);
+    stage.node_config.node_type = stage.key === 'DONE' ? 'SYSTEM' : stage.node_type;
+    if (stage.node_config.node_type === 'AGENT' && !stage.node_config.agent_profile_key) {
+      selectedStageKey.value = stage.key;
+      showToast(`节点「${stage.name}」需要配置 Agent Profile Key`, 'error');
+      return;
+    }
+    if (stage.node_config.node_type === 'SCRIPT' && !stage.node_config.script_registry_key) {
+      selectedStageKey.value = stage.key;
+      showToast(`节点「${stage.name}」需要配置 Script Registry Key`, 'error');
+      return;
+    }
+    if (stage.node_config.node_type === 'CONDITION' && !stage.node_config.condition_rules.length) {
+      selectedStageKey.value = stage.key;
+      showToast(`节点「${stage.name}」至少需要一条条件规则`, 'error');
+      return;
+    }
+    if (stage.node_config.node_type === 'SUBWORKFLOW' && !stage.node_config.subworkflow_template_id) {
+      selectedStageKey.value = stage.key;
+      showToast(`节点「${stage.name}」需要配置子流程模板 ID`, 'error');
+      return;
+    }
+  }
+
   busy.value = true;
   try {
     await api(`/api/v1/projects/${appState.selectedProjectId}/workflow`, {
