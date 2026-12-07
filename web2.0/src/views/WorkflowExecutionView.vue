@@ -17,7 +17,7 @@ interface AgentExecution {
   id:string; workflow_run_id:string; task_id:string; stage_key:string; profile_key:string;
   status:'PLANNED'|'DRY_RUN'|'FAILED'|'CANCELLED'; created_at:string; updated_at:string;
   worker_id?:string|null; lease_expires_at?:string|null; heartbeat_at?:string|null; attempt_count?:number;
-  result:Record<string,unknown>;
+  result:Record<string,unknown>; worker_outcome?:'SUCCEEDED'|'FAILED'|null; worker_result?:Record<string,unknown>; worker_finished_at?:string|null;
 }
 interface RunDetail extends RunItem {
   workflow_snapshot:Array<Record<string,unknown>>;
@@ -204,18 +204,18 @@ onMounted(load);
           </div>
           <div class="mt-5 border-t border-light-outline-variant pt-4">
             <div class="flex items-center justify-between gap-2"><h3 class="text-sm font-semibold">关联 Agent 执行记录</h3><span class="text-xs text-light-on-surface-variant">{{selectedExecutions.length}} 条</span></div>
-            <p class="text-xs text-light-on-surface-variant mt-1">按 Workflow Run ID 关联。Dry Run 仅代表执行计划演练，不代表真实 Agent 已运行。</p>
+            <p class="text-xs text-light-on-surface-variant mt-1">按 Workflow Run ID 关联。Worker 回报成功仅代表 Worker 报告完成，不代表产物已通过业务验收；Dry Run 不代表真实 Agent 已运行。</p>
             <p v-if="loadingExecutions" class="text-xs text-light-on-surface-variant py-4">正在加载 Agent 执行记录…</p>
             <p v-else-if="!selectedExecutions.length" class="text-xs text-light-on-surface-variant py-4">该 Run 暂无关联的 Agent 执行记录。</p>
             <div v-else class="mt-3 space-y-2">
               <article v-for="execution in selectedExecutions" :key="execution.id" class="rounded-lg border border-light-outline-variant p-3">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <p class="text-sm font-medium">{{stageName(execution.stage_key)}} · {{execution.profile_key}}</p>
-                  <span class="text-[11px] px-2 py-1 rounded-full" :class="execution.status==='FAILED'?'bg-light-error-container text-light-error':execution.status==='PLANNED'?'bg-light-secondary-container text-light-on-secondary-container':'bg-light-surface-container text-light-on-surface-variant'">{{execution.status==='PLANNED'?'待执行（计划）':execution.status==='DRY_RUN'?'Dry Run（演练）':execution.status==='FAILED'?'执行失败':'已取消'}}</span>
+                  <span class="text-[11px] px-2 py-1 rounded-full" :class="execution.status==='FAILED'?'bg-light-error-container text-light-error':execution.status==='PLANNED'?'bg-light-secondary-container text-light-on-secondary-container':'bg-light-surface-container text-light-on-surface-variant'">{{execution.worker_outcome==='SUCCEEDED'?'Worker 已完成（待验收）':execution.status==='PLANNED'?'待执行（计划）':execution.status==='DRY_RUN'?'Dry Run（演练）':execution.status==='FAILED'?'执行失败':'已取消'}}</span>
                 </div>
                 <p class="text-[11px] text-light-on-surface-variant mt-2">Execution {{execution.id}} · 创建 {{formatTime(execution.created_at)}} · 更新 {{formatTime(execution.updated_at)}}</p>
                 <p class="text-[11px] text-light-on-surface-variant mt-1">{{workerLeaseLabel(execution)}}<span v-if="execution.worker_id"> · {{execution.worker_id}}</span><span v-if="execution.attempt_count"> · 领取次数 {{execution.attempt_count}}</span><span v-if="execution.heartbeat_at"> · 心跳 {{formatTime(execution.heartbeat_at)}}</span></p>
-                <p v-if="typeof execution.result?.message==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.result.message}}</p>
+                <p v-if="typeof execution.worker_result?.summary==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.worker_result.summary}}</p>\n                <p v-else-if="typeof execution.result?.message==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.result.message}}</p>
               </article>
             </div>
           </div>
