@@ -33,7 +33,7 @@ def _setup():
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row
     c.execute(
-        "CREATE TABLE projects(id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, status TEXT NOT NULL)"
+        "CREATE TABLE projects(id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, status TEXT NOT NULL, name TEXT NOT NULL DEFAULT 'Project A')"
     )
     c.execute(
         """CREATE TABLE requirements(
