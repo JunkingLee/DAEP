@@ -849,12 +849,25 @@ def register_workflow_agent_execution_routes(
         current = _member_actor(authorization)
         status = str(payload.get("status") or "").strip().upper()
         note = str(payload.get("note") or "").strip()
+        root_cause_category = str(payload.get("root_cause_category") or "").strip().upper()
+        root_cause_note = str(payload.get("root_cause_note") or "").strip()
+        corrective_action = str(payload.get("corrective_action") or "").strip()
+        feedback_stage_key = str(payload.get("feedback_stage_key") or "").strip()
+        allowed_root_causes = {
+            "REQUIREMENT", "DESIGN", "DEVELOPMENT", "TESTING",
+            "DEPLOYMENT", "ENVIRONMENT", "AGENT_RUNTIME", "PROCESS", "OTHER",
+        }
         if status not in ("IN_PROGRESS", "RESOLVED"):
             raise HTTPException(422, "status must be IN_PROGRESS or RESOLVED")
-        if status == "RESOLVED" and not note:
-            raise HTTPException(422, "A resolution note is required")
-        if len(note) > 2000:
-            raise HTTPException(422, "note must be at most 2000 characters")
+        if status == "RESOLVED":
+            if not note or not corrective_action or not root_cause_note:
+                raise HTTPException(422, "Resolution note, root cause and corrective action are required")
+            if root_cause_category not in allowed_root_causes:
+                raise HTTPException(422, "A valid root cause category is required")
+        if len(note) > 2000 or len(root_cause_note) > 2000 or len(corrective_action) > 2000:
+            raise HTTPException(422, "Resolution fields must be at most 2000 characters")
+        if len(feedback_stage_key) > 120:
+            raise HTTPException(422, "feedback_stage_key must be at most 120 characters")
         stamp = _stamp()
         with conn() as c:
             project = _project_context(c, project_id, current)
@@ -892,9 +905,15 @@ def register_workflow_agent_execution_routes(
                        intervention_acknowledged_at=COALESCE(intervention_acknowledged_at,?),
                        intervention_resolved_at=?,
                        intervention_resolution_note=CASE WHEN ?='RESOLVED' THEN ? ELSE intervention_resolution_note END,
+                       intervention_root_cause_category=CASE WHEN ?='RESOLVED' THEN ? ELSE intervention_root_cause_category END,
+                       intervention_root_cause_note=CASE WHEN ?='RESOLVED' THEN ? ELSE intervention_root_cause_note END,
+                       intervention_corrective_action=CASE WHEN ?='RESOLVED' THEN ? ELSE intervention_corrective_action END,
+                       intervention_feedback_stage_key=CASE WHEN ?='RESOLVED' THEN ? ELSE intervention_feedback_stage_key END,
                        updated_at=?
                    WHERE id=? AND tenant_id=? AND project_id=?""",
-                (status, acknowledged_at, resolved_at, status, note or None, stamp,
+                (status, acknowledged_at, resolved_at, status, note or None,
+                 status, root_cause_category or None, status, root_cause_note or None,
+                 status, corrective_action or None, status, feedback_stage_key or None, stamp,
                  execution_id, project["tenant_id"], project_id),
             )
             event_id = "wfaevt_" + uuid.uuid4().hex
@@ -906,11 +925,21 @@ def register_workflow_agent_execution_routes(
                    (id,execution_id,tenant_id,event_type,actor_member_id,payload_json,created_at)
                    VALUES(?,?,?,?,?,?,?)""",
                 (event_id, execution_id, project["tenant_id"], event_type, current["id"],
-                 json.dumps({"status": status, "note": note}, sort_keys=True, separators=(",", ":")), stamp),
+                 json.dumps({
+                     "status": status, "note": note,
+                     "root_cause_category": root_cause_category or None,
+                     "root_cause_note": root_cause_note or None,
+                     "corrective_action": corrective_action or None,
+                     "feedback_stage_key": feedback_stage_key or None,
+                 }, sort_keys=True, separators=(",", ":")), stamp),
             )
         return {"execution_id": execution_id, "intervention_status": status,
                 "acknowledged_at": acknowledged_at or stamp if status == "IN_PROGRESS" else None,
-                "resolved_at": resolved_at, "resolution_note": note or None}
+                "resolved_at": resolved_at, "resolution_note": note or None,
+                "root_cause_category": root_cause_category or None,
+                "root_cause_note": root_cause_note or None,
+                "corrective_action": corrective_action or None,
+                "feedback_stage_key": feedback_stage_key or None}
 
     @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/intervention-metrics")
     def get_workflow_intervention_metrics(project_id: str, authorization: str = Header(None)):
