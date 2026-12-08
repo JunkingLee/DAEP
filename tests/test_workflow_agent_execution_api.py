@@ -610,3 +610,73 @@ def test_orchestrator_agent_execution_planning_is_idempotent_and_validates_profi
         create_or_get_orchestrated_execution(
             c, **{**args, "stage_key": "INVALID", "profile_key": ""}
         )
+
+
+def test_worker_reported_failure_schedules_bounded_retry_after_delay():
+    from dataclasses import replace
+
+    c = _setup()
+    plan = replace(_plan(), max_retries=1, retry_delay_seconds=15,
+                   idempotency_key="wfagent_bounded_failure_retry")
+    original, _ = create_or_get_execution(c, plan, "2026-12-07T00:00:00+00:00")
+    stamps = iter([
+        "2026-12-07T10:00:00+00:00",
+        "2026-12-07T10:00:01+00:00",
+        "2026-12-07T10:00:10+00:00",
+        "2026-12-07T10:00:16+00:00",
+        "2026-12-07T10:00:17+00:00",
+    ])
+
+    def require_worker(authorization):
+        if authorization != "Bearer worker-secret":
+            raise HTTPException(401, "invalid worker")
+
+    routes = _routes(c, require_worker=require_worker, now=lambda: next(stamps))
+    claim = routes["/internal/v1/workflow-agent-executions/claim"]
+    report = routes["/internal/v1/workflow-agent-executions/{execution_id}/result"]
+
+    first = claim({"worker_id": "worker-a", "limit": 1, "lease_seconds": 60},
+                  authorization="Bearer worker-secret")["items"][0]
+    failed = report(original["id"], {
+        "worker_id": "worker-a", "lease_token": first["lease_token"],
+        "outcome": "FAILED", "summary": "Agent Runtime returned a failure",
+    }, authorization="Bearer worker-secret")
+
+    scheduled = failed["retry_execution"]
+    assert scheduled["created"] is True
+    assert scheduled["available_at"] == "2026-12-07T10:00:16+00:00"
+    child = c.execute(
+        """SELECT id,status,attempt_count,max_retries,retry_of_execution_id,
+                  available_at,superseded_by_execution_id
+           FROM workflow_agent_executions WHERE id=?""",
+        (scheduled["id"],),
+    ).fetchone()
+    assert child["status"] == "PLANNED"
+    assert child["attempt_count"] == 1
+    assert child["max_retries"] == 1
+    assert child["retry_of_execution_id"] == original["id"]
+    assert child["available_at"] == scheduled["available_at"]
+    assert child["superseded_by_execution_id"] is None
+    assert c.execute(
+        "SELECT superseded_by_execution_id FROM workflow_agent_executions WHERE id=?",
+        (original["id"],),
+    ).fetchone()[0] == child["id"]
+
+    # The retry is not claimable before retry_delay_seconds has elapsed.
+    early = claim({"worker_id": "worker-b", "limit": 1, "lease_seconds": 60},
+                  authorization="Bearer worker-secret")
+    assert early["count"] == 0
+
+    retry_lease = claim({"worker_id": "worker-b", "limit": 1, "lease_seconds": 60},
+                        authorization="Bearer worker-secret")["items"][0]
+    assert retry_lease["id"] == child["id"]
+    assert retry_lease["attempt_count"] == 2
+    exhausted = report(child["id"], {
+        "worker_id": "worker-b", "lease_token": retry_lease["lease_token"],
+        "outcome": "FAILED", "summary": "Retry also failed",
+    }, authorization="Bearer worker-secret")
+    assert exhausted["retry_execution"] is None
+    assert c.execute(
+        "SELECT COUNT(*) FROM workflow_agent_executions WHERE retry_of_execution_id=?",
+        (child["id"],),
+    ).fetchone()[0] == 0
