@@ -37,12 +37,23 @@ def _setup():
     )
     c.execute(
         """CREATE TABLE requirements(
-            id TEXT PRIMARY KEY, project_id TEXT NOT NULL
+            id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT 'Requirement',
+            description TEXT NOT NULL DEFAULT '',
+            acceptance_criteria TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'OPEN',
+            created_at TEXT NOT NULL DEFAULT '2026-12-07T00:00:00+00:00'
         )"""
     )
     c.execute(
         """CREATE TABLE tasks(
-            id TEXT PRIMARY KEY, requirement_id TEXT NOT NULL
+            id TEXT PRIMARY KEY, requirement_id TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT 'Task',
+            description TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'READY',
+            progress INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT '2026-12-07T00:00:00+00:00',
+            updated_at TEXT NOT NULL DEFAULT '2026-12-07T00:00:00+00:00'
         )"""
     )
     c.execute(
