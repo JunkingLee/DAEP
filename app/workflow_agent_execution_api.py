@@ -577,7 +577,7 @@ def register_workflow_agent_execution_routes(
             args = (tenant_id, project_id)
             counts = c.execute(
                 f"""SELECT
-                    SUM(CASE WHEN status='PLANNED' AND worker_outcome IS NULL
+                    SUM(CASE WHEN status='PLANNED' AND worker_outcome IS NULL AND worker_id IS NULL
                         AND (lease_expires_at IS NULL OR lease_expires_at<=?)
                         AND (available_at IS NULL OR available_at<=?) THEN 1 ELSE 0 END) AS queued,
                     SUM(CASE WHEN status='PLANNED' AND worker_outcome IS NULL
@@ -612,6 +612,7 @@ def register_workflow_agent_execution_routes(
                    LEFT JOIN tasks t ON t.id=e.task_id
                    WHERE e.tenant_id=? AND e.project_id=? AND e.status='PLANNED'
                      AND e.worker_outcome IS NULL
+                     AND e.worker_id IS NULL
                      AND (e.lease_expires_at IS NULL OR e.lease_expires_at<=?)
                      AND (e.available_at IS NULL OR e.available_at<=?)
                    ORDER BY e.created_at,e.id LIMIT ?""",
