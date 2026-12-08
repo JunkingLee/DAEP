@@ -17,7 +17,7 @@ interface AgentExecution {
   id:string; workflow_run_id:string; task_id:string; stage_key:string; profile_key:string;
   status:'PLANNED'|'DRY_RUN'|'FAILED'|'CANCELLED'; created_at:string; updated_at:string;
   worker_id?:string|null; lease_expires_at?:string|null; heartbeat_at?:string|null; attempt_count?:number;
-  result:Record<string,unknown>; worker_outcome?:'SUCCEEDED'|'FAILED'|null; worker_result?:Record<string,unknown>; worker_finished_at?:string|null; artifacts?:Array<Record<string,unknown>>;
+  result:Record<string,unknown>; worker_outcome?:'SUCCEEDED'|'FAILED'|null; worker_result?:Record<string,unknown>; worker_finished_at?:string|null; retry_of_execution_id?:string|null; superseded_by_execution_id?:string|null; artifacts?:Array<Record<string,unknown>>;
 }
 interface RunDetail extends RunItem {
   workflow_snapshot:Array<Record<string,unknown>>;
@@ -34,6 +34,7 @@ const terminationReason=ref('');
 const terminating=ref(false);
 const artifactReviewComment=ref('');
 const reviewingArtifactId=ref('');
+const retryingExecutionId=ref('');
 const selected=ref<RunDetail|null>(null);
 const selectedExecutions=ref<AgentExecution[]>([]);
 const loadingExecutions=ref(false);
@@ -146,6 +147,19 @@ async function reviewAgentArtifact(execution:AgentExecution,artifact:Record<stri
   }catch(e){showToast(e instanceof Error?e.message:'审核 Agent 交付物失败','error');}
   finally{reviewingArtifactId.value='';}
 }
+async function retryAgentExecution(execution:AgentExecution){
+  if(!projectId.value||retryingExecutionId.value||!execution.id||execution.superseded_by_execution_id)return;
+  retryingExecutionId.value=execution.id;
+  try{
+    const result=await api<{execution:AgentExecution}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${execution.id}/retry`,{
+      method:'POST',body:JSON.stringify({reason:'根据交付物审核意见进行返工'})
+    });
+    showToast('已创建新的 Agent 返工执行，旧执行和交付物已保留','success');
+    const run=runs.value.find(item=>item.id===selected.value?.id);
+    if(run)await openRun(run);
+  }catch(e){showToast(e instanceof Error?e.message:'创建 Agent 返工执行失败','error');}
+  finally{retryingExecutionId.value='';}
+}
 async function openRun(run:RunItem){
   const runId=run.id;
   loadingExecutions.value=true;
@@ -240,6 +254,16 @@ onMounted(load);
                 <p class="text-[11px] text-light-on-surface-variant mt-1">{{workerLeaseLabel(execution)}}<span v-if="execution.worker_id"> · {{execution.worker_id}}</span><span v-if="execution.attempt_count"> · 领取次数 {{execution.attempt_count}}</span><span v-if="execution.heartbeat_at"> · 心跳 {{formatTime(execution.heartbeat_at)}}</span></p>
                 <p v-if="typeof execution.worker_result?.summary==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.worker_result.summary}}</p>
                 <p v-else-if="typeof execution.result?.message==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.result.message}}</p>
+                <div v-if="execution.retry_of_execution_id||execution.superseded_by_execution_id" class="mt-2 text-[11px] text-light-on-surface-variant">
+                  <span v-if="execution.retry_of_execution_id">返工自执行：{{execution.retry_of_execution_id}}</span>
+                  <span v-if="execution.superseded_by_execution_id"> · 已由新执行 {{execution.superseded_by_execution_id}} 替代</span>
+                </div>
+                <div v-if="execution.artifacts?.some(a=>a.review_status==='REJECTED')&&!execution.superseded_by_execution_id&&(isManager||isReviewer)" class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-light-error/30 p-2">
+                  <span class="text-xs text-light-error">存在被驳回的交付物，需要 Agent 返工</span>
+                  <button class="h-8 px-3 rounded bg-light-primary text-white text-xs disabled:opacity-50" :disabled="!!retryingExecutionId" @click="retryAgentExecution(execution)">
+                    {{retryingExecutionId===execution.id?'正在创建…':'创建返工执行'}}
+                  </button>
+                </div>
                 <div v-if="execution.artifacts?.length" class="mt-3 border-t border-light-outline-variant pt-3">
                   <p class="text-xs font-medium mb-2">Agent 提交的交付物（{{execution.artifacts.length}}）</p>
                   <textarea v-if="(isManager||isReviewer)&&execution.artifacts.some(a=>a.review_status==='PENDING')" v-model="artifactReviewComment" rows="2" maxlength="4000" placeholder="填写审核意见；驳回时必填" class="mb-2 w-full rounded border border-light-outline-variant bg-transparent p-2 text-xs"></textarea>
