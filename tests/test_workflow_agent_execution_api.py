@@ -722,3 +722,40 @@ def test_worker_reported_failure_schedules_bounded_retry_after_delay():
         "SELECT COUNT(*) FROM workflow_agent_executions WHERE retry_of_execution_id=?",
         (child["id"],),
     ).fetchone()[0] == 0
+
+
+def test_intervention_queue_only_lists_active_non_superseded_actionable_executions():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+            started_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?)""",
+        ("run-a","tenant-a","project-a","task-a","ACTIVE","IMPLEMENT","[]",
+         "2026-12-07T00:00:00+00:00","2026-12-07T01:00:00+00:00"),
+    )
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET status='FAILED',worker_outcome='FAILED',attempt_count=3,max_retries=2,
+               failure_code='RUNTIME_ERROR',failure_message='Agent Runtime returned an error',
+               worker_result_json=?
+           WHERE id=?""",
+        (json.dumps({"summary":"Worker failed while generating implementation"}),record["id"]),
+    )
+    routes = _routes(c)
+    queue = routes["/api/v1/projects/{project_id}/workflow-agent-executions/interventions"]
+    result = queue("project-a",authorization="Bearer member")
+    assert result["total"] == 1
+    item = result["items"][0]
+    assert item["execution_id"] == record["id"]
+    assert item["categories"] == ["RETRY_BUDGET_EXHAUSTED"]
+    assert item["failure_code"] == "RUNTIME_ERROR"
+    assert item["worker_summary"] == "Worker failed while generating implementation"
+    assert item["workflow_run_id"] == "run-a"
+
+    filtered = queue("project-a",category="REJECTED_ARTIFACTS",authorization="Bearer member")
+    assert filtered["total"] == 0
+
+    c.execute("UPDATE workflow_runs SET status='COMPLETED' WHERE id='run-a'")
+    assert queue("project-a",authorization="Bearer member")["total"] == 0
