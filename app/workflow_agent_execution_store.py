@@ -265,6 +265,30 @@ def _worker_event(c, execution_id: str, tenant_id: str, worker_id: str,
     )
 
 
+def lock_worker_claim_capacity(c, *, worker_id: str, timestamp: str) -> int:
+    """Serialize claims for one Worker and return its currently live lease count."""
+    if hasattr(c, "in_transaction"):
+        # Production SQLite connections are fresh per request. BEGIN IMMEDIATE
+        # prevents two Workers from racing the same task/capacity snapshot.
+        if not c.in_transaction:
+            c.execute("BEGIN IMMEDIATE")
+    else:
+        # PostgreSQL advisory transaction locks serialize concurrent claim
+        # requests for the same logical Worker without a schema-side lock row.
+        c.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(?))",
+            (f"daep-worker-claim:{worker_id}",),
+        )
+    row = c.execute(
+        """SELECT COUNT(*) AS active_count
+           FROM workflow_agent_executions
+           WHERE worker_id=? AND status='PLANNED' AND worker_outcome IS NULL
+             AND lease_expires_at>?""",
+        (worker_id, timestamp),
+    ).fetchone()
+    return int(row["active_count"] if isinstance(row, dict) or hasattr(row, "keys") else row[0])
+
+
 def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
                             timestamp: str, lease_expires_at: str) -> list[dict[str, Any]]:
     """Atomically lease available PLANNED executions; never dispatch an Agent."""
@@ -297,7 +321,7 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
             )
 
     rows = c.execute(
-        """SELECT id,tenant_id FROM workflow_agent_executions
+        """SELECT id,tenant_id,task_id FROM workflow_agent_executions
            WHERE status='PLANNED' AND worker_outcome IS NULL AND attempt_count<=max_retries
              AND (available_at IS NULL OR available_at<=?)
              AND (lease_expires_at IS NULL OR lease_expires_at<=?)
@@ -307,6 +331,21 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
     ).fetchall()
     claimed = []
     for candidate in rows:
+        if not hasattr(c, "in_transaction"):
+            c.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(?))",
+                (f"daep-task-dispatch:{candidate['tenant_id']}:{candidate['task_id']}",),
+            )
+        active_sibling = c.execute(
+            """SELECT id FROM workflow_agent_executions
+               WHERE tenant_id=? AND task_id=? AND id<>?
+                 AND status='PLANNED' AND worker_outcome IS NULL
+                 AND worker_id IS NOT NULL AND lease_expires_at>?
+               LIMIT 1""",
+            (candidate["tenant_id"], candidate["task_id"], candidate["id"], timestamp),
+        ).fetchone()
+        if active_sibling:
+            continue
         token = uuid.uuid4().hex
         updated = c.execute(
             """UPDATE workflow_agent_executions
@@ -315,9 +354,17 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
                WHERE id=? AND tenant_id=? AND status='PLANNED'
                  AND worker_outcome IS NULL
                  AND (lease_expires_at IS NULL OR lease_expires_at<=?)
-                 AND dispatch_paused_at IS NULL""",
+                 AND dispatch_paused_at IS NULL
+                 AND NOT EXISTS (
+                     SELECT 1 FROM workflow_agent_executions sibling
+                     WHERE sibling.tenant_id=workflow_agent_executions.tenant_id
+                       AND sibling.task_id=workflow_agent_executions.task_id
+                       AND sibling.id<>workflow_agent_executions.id
+                       AND sibling.status='PLANNED' AND sibling.worker_outcome IS NULL
+                       AND sibling.worker_id IS NOT NULL AND sibling.lease_expires_at>?
+                 )""",
             (worker_id, token, lease_expires_at, timestamp, timestamp,
-             candidate["id"], candidate["tenant_id"], timestamp),
+             candidate["id"], candidate["tenant_id"], timestamp, timestamp),
         )
         if updated.rowcount != 1:
             continue
