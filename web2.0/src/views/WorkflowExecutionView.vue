@@ -566,7 +566,7 @@ onMounted(load);
               </div>
               <div v-if="isManager" class="flex flex-wrap gap-2">
                 <button v-if="worker.status==='ACTIVE'" class="h-8 rounded border border-light-outline-variant px-2 text-[11px] disabled:opacity-50" :disabled="workerActionId===worker.id" @click="changeWorkerLifecycle(worker,'drain')">优雅排空</button>
-                <button v-else-if="worker.status==='DRAINING'" class="h-8 rounded border border-light-outline-variant px-2 text-[11px] disabled:opacity-50" :disabled="workerActionId===worker.id" @click="changeWorkerLifecycle(worker,'resume')">取消排空</button>
+                <button v-else-if="worker.status==='DRAINING'||worker.status==='OFFLINE'" class="h-8 rounded border border-light-outline-variant px-2 text-[11px] disabled:opacity-50" :disabled="workerActionId===worker.id" @click="changeWorkerLifecycle(worker,'resume')">{{worker.status==='DRAINING'?'取消排空':'重新上线'}}</button>
               </div>
             </div>
           </article>
