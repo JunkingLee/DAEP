@@ -52,6 +52,8 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
             ("worker_outcome", "TEXT"),
             ("worker_result_json", "TEXT NOT NULL DEFAULT '{}'"),
             ("worker_finished_at", "TEXT"),
+            ("retry_of_execution_id", "TEXT"),
+            ("superseded_by_execution_id", "TEXT"),
         ):
             if name not in columns:
                 c.execute(f"ALTER TABLE workflow_agent_executions ADD COLUMN {name} {definition}")
@@ -373,6 +375,70 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
     result["worker_result"] = json.loads(result.pop("worker_result_json") or "{}")
     return result
 
+def create_retry_execution(c, *, tenant_id: str, project_id: str,
+                           execution_id: str, actor_member_id: str,
+                           reason: str, timestamp: str) -> dict[str, Any] | None:
+    """Create a fresh execution for a rejected attempt and preserve its history."""
+    source = c.execute(
+        """SELECT * FROM workflow_agent_executions
+           WHERE tenant_id=? AND project_id=? AND id=?""",
+        (tenant_id, project_id, execution_id),
+    ).fetchone()
+    if not source or source["superseded_by_execution_id"]:
+        return None
+    rejected = c.execute(
+        """SELECT id,artifact_key,title,review_comment
+           FROM workflow_agent_execution_artifacts
+           WHERE tenant_id=? AND execution_id=? AND review_status='REJECTED'
+           ORDER BY created_at,id""",
+        (tenant_id, execution_id),
+    ).fetchall()
+    if not rejected:
+        return None
+    active_run = c.execute(
+        """SELECT id FROM workflow_runs
+           WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND status='ACTIVE'""",
+        (tenant_id, project_id, source["task_id"], source["workflow_run_id"]),
+    ).fetchone()
+    if not active_run:
+        return None
+
+    retry_id = "wfaexec_" + uuid.uuid4().hex
+    idempotency_key = "retry:" + execution_id + ":" + uuid.uuid4().hex
+    updated = c.execute(
+        """UPDATE workflow_agent_executions
+           SET superseded_by_execution_id=?,updated_at=?
+           WHERE tenant_id=? AND project_id=? AND id=? AND superseded_by_execution_id IS NULL""",
+        (retry_id, timestamp, tenant_id, project_id, execution_id),
+    )
+    if updated.rowcount != 1:
+        return None
+    c.execute(
+        """INSERT INTO workflow_agent_executions
+           (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
+            initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
+            retry_delay_seconds,result_json,retry_of_execution_id,created_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?,?)""",
+        (retry_id, tenant_id, project_id, source["task_id"], source["workflow_run_id"],
+         source["stage_key"], source["profile_key"], actor_member_id, idempotency_key,
+         source["timeout_seconds"], source["max_retries"], source["retry_delay_seconds"],
+         execution_id, timestamp, timestamp),
+    )
+    _event(c, execution_id, tenant_id, "workflow.agent_execution.retry_requested",
+           actor_member_id,
+           {"retry_execution_id": retry_id, "reason": reason,
+            "rejected_artifact_ids": [item["id"] for item in rejected]}, timestamp)
+    _event(c, retry_id, tenant_id, "workflow.agent_execution.retry_created",
+           actor_member_id,
+           {"retry_of_execution_id": execution_id, "stage_key": source["stage_key"],
+            "reason": reason, "rejected_artifact_ids": [item["id"] for item in rejected]}, timestamp)
+    row = c.execute(
+        "SELECT * FROM workflow_agent_executions WHERE tenant_id=? AND id=?",
+        (tenant_id, retry_id),
+    ).fetchone()
+    return dict(row)
+
+
 def task_execution_acceptance_blockers(c, *, tenant_id: str, project_id: str,
                                        task_id: str) -> list[dict[str, Any]]:
     """Return current-Run Agent executions that are not fully human-accepted.
@@ -392,6 +458,7 @@ def task_execution_acceptance_blockers(c, *, tenant_id: str, project_id: str,
         """SELECT id,stage_key,status,worker_outcome
            FROM workflow_agent_executions
            WHERE tenant_id=? AND project_id=? AND task_id=? AND workflow_run_id=?
+             AND superseded_by_execution_id IS NULL
            ORDER BY created_at,id""",
         (tenant_id, project_id, task_id, run["id"]),
     ).fetchall()
