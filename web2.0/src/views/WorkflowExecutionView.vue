@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { formatTime } from '../api';
-import { api, appState, isManager, showToast } from '../store/appStore';
+import { api, appState, isManager, isReviewer, showToast } from '../store/appStore';
 
 interface RunItem {
   id:string; task_id:string; task_title:string; requirement_id:string; requirement_title:string;
@@ -32,6 +32,8 @@ const loadingMoreRuns=ref(false);
 const loadingOlderEvents=ref(false);
 const terminationReason=ref('');
 const terminating=ref(false);
+const artifactReviewComment=ref('');
+const reviewingArtifactId=ref('');
 const selected=ref<RunDetail|null>(null);
 const selectedExecutions=ref<AgentExecution[]>([]);
 const loadingExecutions=ref(false);
@@ -124,6 +126,25 @@ async function terminateRun(){
     if(item)await openRun(item);
   }catch(e){showToast(e instanceof Error?e.message:'终止 Workflow Run 失败','error');}
   finally{terminating.value=false;}
+}
+async function reviewAgentArtifact(execution:AgentExecution,artifact:Record<string,unknown>,decision:'APPROVE'|'REJECT'){
+  if(!projectId.value||reviewingArtifactId.value)return;
+  const comment=artifactReviewComment.value.trim();
+  if(decision==='REJECT'&&!comment){
+    showToast('驳回交付物必须填写原因','error');
+    return;
+  }
+  reviewingArtifactId.value=String(artifact.id||'');
+  try{
+    await api('/api/v1/projects/'+projectId.value+'/workflow-agent-executions/'+execution.id+'/artifacts/'+artifact.id+'/review',{
+      method:'POST',body:JSON.stringify({decision,comment})
+    });
+    artifactReviewComment.value='';
+    showToast(decision==='APPROVE'?'交付物已验收':'交付物已驳回','success');
+    const run=runs.value.find(item=>item.id===selected.value?.id);
+    if(run)await openRun(run);
+  }catch(e){showToast(e instanceof Error?e.message:'审核 Agent 交付物失败','error');}
+  finally{reviewingArtifactId.value='';}
 }
 async function openRun(run:RunItem){
   const runId=run.id;
@@ -221,6 +242,7 @@ onMounted(load);
                 <p v-else-if="typeof execution.result?.message==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.result.message}}</p>
                 <div v-if="execution.artifacts?.length" class="mt-3 border-t border-light-outline-variant pt-3">
                   <p class="text-xs font-medium mb-2">Agent 提交的交付物（{{execution.artifacts.length}}）</p>
+                  <textarea v-if="(isManager||isReviewer)&&execution.artifacts.some(a=>a.review_status==='PENDING')" v-model="artifactReviewComment" rows="2" maxlength="4000" placeholder="填写审核意见；驳回时必填" class="mb-2 w-full rounded border border-light-outline-variant bg-transparent p-2 text-xs"></textarea>
                   <div class="space-y-2">
                     <div v-for="artifact in execution.artifacts" :key="String(artifact.id)" class="rounded-md bg-light-surface-container-low p-2">
                       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -229,6 +251,17 @@ onMounted(load);
                       </div>
                       <a :href="String(artifact.uri)" target="_blank" rel="noopener noreferrer" class="block mt-1 text-xs text-light-primary underline break-all">{{artifact.uri}}</a>
                       <p v-if="artifact.commit_sha" class="mt-1 text-[11px] text-light-on-surface-variant font-mono">Commit {{artifact.commit_sha}}</p>
+                      <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+                        <span class="text-[11px]" :class="artifact.review_status==='APPROVED'?'text-light-tertiary':artifact.review_status==='REJECTED'?'text-light-error':'text-light-on-surface-variant'">
+                          {{artifact.review_status==='APPROVED'?'人工验收通过':artifact.review_status==='REJECTED'?'人工已驳回':'等待人工验收'}}
+                          <span v-if="artifact.reviewed_at"> · {{formatTime(String(artifact.reviewed_at))}}</span>
+                        </span>
+                        <div v-if="artifact.review_status==='PENDING'&&(isManager||isReviewer)" class="flex gap-2">
+                          <button class="h-7 px-2 rounded bg-light-primary text-white text-[11px] disabled:opacity-50" :disabled="!!reviewingArtifactId" @click="reviewAgentArtifact(execution,artifact,'APPROVE')">验收通过</button>
+                          <button class="h-7 px-2 rounded border border-light-error text-light-error text-[11px] disabled:opacity-50" :disabled="!!reviewingArtifactId||!artifactReviewComment.trim()" @click="reviewAgentArtifact(execution,artifact,'REJECT')">驳回</button>
+                        </div>
+                      </div>
+                      <p v-if="artifact.review_comment" class="mt-1 text-[11px] text-light-on-surface-variant">审核意见：{{artifact.review_comment}}</p>
                     </div>
                   </div>
                   <p class="text-[11px] text-light-on-surface-variant mt-2">交付物已登记，尚未代表业务验收通过。</p>
