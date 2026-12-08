@@ -17,6 +17,7 @@ LEASE = max(10, min(int(os.getenv("DAEP_WORKER_LEASE_SECONDS", "60")), 900))
 POLL = max(1, int(os.getenv("DAEP_WORKER_POLL_SECONDS", "2")))
 DEST = os.getenv("DAEP_BROKER_WEBHOOK_URL", "")
 BROKER_TOKEN = os.getenv("DAEP_BROKER_WEBHOOK_TOKEN", "")
+TAPD_ENABLED = os.getenv("DAEP_TAPD_ENABLED", "").lower() == "true"
 AGENT_RUNTIME_URL = os.getenv("DAEP_AGENT_RUNTIME_URL", "").strip().rstrip("/")
 AGENT_RUNTIME_TOKEN = os.getenv("DAEP_AGENT_RUNTIME_TOKEN", "")
 
@@ -208,13 +209,14 @@ def run_once():
     except Exception as exc:
         # Reminder dispatch is best-effort and must not block durable Outbox delivery.
         print(f"[daep-worker] workflow intervention reminder dispatch failed ({type(exc).__name__})", flush=True)
-    try:
-        tapd = call("POST", "/internal/v1/workflow-feedback-items/tapd/dispatch", {"limit": min(BATCH, 50)})
-        if tapd.get("count"):
-            print(f"[daep-worker] processed {tapd['count']} TAPD feedback sync item(s)", flush=True)
-    except Exception as exc:
-        # TAPD is optional; missing credentials must not block Outbox or Agent work.
-        print(f"[daep-worker] TAPD feedback sync unavailable ({type(exc).__name__})", flush=True)
+    if TAPD_ENABLED:
+        try:
+            tapd = call("POST", "/internal/v1/workflow-feedback-items/tapd/dispatch", {"limit": min(BATCH, 50)})
+            if tapd.get("count"):
+                print(f"[daep-worker] processed {tapd['count']} TAPD feedback sync item(s)", flush=True)
+        except Exception as exc:
+            # TAPD is optional; failures must not block Outbox or Agent work.
+            print(f"[daep-worker] TAPD feedback sync failed ({type(exc).__name__})", flush=True)
     try:
         process_agent_executions()
     except Exception as exc:
