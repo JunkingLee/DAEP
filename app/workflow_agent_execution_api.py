@@ -587,6 +587,8 @@ def register_workflow_agent_execution_routes(
                     SUM(CASE WHEN status='PLANNED' AND worker_outcome IS NULL
                         AND worker_id IS NOT NULL AND lease_expires_at IS NOT NULL
                         AND lease_expires_at<=? THEN 1 ELSE 0 END) AS expired,
+                    SUM(CASE WHEN status='PLANNED' AND worker_outcome IS NULL
+                        AND dispatch_paused_at IS NOT NULL THEN 1 ELSE 0 END) AS paused,
                     SUM(CASE WHEN status='FAILED' THEN 1 ELSE 0 END) AS failed,
                     SUM(CASE WHEN status='CANCELLED' THEN 1 ELSE 0 END) AS cancelled,
                     COUNT(*) AS total
@@ -607,11 +609,12 @@ def register_workflow_agent_execution_routes(
             queued_rows = c.execute(
                 """SELECT e.id,e.task_id,e.workflow_run_id,e.stage_key,e.profile_key,
                           e.created_at,e.available_at,e.attempt_count,e.max_retries,
-                          t.title AS task_title
+                          e.dispatch_priority,t.title AS task_title
                    FROM workflow_agent_executions e
                    LEFT JOIN tasks t ON t.id=e.task_id
                    WHERE e.tenant_id=? AND e.project_id=? AND e.status='PLANNED'
                      AND e.worker_outcome IS NULL
+                     AND e.dispatch_paused_at IS NULL
                      AND e.worker_id IS NULL
                      AND (e.lease_expires_at IS NULL OR e.lease_expires_at<=?)
                      AND (e.available_at IS NULL OR e.available_at<=?)
@@ -626,7 +629,7 @@ def register_workflow_agent_execution_routes(
                 "summary": {
                     "queued": count("queued"), "leased": count("leased"),
                     "delayed": count("delayed"), "expired": count("expired"),
-                    "failed": count("failed"), "cancelled": count("cancelled"),
+                    "paused": count("paused"), "failed": count("failed"), "cancelled": count("cancelled"),
                     "total": count("total"),
                     "active_workers": len(worker_rows),
                 },
@@ -634,6 +637,51 @@ def register_workflow_agent_execution_routes(
                 "queued_items": [dict(row) for row in queued_rows],
                 "queued_items_limit": limit,
             }
+
+    @app.post("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/dispatch-control")
+    def control_workflow_agent_execution_dispatch(
+        project_id: str, execution_id: str, payload: dict = Body(default={}),
+        authorization: str = Header(None),
+    ):
+        """Human dispatch controls; never interrupt an already leased Worker."""
+        current = _member_actor(authorization)
+        action = str(payload.get("action") or "").strip().upper()
+        reason = str(payload.get("reason") or "").strip()
+        priority = payload.get("priority")
+        if action not in ("PAUSE", "RESUME", "SET_PRIORITY"):
+            raise HTTPException(422, "action must be PAUSE, RESUME, or SET_PRIORITY")
+        if action == "PAUSE" and (not reason or len(reason) > 500):
+            raise HTTPException(422, "reason is required for PAUSE and must be at most 500 characters")
+        if action == "SET_PRIORITY" and (
+            not isinstance(priority, int) or isinstance(priority, bool) or not -100 <= priority <= 100
+        ):
+            raise HTTPException(422, "priority must be an integer between -100 and 100")
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            is_platform_admin = current.get("role") == "admin" and current.get("tenant_id") == "tenant-default"
+            if not is_platform_admin:
+                membership = c.execute(
+                    "SELECT role FROM project_members WHERE project_id=? AND member_id=?",
+                    (project_id, current["id"]),
+                ).fetchone()
+                if not membership or membership["role"] not in ("owner", "manager", "reviewer"):
+                    raise HTTPException(403, "Reviewer role required")
+            from app.workflow_agent_execution_store import update_execution_dispatch_control
+            try:
+                result = update_execution_dispatch_control(
+                    c, tenant_id=project["tenant_id"], project_id=project_id,
+                    execution_id=execution_id, actor_member_id=current["id"],
+                    action=action, timestamp=_stamp(),
+                    reason=reason if action == "PAUSE" else None,
+                    priority=priority if action == "SET_PRIORITY" else None,
+                )
+            except ValueError as exc:
+                message = str(exc)
+                status_code = 404 if "not found" in message.lower() else 409
+                raise HTTPException(status_code, message)
+            if result is None:
+                raise HTTPException(404, "Execution not found")
+            return result
 
     @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/interventions")
     def list_workflow_agent_execution_interventions(
