@@ -275,7 +275,8 @@ def register_workflow_agent_execution_routes(
         stamp = _stamp()
         with conn() as c:
             owner = c.execute(
-                """SELECT tenant_id FROM workflow_agent_executions
+                """SELECT tenant_id,project_id,task_id,workflow_run_id
+                   FROM workflow_agent_executions
                    WHERE id=? AND worker_id=? AND lease_token=? AND worker_outcome IS NULL""",
                 (execution_id, worker_id, lease_token),
             ).fetchone()
