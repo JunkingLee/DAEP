@@ -230,6 +230,8 @@ function executionEventLabel(event:AgentExecutionEvent){
     'workflow.agent_execution.retry_scheduled':'系统安排自动重试',
     'workflow.agent_execution.retry_created':'负责人创建人工返工',
     'workflow.agent_execution.artifact_reviewed':'人工审核交付物',
+    'workflow.agent_execution.intervention_assigned':'指派异常处理责任人',
+    'workflow.agent_execution.intervention_unassigned':'取消异常处理责任人指派',
     'workflow.agent_execution.context_accessed':'Worker 获取执行上下文',
     'workflow.agent_execution.cancelled':'执行已取消'
   };
@@ -241,6 +243,7 @@ function executionEventDescription(event:AgentExecutionEvent){
   if(typeof p.decision==='string')parts.push(p.decision==='APPROVE'?'审核通过':p.decision==='REJECT'?'审核驳回':p.decision);
   if(typeof p.reason==='string'&&p.reason)parts.push(p.reason);
   if(typeof p.comment==='string'&&p.comment)parts.push(p.comment);
+  if(typeof p.assigned_to_member_id==='string'&&p.assigned_to_member_id)parts.push('责任人：'+p.assigned_to_member_id);
   if(typeof p.summary==='string'&&p.summary)parts.push(p.summary);
   if(typeof p.outcome==='string')parts.push('结果：'+p.outcome);
   return parts.join(' · ');
