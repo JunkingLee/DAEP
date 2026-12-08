@@ -4,7 +4,7 @@ import json
 from fastapi import Header, HTTPException
 
 
-def register_workflow_run_routes(app, conn, actor, require_project_access, now):
+def register_workflow_run_routes(app, conn, actor, require_project_access, now, advance_task=None):
     def project_context(c, project_id, authorization):
         current = actor(authorization)
         if current.get("actor_type") != "MEMBER":
@@ -156,6 +156,81 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now):
                 "task_id": run["task_id"],
                 "run_status": run["status"],
                 **decision,
+            }
+
+    @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/advance")
+    def advance_workflow_run(project_id: str, run_id: str, body: dict,
+                             authorization: str = Header(None)):
+        """Apply a freshly evaluated, single-edge transition through task governance."""
+        expected_stage = body.get("expected_current_stage_key") if isinstance(body, dict) else None
+        if not isinstance(expected_stage, str) or not expected_stage.strip():
+            raise HTTPException(422, "expected_current_stage_key is required")
+        if advance_task is None:
+            raise HTTPException(503, "Workflow transition adapter is not configured")
+        with conn() as c:
+            current, tenant_id = project_context(c, project_id, authorization)
+            require_project_access(c, project_id, current, write=True)
+            run = c.execute(
+                """SELECT id,task_id,status,current_stage_key,workflow_snapshot_json
+                   FROM workflow_runs WHERE tenant_id=? AND project_id=? AND id=?""",
+                (tenant_id, project_id, run_id),
+            ).fetchone()
+            if not run:
+                raise HTTPException(404, "Workflow Run not found")
+            if run["status"] != "ACTIVE":
+                raise HTTPException(409, "Workflow Run is not active")
+            if run["current_stage_key"] != expected_stage.strip():
+                raise HTTPException(409, detail={
+                    "message": "Workflow stage changed; refresh orchestration decision",
+                    "current_stage_key": run["current_stage_key"],
+                })
+            snapshot = json.loads(run["workflow_snapshot_json"] or "[]")
+            rows = c.execute(
+                """SELECT id,stage_key,worker_outcome,superseded_by_execution_id
+                   FROM workflow_agent_executions
+                   WHERE tenant_id=? AND project_id=? AND task_id=? AND workflow_run_id=?
+                     AND superseded_by_execution_id IS NULL ORDER BY created_at,id""",
+                (tenant_id, project_id, run["task_id"], run_id),
+            ).fetchall()
+            executions = []
+            for execution in rows:
+                artifacts = c.execute(
+                    """SELECT id,review_status FROM workflow_agent_execution_artifacts
+                       WHERE tenant_id=? AND execution_id=? ORDER BY created_at,id""",
+                    (tenant_id, execution["id"]),
+                ).fetchall()
+                executions.append({**dict(execution), "artifacts": [dict(a) for a in artifacts]})
+            from app.workflow_orchestrator import evaluate_workflow_orchestration
+            decision = evaluate_workflow_orchestration(
+                workflow_snapshot=snapshot,
+                current_stage_key=run["current_stage_key"],
+                executions=executions,
+            )
+            if decision["decision"] != "READY_FOR_NEXT_STAGE" or not decision.get("next_stage_key"):
+                raise HTTPException(409, detail={
+                    "message": "Workflow Orchestrator has not approved a stage transition",
+                    "decision": decision,
+                })
+            # Never auto-dispatch an Agent or an unconfigured runtime. This endpoint
+            # only advances into MANUAL or SYSTEM nodes, through the existing task
+            # transition function (including gates, audit and acceptance checks).
+            if decision.get("next_node_type") not in ("MANUAL", "SYSTEM"):
+                raise HTTPException(409, detail={
+                    "message": "Next node requires its dedicated runtime or human action",
+                    "decision": decision,
+                })
+            result = advance_task(
+                c, run["task_id"], decision["next_stage_key"], current["id"],
+                "Orchestrator 自动推进：" + run["current_stage_key"] + " → " + decision["next_stage_key"],
+            )
+            return {
+                "workflow_run_id": run_id,
+                "task_id": run["task_id"],
+                "from_stage_key": run["current_stage_key"],
+                "to_stage_key": decision["next_stage_key"],
+                "next_node_type": decision["next_node_type"],
+                "transition_event_id": result,
+                "status": "ADVANCED",
             }
 
     @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/terminate")
