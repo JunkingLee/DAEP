@@ -38,6 +38,7 @@ def upgrade():
         CREATE INDEX IF NOT EXISTS idx_workflow_sdlc_feedback_project
         ON public.workflow_sdlc_feedback_items(tenant_id, project_id, status, created_at DESC)
     """)
+    op.execute("ALTER TABLE public.workflow_sdlc_feedback_items OWNER TO daep_schema_owner")
     op.execute("GRANT SELECT, INSERT, UPDATE ON public.workflow_sdlc_feedback_items TO daep_runtime")
     op.execute("ALTER TABLE public.workflow_sdlc_feedback_items ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE public.workflow_sdlc_feedback_items FORCE ROW LEVEL SECURITY")
