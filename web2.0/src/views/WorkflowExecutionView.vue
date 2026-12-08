@@ -19,6 +19,12 @@ interface AgentExecution {
   worker_id?:string|null; lease_expires_at?:string|null; heartbeat_at?:string|null; attempt_count?:number; max_retries?:number; available_at?:string|null;
   result:Record<string,unknown>; worker_outcome?:'SUCCEEDED'|'FAILED'|null; worker_result?:Record<string,unknown>; worker_finished_at?:string|null; retry_of_execution_id?:string|null; superseded_by_execution_id?:string|null; artifacts?:Array<Record<string,unknown>>;
 }
+interface ExecutionQueue {
+  as_of:string;
+  summary:{queued:number;leased:number;delayed:number;expired:number;failed:number;cancelled:number;total:number;active_workers:number};
+  workers:Array<{worker_id:string;active_executions:number;last_heartbeat:string|null;nearest_lease_expiry:string|null}>;
+  queued_items:Array<{id:string;task_id:string;task_title:string|null;workflow_run_id:string;stage_key:string;profile_key:string;created_at:string;available_at:string|null;attempt_count:number;max_retries:number}>;
+}
 interface RunDetail extends RunItem {
   workflow_snapshot:Array<Record<string,unknown>>;
   events:RunEvent[]; events_total:number; events_has_more:boolean; events_before_sequence:number|null;
@@ -54,6 +60,7 @@ interface InterventionItem {
 const loading=ref(false);
 const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,stage_distribution:[] as Array<{stage_key:string;count:number}>});
 const runs=ref<RunItem[]>([]);
+const executionQueue=ref<ExecutionQueue>({as_of:'',summary:{queued:0,leased:0,delayed:0,expired:0,failed:0,cancelled:0,total:0,active_workers:0},workers:[],queued_items:[]});
 const interventions=ref<InterventionItem[]>([]);
 const feedbackItems=ref<FeedbackItem[]>([]);
 const updatingFeedbackId=ref('');
@@ -136,7 +143,8 @@ async function load(){
     const interventionQs=new URLSearchParams({limit:'100',offset:'0'});
     if(interventionCategoryFilter.value)interventionQs.set('category',interventionCategoryFilter.value);
     if(stageFilter.value)interventionQs.set('stage_key',stageFilter.value);
-    const [s,l,q,assignees,metrics,feedback]=await Promise.all([
+    const [s,l,queue,q,assignees,metrics,feedback]=await Promise.all([
+      api<ExecutionQueue>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/queue?limit=10`),
       api<typeof summary.value & {project_id:string}>(`/api/v1/projects/${projectId.value}/workflow-runs/summary`),
       api<{items:RunItem[];total:number;has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`),
       canReviewInterventions.value
@@ -152,7 +160,7 @@ async function load(){
         ? api<{items:FeedbackItem[]}>(`/api/v1/projects/${projectId.value}/workflow-feedback-items`)
         : Promise.resolve({items:[]})
     ]);
-    summary.value=s;runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
+    summary.value=s;executionQueue.value=queue;runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
     interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];}
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
@@ -399,6 +407,45 @@ onMounted(load);
         <p class="text-sm text-light-on-surface-variant mt-1">查看任务真实的 Workflow Run、当前阶段和阶段流转审计。</p></div>
       <button class="h-9 px-3 rounded border border-light-outline-variant text-sm" :disabled="loading" @click="load">刷新数据</button>
     </header>
+    <section class="rounded-xl border border-light-outline-variant overflow-hidden">
+      <div class="p-4 border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-2">
+        <div><h2 class="text-sm font-semibold">Agent 执行队列</h2><p class="text-xs text-light-on-surface-variant mt-1">项目级实时快照 · {{executionQueue.as_of?formatTime(executionQueue.as_of):'尚未获取'}}</p></div>
+        <span class="text-xs text-light-on-surface-variant">{{executionQueue.summary.total}} 条执行记录</span>
+      </div>
+      <div class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2 p-4">
+        <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">待领取</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.queued}}</p></div>
+        <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">有效租约</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.leased}}</p></div>
+        <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">延迟重试</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.delayed}}</p></div>
+        <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">租约过期</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.expired}}</p></div>
+        <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">执行失败</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.failed}}</p></div>
+        <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">已取消</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.cancelled}}</p></div>
+        <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">持有有效租约的 Worker</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.active_workers}}</p></div>
+      </div>
+      <div class="px-4 pb-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <p class="text-xs font-medium">Worker 租约分布</p>
+          <p class="text-[11px] text-light-on-surface-variant">仅表示当前存在有效执行租约，不等同于进程健康探测</p>
+        </div>
+        <div v-if="!executionQueue.workers.length" class="rounded-lg bg-light-surface-container-low p-3 text-xs text-light-on-surface-variant">当前没有 Worker 持有有效租约。</div>
+        <div v-else class="flex flex-wrap gap-2">
+          <div v-for="worker in executionQueue.workers" :key="worker.worker_id" class="rounded-lg border border-light-outline-variant px-3 py-2 text-xs">
+            <p class="font-medium">{{worker.worker_id}}</p>
+            <p class="text-light-on-surface-variant mt-1">{{worker.active_executions}} 个执行 · 最近心跳 {{worker.last_heartbeat?formatTime(worker.last_heartbeat):'未知'}}</p>
+            <p class="text-light-on-surface-variant">最近租约到期 {{worker.nearest_lease_expiry?formatTime(worker.nearest_lease_expiry):'未知'}}</p>
+          </div>
+        </div>
+      </div>
+      <div class="border-t border-light-outline-variant p-4">
+        <p class="text-xs font-medium mb-2">当前可领取队列（最早创建优先，最多展示 10 条）</p>
+        <div v-if="!executionQueue.queued_items.length" class="text-xs text-light-on-surface-variant">当前没有到期且可领取的执行。</div>
+        <div v-else class="space-y-2">
+          <button v-for="item in executionQueue.queued_items" :key="item.id" class="w-full rounded-lg border border-light-outline-variant p-3 text-left hover:bg-light-surface-container-low" @click="runs.find(run=>run.id===item.workflow_run_id)&&openRun(runs.find(run=>run.id===item.workflow_run_id)!)">
+            <div class="flex flex-wrap items-center justify-between gap-2"><span class="text-xs font-medium">{{item.task_title||item.task_id}} · {{stageName(item.stage_key)}}</span><span class="text-[10px] text-light-on-surface-variant">尝试 {{item.attempt_count}} / {{item.max_retries+1}}</span></div>
+            <p class="text-[11px] text-light-on-surface-variant mt-1">{{item.profile_key}} · Run {{item.workflow_run_id}} · 创建 {{formatTime(item.created_at)}}</p>
+          </button>
+        </div>
+      </div>
+    </section>
     <div v-if="error" role="alert" class="rounded-lg border border-light-error/30 bg-light-error-container/30 p-3 text-sm text-light-error">{{error}}</div>
     <section v-if="canReviewInterventions" class="rounded-xl border border-light-error/30 bg-light-surface-container-lowest overflow-hidden">
       <div class="p-4 border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-3">
