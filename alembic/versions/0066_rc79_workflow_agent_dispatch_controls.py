@@ -1,8 +1,8 @@
 """RC79: add human dispatch controls to Workflow Agent executions."""
 from alembic import op
 
-revision = "0066_rc79_workflow_agent_dispatch_controls"
-down_revision = "0065_rc78_workflow_agent_intervention_lifecycle"
+revision = "0069_rc82_workflow_agent_dispatch_controls"
+down_revision = "0068_rc81_tapd_feedback_sync"
 branch_labels = None
 depends_on = None
 
