@@ -59,6 +59,10 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
             ("assigned_to_member_id", "TEXT"),
             ("assigned_by_member_id", "TEXT"),
             ("assigned_at", "TEXT"),
+            ("intervention_status", "TEXT NOT NULL DEFAULT 'OPEN'"),
+            ("intervention_acknowledged_at", "TEXT"),
+            ("intervention_resolved_at", "TEXT"),
+            ("intervention_resolution_note", "TEXT"),
         ):
             if name not in columns:
                 c.execute(f"ALTER TABLE workflow_agent_executions ADD COLUMN {name} {definition}")
