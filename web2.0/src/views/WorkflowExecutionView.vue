@@ -23,6 +23,10 @@ interface RunDetail extends RunItem {
   workflow_snapshot:Array<Record<string,unknown>>;
   events:RunEvent[]; events_total:number; events_has_more:boolean; events_before_sequence:number|null;
 }
+interface AgentExecutionEvent {
+  event_type:string; actor_member_id:string|null; actor_type:'MEMBER'|'WORKER';
+  worker_id?:string|null; payload:Record<string,unknown>; created_at:string;
+}
 interface InterventionItem {
   execution_id:string; task_id:string; task_title:string; requirement_id:string; requirement_title:string;
   workflow_run_id:string; current_stage_key:string; stage_key:string; execution_status:string;
@@ -50,6 +54,7 @@ const interventionReason=ref('');
 const advancingWorkflow=ref(false);
 const selected=ref<RunDetail|null>(null);
 const selectedExecutions=ref<AgentExecution[]>([]);
+const executionEvents=ref<Record<string,AgentExecutionEvent[]>>({});
 const orchestrationDecision=ref<Record<string,any>|null>(null);
 const loadingExecutions=ref(false);
 const statusFilter=ref('');
@@ -207,6 +212,32 @@ async function retryAgentExecution(execution:AgentExecution){
   }catch(e){showToast(e instanceof Error?e.message:'创建 Agent 返工执行失败','error');}
   finally{retryingExecutionId.value='';}
 }
+function executionEventLabel(event:AgentExecutionEvent){
+  const labels:Record<string,string>={
+    'workflow.agent_execution.planned':'执行计划已创建',
+    'workflow.agent_execution.orchestrator_planned':'Orchestrator 创建执行计划',
+    'workflow.agent_execution.claimed':'Worker 已领取',
+    'workflow.agent_execution.heartbeat':'Worker 心跳',
+    'workflow.agent_execution.succeeded':'Worker 回报成功',
+    'workflow.agent_execution.failed':'Worker 回报失败',
+    'workflow.agent_execution.retry_scheduled':'系统安排自动重试',
+    'workflow.agent_execution.retry_created':'负责人创建人工返工',
+    'workflow.agent_execution.artifact_reviewed':'人工审核交付物',
+    'workflow.agent_execution.context_accessed':'Worker 获取执行上下文',
+    'workflow.agent_execution.cancelled':'执行已取消'
+  };
+  return labels[event.event_type]||event.event_type;
+}
+function executionEventDescription(event:AgentExecutionEvent){
+  const p=event.payload||{};
+  const parts:string[]=[];
+  if(typeof p.decision==='string')parts.push(p.decision==='APPROVE'?'审核通过':p.decision==='REJECT'?'审核驳回':p.decision);
+  if(typeof p.reason==='string'&&p.reason)parts.push(p.reason);
+  if(typeof p.comment==='string'&&p.comment)parts.push(p.comment);
+  if(typeof p.summary==='string'&&p.summary)parts.push(p.summary);
+  if(typeof p.outcome==='string')parts.push('结果：'+p.outcome);
+  return parts.join(' · ');
+}
 async function openIntervention(item:InterventionItem){
   const run:RunItem={
     id:item.workflow_run_id,task_id:item.task_id,task_title:item.task_title,
@@ -227,11 +258,17 @@ async function openRun(run:RunItem){
     ]);
     selected.value=detail;
     selectedExecutions.value=executions.items||[];
+    executionEvents.value={};
+    const eventResults=await Promise.all((executions.items||[]).map(async execution=>{
+      const response=await api<{items:AgentExecutionEvent[]}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${execution.id}/events?limit=30&offset=0`);
+      return [execution.id,response.items||[]] as const;
+    }));
+    executionEvents.value=Object.fromEntries(eventResults);
     orchestrationDecision.value=decision;
   }catch(e){showToast(e instanceof Error?e.message:'加载执行轨迹失败','error');}
   finally{loadingExecutions.value=false;}
 }
-watch([projectId,statusFilter,stageFilter,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];orchestrationDecision.value=null;terminationReason.value='';void load();});
+watch([projectId,statusFilter,stageFilter,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];executionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
 onMounted(load);
 </script>
 
@@ -367,6 +404,19 @@ onMounted(load);
                     <button class="h-8 px-3 rounded bg-light-primary text-white text-xs disabled:opacity-50" :disabled="!!retryingExecutionId||!interventionReason.trim()" @click="retryAgentExecution(execution)">
                       {{retryingExecutionId===execution.id?'正在创建…':'确认并创建新执行'}}
                     </button>
+                  </div>
+                </div>
+                <div v-if="executionEvents[execution.id]?.length" class="mt-3 border-t border-light-outline-variant pt-3">
+                  <p class="text-xs font-medium mb-2">执行与人工决策记录</p>
+                  <div class="space-y-2">
+                    <div v-for="event in executionEvents[execution.id]" :key="event.event_type+event.created_at" class="flex gap-2 text-[11px]">
+                      <span class="mt-1 w-1.5 h-1.5 shrink-0 rounded-full bg-light-primary"></span>
+                      <div class="min-w-0">
+                        <p class="font-medium">{{executionEventLabel(event)}}</p>
+                        <p class="text-light-on-surface-variant">{{formatTime(event.created_at)}} · {{event.actor_type==='WORKER'?'Worker '+(event.worker_id||''):'成员 '+(event.actor_member_id||'系统')}}</p>
+                        <p v-if="executionEventDescription(event)" class="mt-0.5 text-light-on-surface-variant break-words">{{executionEventDescription(event)}}</p>
+                      </div>
+                    </div>
                   </div>
                 </div>
                 <div v-if="execution.artifacts?.length" class="mt-3 border-t border-light-outline-variant pt-3">
