@@ -177,7 +177,7 @@ def register_workflow_agent_execution_routes(
         with conn() as c:
             rows = c.execute(
                 """SELECT e.id,e.tenant_id,e.project_id,e.task_id,e.workflow_run_id,
-                          e.worker_finished_at,e.updated_at,e.created_at,
+                          e.worker_finished_at,e.updated_at,e.created_at,e.assigned_to_member_id,
                           t.title AS task_title,r.title AS requirement_title
                    FROM workflow_agent_executions e
                    JOIN workflow_runs wr ON wr.id=e.workflow_run_id
@@ -219,11 +219,10 @@ def register_workflow_agent_execution_routes(
                 recipients = c.execute(
                     """SELECT pm.member_id FROM project_members pm
                        JOIN members m ON m.id=pm.member_id AND m.tenant_id=?
-                       WHERE pm.project_id=? AND pm.role IN ('owner','manager','reviewer')
-                       ORDER BY CASE pm.role WHEN 'owner' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END,
-                                pm.member_id""",
-                    (row["tenant_id"], row["project_id"]),
-                ).fetchall()
+                       WHERE pm.project_id=? AND pm.member_id=?
+                         AND pm.role IN ('owner','manager','reviewer')""",
+                    (row["tenant_id"], row["project_id"], row["assigned_to_member_id"]),
+                ).fetchall() if row["assigned_to_member_id"] else []
                 for hours in thresholds:
                     level = "超过 72 小时" if hours == 72 else "超过 24 小时"
                     title = "Workflow 异常仍待人工处理"
@@ -616,7 +615,9 @@ def register_workflow_agent_execution_routes(
                 f"""SELECT e.id,e.tenant_id,e.project_id,e.task_id,e.workflow_run_id,
                            e.stage_key,e.status,e.worker_outcome,e.attempt_count,e.max_retries,
                            e.available_at,e.failure_code,e.failure_message,e.worker_result_json,
-                           e.retry_of_execution_id,e.created_at,e.updated_at,
+                           e.retry_of_execution_id,e.created_at,e.updated_at,e.worker_finished_at,
+                           e.assigned_to_member_id,e.assigned_by_member_id,e.assigned_at,
+                           assignee.name AS assignee_name,
                            t.title AS task_title,r.id AS requirement_id,r.title AS requirement_title,
                            wr.current_stage_key,wr.updated_at AS run_updated_at
                     FROM workflow_agent_executions e
@@ -625,6 +626,8 @@ def register_workflow_agent_execution_routes(
                       AND wr.task_id=e.task_id
                     JOIN tasks t ON t.id=e.task_id
                     JOIN requirements r ON r.id=t.requirement_id AND r.project_id=e.project_id
+                    LEFT JOIN members assignee ON assignee.id=e.assigned_to_member_id
+                      AND assignee.tenant_id=e.tenant_id
                     WHERE {where}
                       AND wr.id=(
                         SELECT active_run.id FROM workflow_runs active_run
@@ -659,6 +662,23 @@ def register_workflow_agent_execution_routes(
                     worker_result = json.loads(row["worker_result_json"] or "{}")
                 except (TypeError, ValueError):
                     worker_result = {}
+                intervention_since = None
+                if artifacts:
+                    rejected_since = c.execute(
+                        """SELECT MIN(reviewed_at) AS reviewed_at
+                           FROM workflow_agent_execution_artifacts
+                           WHERE tenant_id=? AND execution_id=? AND review_status='REJECTED'""",
+                        (project["tenant_id"], row["id"]),
+                    ).fetchone()
+                    intervention_since = rejected_since["reviewed_at"] if rejected_since else None
+                intervention_since = intervention_since or row["worker_finished_at"] or row["updated_at"] or row["created_at"]
+                try:
+                    since_dt = datetime.fromisoformat(str(intervention_since).replace("Z", "+00:00"))
+                    if since_dt.tzinfo is None:
+                        since_dt = since_dt.replace(tzinfo=timezone.utc)
+                    age_hours = max(0, int((datetime.now(timezone.utc) - since_dt).total_seconds() // 3600))
+                except (TypeError, ValueError):
+                    age_hours = 0
                 items.append({
                     "execution_id": row["id"],
                     "tenant_id": row["tenant_id"],
@@ -682,6 +702,13 @@ def register_workflow_agent_execution_routes(
                     "created_at": row["created_at"],
                     "updated_at": row["updated_at"],
                     "run_updated_at": row["run_updated_at"],
+                    "intervention_since": intervention_since,
+                    "age_hours": age_hours,
+                    "assigned_to_member_id": row["assigned_to_member_id"],
+                    "assigned_by_member_id": row["assigned_by_member_id"],
+                    "assigned_at": row["assigned_at"],
+                    "assignee_name": row["assignee_name"],
+                    "processing_status": "ASSIGNED" if row["assigned_to_member_id"] else "UNASSIGNED",
                     "rejected_artifacts": [dict(item) for item in artifacts],
                 })
             total = len(items)
@@ -694,6 +721,115 @@ def register_workflow_agent_execution_routes(
                 "offset": offset,
                 "has_more": offset + len(page) < total,
             }
+
+    @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/intervention-assignees")
+    def list_workflow_intervention_assignees(project_id: str, authorization: str = Header(None)):
+        current = _member_actor(authorization)
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            is_platform_admin = current.get("role") == "admin" and current.get("tenant_id") == "tenant-default"
+            if not is_platform_admin:
+                membership = c.execute(
+                    "SELECT role FROM project_members WHERE project_id=? AND member_id=?",
+                    (project_id, current["id"]),
+                ).fetchone()
+                if not membership or membership["role"] not in ("owner", "manager", "reviewer"):
+                    raise HTTPException(403, "Reviewer role required")
+            rows = c.execute(
+                """SELECT m.id,m.name,pm.role FROM project_members pm
+                   JOIN members m ON m.id=pm.member_id AND m.tenant_id=?
+                   WHERE pm.project_id=? AND pm.role IN ('owner','manager','reviewer')
+                   ORDER BY CASE pm.role WHEN 'owner' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END,
+                            m.name,m.id""",
+                (project["tenant_id"], project_id),
+            ).fetchall()
+            return {"items": [dict(row) for row in rows]}
+
+    @app.post("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/assignment")
+    def assign_workflow_intervention_owner(
+        project_id: str, execution_id: str, payload: dict = Body(default={}),
+        authorization: str = Header(None),
+    ):
+        current = _member_actor(authorization)
+        assigned_to = payload.get("assigned_to_member_id")
+        if assigned_to is not None:
+            assigned_to = str(assigned_to).strip()
+            if not assigned_to or len(assigned_to) > 160:
+                raise HTTPException(422, "assigned_to_member_id must be a valid member ID or null")
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            is_platform_admin = current.get("role") == "admin" and current.get("tenant_id") == "tenant-default"
+            if not is_platform_admin:
+                membership = c.execute(
+                    "SELECT role FROM project_members WHERE project_id=? AND member_id=?",
+                    (project_id, current["id"]),
+                ).fetchone()
+                if not membership or membership["role"] not in ("owner", "manager", "reviewer"):
+                    raise HTTPException(403, "Reviewer role required")
+            execution = c.execute(
+                """SELECT e.id,e.tenant_id,e.task_id,e.workflow_run_id,e.assigned_to_member_id,
+                          e.worker_outcome,e.attempt_count,e.max_retries,e.superseded_by_execution_id
+                   FROM workflow_agent_executions e
+                   JOIN workflow_runs wr ON wr.id=e.workflow_run_id
+                     AND wr.tenant_id=e.tenant_id AND wr.project_id=e.project_id
+                     AND wr.task_id=e.task_id AND wr.status='ACTIVE'
+                   WHERE e.id=? AND e.tenant_id=? AND e.project_id=?
+                     AND e.superseded_by_execution_id IS NULL
+                     AND ((e.worker_outcome='FAILED' AND e.attempt_count>e.max_retries)
+                       OR EXISTS (SELECT 1 FROM workflow_agent_execution_artifacts a
+                                  WHERE a.tenant_id=e.tenant_id AND a.execution_id=e.id
+                                    AND a.review_status='REJECTED'))
+                   AND wr.id=(SELECT ar.id FROM workflow_runs ar
+                     WHERE ar.tenant_id=e.tenant_id AND ar.project_id=e.project_id
+                       AND ar.task_id=e.task_id AND ar.status='ACTIVE'
+                     ORDER BY ar.started_at DESC,ar.id DESC LIMIT 1)""",
+                (execution_id, project["tenant_id"], project_id),
+            ).fetchone()
+            if not execution:
+                raise HTTPException(404, "Active intervention not found")
+            if assigned_to:
+                target = c.execute(
+                    """SELECT m.id,m.name,pm.role FROM members m
+                       JOIN project_members pm ON pm.member_id=m.id AND pm.project_id=?
+                       WHERE m.id=? AND m.tenant_id=?
+                         AND pm.role IN ('owner','manager','reviewer')""",
+                    (project_id, assigned_to, project["tenant_id"]),
+                ).fetchone()
+                if not target:
+                    raise HTTPException(422, "Assignee must be an eligible project owner, manager, or reviewer")
+                assignee_name = target["name"]
+            else:
+                assignee_name = None
+            stamp = _stamp()
+            previous = execution["assigned_to_member_id"]
+            c.execute(
+                """UPDATE workflow_agent_executions
+                   SET assigned_to_member_id=?,assigned_by_member_id=?,assigned_at=?,updated_at=?
+                   WHERE id=? AND tenant_id=? AND project_id=?""",
+                (assigned_to, current["id"], stamp, stamp, execution_id, project["tenant_id"], project_id),
+            )
+            event_id = "wfaevt_" + uuid.uuid4().hex
+            c.execute(
+                """INSERT INTO workflow_agent_execution_events
+                   (id,execution_id,tenant_id,event_type,actor_member_id,payload_json,created_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                (event_id, execution_id, project["tenant_id"],
+                 "workflow.agent_execution.intervention_assigned" if assigned_to else "workflow.agent_execution.intervention_unassigned",
+                 current["id"], json.dumps({"previous_assignee_member_id": previous,
+                     "assigned_to_member_id": assigned_to, "reason": str(payload.get("reason") or "").strip()[:1000]},
+                     sort_keys=True, separators=(",", ":")), stamp),
+            )
+            if assigned_to and enqueue_notification:
+                task = c.execute("SELECT title FROM tasks WHERE id=?", (execution["task_id"],)).fetchone()
+                enqueue_notification(
+                    c, assigned_to, project["tenant_id"], execution["task_id"], project_id,
+                    "WORKFLOW_AGENT_INTERVENTION_ASSIGNED", "你已被指派处理 Workflow 异常",
+                    f"任务「{task['title'] if task else execution['task_id']}」有一项 Agent 执行异常已指派给你，请进入 Workflow 执行中心处理。",
+                    "HIGH", idempotency_key=f"workflow-agent-intervention-assigned:{event_id}",
+                )
+        return {"execution_id": execution_id, "assigned_to_member_id": assigned_to,
+                "assignee_name": assignee_name, "assigned_by_member_id": current["id"],
+                "assigned_at": stamp, "processing_status": "ASSIGNED" if assigned_to else "UNASSIGNED"}
 
     @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}")
     def get_workflow_agent_execution(
