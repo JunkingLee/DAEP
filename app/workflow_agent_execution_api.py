@@ -420,6 +420,91 @@ def register_workflow_agent_execution_routes(
                 list_execution_artifacts(c, tenant_id=project["tenant_id"], execution_id=execution_id),
             )
 
+    @app.post("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/artifacts/{artifact_id}/review")
+    def review_workflow_agent_execution_artifact(
+        project_id: str,
+        execution_id: str,
+        artifact_id: str,
+        payload: dict = Body(default={}),
+        authorization: str = Header(None),
+    ):
+        """Record a one-time human decision for an Agent-submitted artifact."""
+        current = _member_actor(authorization)
+        decision = str(payload.get("decision") or "").strip().upper()
+        comment = str(payload.get("comment") or "").strip()
+        if decision not in ("APPROVE", "REJECT"):
+            raise HTTPException(422, "decision must be APPROVE or REJECT")
+        if len(comment) > 4000:
+            raise HTTPException(422, "comment must be at most 4000 characters")
+        if decision == "REJECT" and not comment:
+            raise HTTPException(422, "A rejection reason is required")
+
+        stamp = _stamp()
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            artifact = c.execute(
+                """SELECT id,tenant_id,project_id,task_id,artifact_key,title,review_status
+                   FROM workflow_agent_execution_artifacts
+                   WHERE tenant_id=? AND project_id=? AND execution_id=? AND id=?""",
+                (project["tenant_id"], project_id, execution_id, artifact_id),
+            ).fetchone()
+            if not artifact:
+                raise HTTPException(404, "Agent execution artifact not found")
+
+            is_platform_admin = (
+                current.get("role") == "admin"
+                and current.get("tenant_id") == "tenant-default"
+            )
+            if not is_platform_admin:
+                membership = c.execute(
+                    "SELECT role FROM project_members WHERE project_id=? AND member_id=?",
+                    (project_id, current["id"]),
+                ).fetchone()
+                if not membership or membership["role"] not in ("owner", "manager", "reviewer"):
+                    raise HTTPException(403, "Reviewer role required")
+
+            if artifact["review_status"] != "PENDING":
+                raise HTTPException(409, "Agent execution artifact has already been reviewed")
+            status = "APPROVED" if decision == "APPROVE" else "REJECTED"
+            updated = c.execute(
+                """UPDATE workflow_agent_execution_artifacts
+                   SET review_status=?,review_comment=?,reviewed_by_member_id=?,reviewed_at=?
+                   WHERE tenant_id=? AND project_id=? AND execution_id=? AND id=?
+                     AND review_status='PENDING'""",
+                (status, comment, current["id"], stamp, project["tenant_id"],
+                 project_id, execution_id, artifact_id),
+            )
+            if updated.rowcount != 1:
+                raise HTTPException(409, "Agent execution artifact review was already recorded")
+
+            event_id = "wfaevt_" + uuid.uuid4().hex
+            c.execute(
+                """INSERT INTO workflow_agent_execution_events
+                   (id,execution_id,tenant_id,event_type,actor_member_id,payload_json,created_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                (
+                    event_id, execution_id, project["tenant_id"],
+                    "workflow.agent_execution.artifact_reviewed", current["id"],
+                    json.dumps({
+                        "artifact_id": artifact_id,
+                        "artifact_key": artifact["artifact_key"],
+                        "title": artifact["title"],
+                        "decision": decision,
+                        "review_status": status,
+                        "comment": comment,
+                    }, sort_keys=True, separators=(",", ":")),
+                    stamp,
+                ),
+            )
+            return {
+                "artifact_id": artifact_id,
+                "execution_id": execution_id,
+                "review_status": status,
+                "reviewed_by_member_id": current["id"],
+                "reviewed_at": stamp,
+                "event_id": event_id,
+            }
+
     @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/events")
     def get_workflow_agent_execution_events(
         project_id: str,
