@@ -60,8 +60,9 @@ def _setup():
     c.execute(
         """INSERT INTO projects(id,tenant_id,status) VALUES('project-a','tenant-a','ACTIVE')"""
     )
-    c.execute("CREATE TABLE members(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL)")
-    c.execute("INSERT INTO members(id,tenant_id) VALUES('member-a','tenant-a')")
+    c.execute("CREATE TABLE members(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,name TEXT NOT NULL)")
+    c.execute("INSERT INTO members(id,tenant_id,name) VALUES('member-a','tenant-a','Reviewer A')")
+    c.execute("INSERT INTO members(id,tenant_id,name) VALUES('member-b','tenant-a','Manager B')")
     c.execute("CREATE TABLE project_members(project_id TEXT NOT NULL,member_id TEXT NOT NULL,role TEXT NOT NULL)")
     c.execute("""CREATE TABLE workflow_runs(
         id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
@@ -836,7 +837,8 @@ def test_workflow_intervention_reminders_are_worker_only_and_idempotent():
         """UPDATE workflow_agent_executions
            SET worker_outcome='FAILED',attempt_count=3,max_retries=2,
                worker_finished_at='2026-12-01T00:00:00+00:00',
-               updated_at='2026-12-01T00:00:00+00:00'
+               updated_at='2026-12-01T00:00:00+00:00',
+               assigned_to_member_id='member-a'
            WHERE id=?""",
         (record["id"],),
     )
@@ -883,3 +885,64 @@ def test_workflow_intervention_reminders_are_worker_only_and_idempotent():
     with pytest.raises(HTTPException) as denied:
         route(authorization="Bearer invalid")
     assert denied.value.status_code == 401
+
+
+def test_intervention_owner_assignment_is_scoped_audited_and_notifies_assignee():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+            started_at,updated_at)
+           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]',
+                  '2026-12-07T00:00:00+00:00','2026-12-07T00:00:00+00:00')"""
+    )
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET worker_outcome='FAILED',attempt_count=3,max_retries=2
+           WHERE id=?""",
+        (record["id"],),
+    )
+    notifications = []
+
+    def enqueue(_c, recipient, tenant, task, project, message_type, title, content,
+                priority, idempotency_key=None):
+        notifications.append((recipient, message_type, priority, idempotency_key))
+        return "msg-assigned"
+
+    routes = _routes(c, enqueue_notification=enqueue)
+    eligible = routes["/api/v1/projects/{project_id}/workflow-agent-executions/intervention-assignees"]
+    assert {item["id"] for item in eligible("project-a", authorization="Bearer member")["items"]} == {
+        "member-a", "member-b"
+    }
+    assign = routes["/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/assignment"]
+    result = assign("project-a", record["id"], {"assigned_to_member_id": "member-b"},
+                    authorization="Bearer member")
+    assert result["assigned_to_member_id"] == "member-b"
+    assert result["assignee_name"] == "Manager B"
+    assert result["processing_status"] == "ASSIGNED"
+    assert notifications == [(
+        "member-b", "WORKFLOW_AGENT_INTERVENTION_ASSIGNED", "HIGH",
+        notifications[0][3],
+    )]
+    assert notifications[0][3].startswith("workflow-agent-intervention-assigned:")
+    event = c.execute(
+        """SELECT event_type,actor_member_id,payload_json
+           FROM workflow_agent_execution_events WHERE execution_id=?""",
+        (record["id"],),
+    ).fetchone()
+    assert event["event_type"] == "workflow.agent_execution.intervention_assigned"
+    assert event["actor_member_id"] == "member-a"
+    assert json.loads(event["payload_json"])["assigned_to_member_id"] == "member-b"
+
+    queue = routes["/api/v1/projects/{project_id}/workflow-agent-executions/interventions"]
+    item = queue("project-a", authorization="Bearer member")["items"][0]
+    assert item["assigned_to_member_id"] == "member-b"
+    assert item["assignee_name"] == "Manager B"
+    assert item["processing_status"] == "ASSIGNED"
+    assert "age_hours" in item
+
+    with pytest.raises(HTTPException) as invalid:
+        assign("project-a", record["id"], {"assigned_to_member_id": "not-a-project-member"},
+               authorization="Bearer member")
+    assert invalid.value.status_code == 422
