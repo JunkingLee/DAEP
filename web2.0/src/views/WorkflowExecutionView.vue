@@ -17,7 +17,7 @@ interface AgentExecution {
   id:string; workflow_run_id:string; task_id:string; stage_key:string; profile_key:string;
   status:'PLANNED'|'DRY_RUN'|'FAILED'|'CANCELLED'; created_at:string; updated_at:string;
   worker_id?:string|null; lease_expires_at?:string|null; heartbeat_at?:string|null; attempt_count?:number;
-  result:Record<string,unknown>; worker_outcome?:'SUCCEEDED'|'FAILED'|null; worker_result?:Record<string,unknown>; worker_finished_at?:string|null;
+  result:Record<string,unknown>; worker_outcome?:'SUCCEEDED'|'FAILED'|null; worker_result?:Record<string,unknown>; worker_finished_at?:string|null; artifacts?:Array<Record<string,unknown>>;
 }
 interface RunDetail extends RunItem {
   workflow_snapshot:Array<Record<string,unknown>>;
@@ -219,6 +219,20 @@ onMounted(load);
                 <p class="text-[11px] text-light-on-surface-variant mt-1">{{workerLeaseLabel(execution)}}<span v-if="execution.worker_id"> · {{execution.worker_id}}</span><span v-if="execution.attempt_count"> · 领取次数 {{execution.attempt_count}}</span><span v-if="execution.heartbeat_at"> · 心跳 {{formatTime(execution.heartbeat_at)}}</span></p>
                 <p v-if="typeof execution.worker_result?.summary==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.worker_result.summary}}</p>
                 <p v-else-if="typeof execution.result?.message==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.result.message}}</p>
+                <div v-if="execution.artifacts?.length" class="mt-3 border-t border-light-outline-variant pt-3">
+                  <p class="text-xs font-medium mb-2">Agent 提交的交付物（{{execution.artifacts.length}}）</p>
+                  <div class="space-y-2">
+                    <div v-for="artifact in execution.artifacts" :key="String(artifact.id)" class="rounded-md bg-light-surface-container-low p-2">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="text-xs font-medium">{{artifact.title}}</span>
+                        <span class="text-[10px] text-light-on-surface-variant">{{artifact.artifact_type}}</span>
+                      </div>
+                      <a :href="String(artifact.uri)" target="_blank" rel="noopener noreferrer" class="block mt-1 text-xs text-light-primary underline break-all">{{artifact.uri}}</a>
+                      <p v-if="artifact.commit_sha" class="mt-1 text-[11px] text-light-on-surface-variant font-mono">Commit {{artifact.commit_sha}}</p>
+                    </div>
+                  </div>
+                  <p class="text-[11px] text-light-on-surface-variant mt-2">交付物已登记，尚未代表业务验收通过。</p>
+                </div>
               </article>
             </div>
           </div>
