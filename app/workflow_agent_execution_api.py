@@ -433,6 +433,8 @@ def register_workflow_agent_execution_routes(
         if require_worker is None:
             raise HTTPException(503, "Worker execution protocol is not configured")
         identity = require_worker(authorization)
+        if not isinstance(identity, dict):
+            identity = None
         worker_id = identity["worker_id"] if identity else str(payload.get("worker_id") or "").strip()
         lease_token = str(payload.get("lease_token") or "").strip()
         outcome = str(payload.get("outcome") or "").strip().upper()
