@@ -17,13 +17,15 @@ interface AgentExecution {
   id:string; workflow_run_id:string; task_id:string; stage_key:string; profile_key:string;
   status:'PLANNED'|'DRY_RUN'|'FAILED'|'CANCELLED'; created_at:string; updated_at:string;
   worker_id?:string|null; lease_expires_at?:string|null; heartbeat_at?:string|null; attempt_count?:number; max_retries?:number; available_at?:string|null;
+  dispatch_priority?:number; dispatch_paused_at?:string|null; dispatch_paused_by?:string|null; dispatch_pause_reason?:string|null;
   result:Record<string,unknown>; worker_outcome?:'SUCCEEDED'|'FAILED'|null; worker_result?:Record<string,unknown>; worker_finished_at?:string|null; retry_of_execution_id?:string|null; superseded_by_execution_id?:string|null; artifacts?:Array<Record<string,unknown>>;
 }
 interface ExecutionQueue {
   as_of:string;
-  summary:{queued:number;leased:number;delayed:number;expired:number;failed:number;cancelled:number;total:number;active_workers:number};
+  summary:{queued:number;leased:number;delayed:number;expired:number;paused:number;failed:number;cancelled:number;total:number;active_workers:number};
   workers:Array<{worker_id:string;active_executions:number;last_heartbeat:string|null;nearest_lease_expiry:string|null}>;
-  queued_items:Array<{id:string;task_id:string;task_title:string|null;workflow_run_id:string;stage_key:string;profile_key:string;created_at:string;available_at:string|null;attempt_count:number;max_retries:number}>;
+  queued_items:Array<{id:string;task_id:string;task_title:string|null;workflow_run_id:string;stage_key:string;profile_key:string;created_at:string;available_at:string|null;attempt_count:number;max_retries:number;dispatch_priority:number}>;
+  paused_items:Array<{id:string;task_id:string;task_title:string|null;workflow_run_id:string;stage_key:string;profile_key:string;created_at:string;dispatch_priority:number;dispatch_paused_at:string;dispatch_paused_by:string;dispatch_pause_reason:string}>;
 }
 interface RunDetail extends RunItem {
   workflow_snapshot:Array<Record<string,unknown>>;
@@ -60,7 +62,7 @@ interface InterventionItem {
 const loading=ref(false);
 const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,stage_distribution:[] as Array<{stage_key:string;count:number}>});
 const runs=ref<RunItem[]>([]);
-const executionQueue=ref<ExecutionQueue>({as_of:'',summary:{queued:0,leased:0,delayed:0,expired:0,failed:0,cancelled:0,total:0,active_workers:0},workers:[],queued_items:[]});
+const executionQueue=ref<ExecutionQueue>({as_of:'',summary:{queued:0,leased:0,delayed:0,expired:0,paused:0,failed:0,cancelled:0,total:0,active_workers:0},workers:[],queued_items:[],paused_items:[]});
 const interventions=ref<InterventionItem[]>([]);
 const feedbackItems=ref<FeedbackItem[]>([]);
 const updatingFeedbackId=ref('');
@@ -87,6 +89,7 @@ const reviewingArtifactId=ref('');
 const retryingExecutionId=ref('');
 const cancellingExecutionId=ref('');
 const executionCancellationReason=ref('');
+const dispatchingExecutionId=ref('');
 const interventionReason=ref('');
 const advancingWorkflow=ref(false);
 const selected=ref<RunDetail|null>(null);
@@ -260,6 +263,38 @@ async function cancelAgentExecution(execution:AgentExecution){
   }catch(e){showToast(e instanceof Error?e.message:'取消 Agent 执行失败','error');}
   finally{cancellingExecutionId.value='';}
 }
+async function controlExecutionDispatch(item:{id:string},action:'PAUSE'|'RESUME'|'SET_PRIORITY'){
+  if(!projectId.value||dispatchingExecutionId.value)return;
+  const payload:Record<string,unknown>={action};
+  if(action==='PAUSE'){
+    const reason=(window.prompt('暂停原因（必填）')||'').trim();
+    if(!reason)return;
+    if(reason.length>500){showToast('暂停原因不能超过 500 个字符','error');return;}
+    payload.reason=reason;
+  }
+  if(action==='SET_PRIORITY'){
+    const value=window.prompt('设置派发优先级（-100 到 100，数值越大越优先）','0');
+    if(value===null)return;
+    const priority=Number(value);
+    if(!Number.isInteger(priority)||priority < -100||priority > 100){
+      showToast('优先级必须是 -100 到 100 的整数','error');return;
+    }
+    payload.priority=priority;
+  }
+  dispatchingExecutionId.value=item.id;
+  try{
+    await api(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${item.id}/dispatch-control`,{
+      method:'POST',body:JSON.stringify(payload)
+    });
+    showToast(action==='PAUSE'?'执行已暂停派发':action==='RESUME'?'执行已恢复派发':'执行优先级已更新','success');
+    await load();
+    if(selected.value){
+      const current=runs.value.find(run=>run.id===selected.value?.id);
+      if(current)await openRun(current);
+    }
+  }catch(e){showToast(e instanceof Error?e.message:'更新执行调度状态失败','error');}
+  finally{dispatchingExecutionId.value='';}
+}
 async function retryAgentExecution(execution:AgentExecution){
   if(!projectId.value||retryingExecutionId.value||!execution.id||execution.superseded_by_execution_id)return;
   const reason=interventionReason.value.trim();
@@ -420,11 +455,12 @@ onMounted(load);
         <div><h2 class="text-sm font-semibold">Agent 执行队列</h2><p class="text-xs text-light-on-surface-variant mt-1">项目级实时快照 · {{executionQueue.as_of?formatTime(executionQueue.as_of):'尚未获取'}}</p></div>
         <span class="text-xs text-light-on-surface-variant">{{executionQueue.summary.total}} 条执行记录</span>
       </div>
-      <div class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2 p-4">
+      <div class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-2 p-4">
         <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">待领取</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.queued}}</p></div>
         <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">有效租约</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.leased}}</p></div>
         <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">延迟重试</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.delayed}}</p></div>
         <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">租约过期</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.expired}}</p></div>
+        <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">暂停派发</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.paused}}</p></div>
         <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">执行失败</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.failed}}</p></div>
         <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">已取消</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.cancelled}}</p></div>
         <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">持有有效租约的 Worker</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.active_workers}}</p></div>
@@ -444,13 +480,35 @@ onMounted(load);
         </div>
       </div>
       <div class="border-t border-light-outline-variant p-4">
-        <p class="text-xs font-medium mb-2">当前可领取队列（最早创建优先，最多展示 10 条）</p>
+        <p class="text-xs font-medium mb-2">当前可领取队列（优先级从高到低，同优先级按创建时间排序）</p>
         <div v-if="!executionQueue.queued_items.length" class="text-xs text-light-on-surface-variant">当前没有到期且可领取的执行。</div>
         <div v-else class="space-y-2">
-          <button v-for="item in executionQueue.queued_items" :key="item.id" class="w-full rounded-lg border border-light-outline-variant p-3 text-left hover:bg-light-surface-container-low" @click="openQueueRun(item.workflow_run_id)">
-            <div class="flex flex-wrap items-center justify-between gap-2"><span class="text-xs font-medium">{{item.task_title||item.task_id}} · {{stageName(item.stage_key)}}</span><span class="text-[10px] text-light-on-surface-variant">尝试 {{item.attempt_count}} / {{item.max_retries+1}}</span></div>
-            <p class="text-[11px] text-light-on-surface-variant mt-1">{{item.profile_key}} · Run {{item.workflow_run_id}} · 创建 {{formatTime(item.created_at)}}</p>
-          </button>
+          <article v-for="item in executionQueue.queued_items" :key="item.id" class="rounded-lg border border-light-outline-variant p-3">
+            <button class="w-full text-left hover:text-light-primary" @click="openQueueRun(item.workflow_run_id)">
+              <div class="flex flex-wrap items-center justify-between gap-2"><span class="text-xs font-medium">{{item.task_title||item.task_id}} · {{stageName(item.stage_key)}}</span><span class="text-[10px] text-light-on-surface-variant">优先级 {{item.dispatch_priority}} · 尝试 {{item.attempt_count}} / {{item.max_retries+1}}</span></div>
+              <p class="text-[11px] text-light-on-surface-variant mt-1">{{item.profile_key}} · Run {{item.workflow_run_id}} · 创建 {{formatTime(item.created_at)}}</p>
+            </button>
+            <div v-if="canReviewInterventions" class="flex flex-wrap gap-2 mt-2">
+              <button class="h-8 px-2 rounded border border-light-outline-variant text-xs" :disabled="dispatchingExecutionId===item.id" @click="controlExecutionDispatch(item,'SET_PRIORITY')">调整优先级</button>
+              <button class="h-8 px-2 rounded border border-light-outline-variant text-xs" :disabled="dispatchingExecutionId===item.id" @click="controlExecutionDispatch(item,'PAUSE')">暂停派发</button>
+            </div>
+          </article>
+        </div>
+      </div>
+      <div v-if="canReviewInterventions" class="border-t border-light-outline-variant p-4">
+        <p class="text-xs font-medium mb-2">人工暂停的执行</p>
+        <div v-if="!executionQueue.paused_items.length" class="text-xs text-light-on-surface-variant">当前没有人工暂停的执行。</div>
+        <div v-else class="space-y-2">
+          <article v-for="item in executionQueue.paused_items" :key="item.id" class="rounded-lg border border-light-outline-variant p-3">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <button class="min-w-0 flex-1 text-left" @click="openQueueRun(item.workflow_run_id)">
+                <p class="text-xs font-medium">{{item.task_title||item.task_id}} · {{stageName(item.stage_key)}}</p>
+                <p class="text-[11px] text-light-on-surface-variant mt-1">优先级 {{item.dispatch_priority}} · 暂停于 {{formatTime(item.dispatch_paused_at)}}</p>
+                <p class="text-[11px] text-light-on-surface-variant mt-1">原因：{{item.dispatch_pause_reason}}</p>
+              </button>
+              <button v-if="canReviewInterventions" class="h-8 px-3 rounded border border-light-outline-variant text-xs" :disabled="dispatchingExecutionId===item.id" @click="controlExecutionDispatch(item,'RESUME')">恢复派发</button>
+            </div>
+          </article>
         </div>
       </div>
     </section>
