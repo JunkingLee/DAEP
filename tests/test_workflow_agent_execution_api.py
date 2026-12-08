@@ -621,6 +621,34 @@ def test_orchestrator_agent_execution_planning_is_idempotent_and_validates_profi
         )
 
 
+def test_manager_can_manually_retry_failed_execution_after_retry_budget_exhaustion():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET status='FAILED',worker_outcome='FAILED',attempt_count=3
+           WHERE id=?""",
+        (record["id"],),
+    )
+    retry = _routes(c)["/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/retry"]
+    result = retry(
+        "project-a", record["id"], {"reason":"负责人确认失败原因已修复，批准人工重新执行"},
+        authorization="Bearer member",
+    )
+    assert result["status"] == "PLANNED"
+    assert result["retry_of_execution_id"] == record["id"]
+    old = c.execute(
+        "SELECT superseded_by_execution_id FROM workflow_agent_executions WHERE id=?",
+        (record["id"],),
+    ).fetchone()
+    assert old["superseded_by_execution_id"] == result["execution"]["id"]
+    event = c.execute(
+        "SELECT event_type,payload_json FROM workflow_agent_execution_events WHERE execution_id=?",
+        (result["execution"]["id"],),
+    ).fetchone()
+    assert event["event_type"] == "workflow.agent_execution.retry_created"
+    assert "负责人确认失败原因已修复" in event["payload_json"]
+
 def test_worker_reported_failure_schedules_bounded_retry_after_delay():
     from dataclasses import replace
 
