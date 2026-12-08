@@ -22,6 +22,9 @@ interface AgentExecution {
 }
 interface ExecutionQueue {
   as_of:string;
+  worker_max_concurrency:number;
+  alert_summary:{LEASE_EXPIRED:number;EXECUTION_TIMEOUT:number;HEARTBEAT_STALE:number;QUEUE_WAIT_LONG:number;total:number};
+  alerts:Array<{execution_id:string;task_id:string;workflow_run_id:string;worker_id:string|null;type:'LEASE_EXPIRED'|'EXECUTION_TIMEOUT'|'HEARTBEAT_STALE'|'QUEUE_WAIT_LONG';severity:'HIGH'|'MEDIUM';detected_at:string;deadline_at:string;message:string}>;
   summary:{queued:number;leased:number;delayed:number;expired:number;paused:number;failed:number;cancelled:number;total:number;active_workers:number};
   workers:Array<{worker_id:string;active_executions:number;last_heartbeat:string|null;nearest_lease_expiry:string|null}>;
   queued_items:Array<{id:string;task_id:string;task_title:string|null;workflow_run_id:string;stage_key:string;profile_key:string;created_at:string;available_at:string|null;attempt_count:number;max_retries:number;dispatch_priority:number}>;
@@ -62,7 +65,7 @@ interface InterventionItem {
 const loading=ref(false);
 const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,stage_distribution:[] as Array<{stage_key:string;count:number}>});
 const runs=ref<RunItem[]>([]);
-const executionQueue=ref<ExecutionQueue>({as_of:'',summary:{queued:0,leased:0,delayed:0,expired:0,paused:0,failed:0,cancelled:0,total:0,active_workers:0},workers:[],queued_items:[],paused_items:[]});
+const executionQueue=ref<ExecutionQueue>({as_of:'',worker_max_concurrency:5,alert_summary:{LEASE_EXPIRED:0,EXECUTION_TIMEOUT:0,HEARTBEAT_STALE:0,QUEUE_WAIT_LONG:0,total:0},alerts:[],summary:{queued:0,leased:0,delayed:0,expired:0,paused:0,failed:0,cancelled:0,total:0,active_workers:0},workers:[],queued_items:[],paused_items:[]});
 const interventions=ref<InterventionItem[]>([]);
 const feedbackItems=ref<FeedbackItem[]>([]);
 const updatingFeedbackId=ref('');
@@ -464,6 +467,24 @@ onMounted(load);
         <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">执行失败</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.failed}}</p></div>
         <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">已取消</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.cancelled}}</p></div>
         <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">持有有效租约的 Worker</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.active_workers}}</p></div>
+      </div>
+      <div v-if="executionQueue.alert_summary.total" class="border-t border-light-outline-variant p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <p class="text-xs font-medium">运行告警</p>
+          <span class="text-xs text-light-on-surface-variant">{{executionQueue.alert_summary.total}} 项 · 只读提示，不会自动修改执行状态</span>
+        </div>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+          <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">租约过期</p><p class="text-lg font-semibold tabular-nums">{{executionQueue.alert_summary.LEASE_EXPIRED}}</p></div>
+          <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">执行超时</p><p class="text-lg font-semibold tabular-nums">{{executionQueue.alert_summary.EXECUTION_TIMEOUT}}</p></div>
+          <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">心跳滞后</p><p class="text-lg font-semibold tabular-nums">{{executionQueue.alert_summary.HEARTBEAT_STALE}}</p></div>
+          <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">排队过久</p><p class="text-lg font-semibold tabular-nums">{{executionQueue.alert_summary.QUEUE_WAIT_LONG}}</p></div>
+        </div>
+        <div class="space-y-2">
+          <button v-for="alert in executionQueue.alerts" :key="alert.execution_id+alert.type" class="w-full text-left rounded-lg border border-light-outline-variant p-3 hover:bg-light-surface-container-low" @click="openQueueRun(alert.workflow_run_id)">
+            <div class="flex flex-wrap items-center justify-between gap-2"><span class="text-xs font-medium">{{alert.message}}</span><span class="text-[10px] text-light-on-surface-variant">{{alert.severity==='HIGH'?'高优先级':'提醒'}}</span></div>
+            <p class="text-[11px] text-light-on-surface-variant mt-1">Task {{alert.task_id}} · {{alert.worker_id||'尚未分配 Worker'}} · 截止 {{formatTime(alert.deadline_at)}}</p>
+          </button>
+        </div>
       </div>
       <div class="px-4 pb-4">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
