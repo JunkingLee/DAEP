@@ -886,7 +886,7 @@ def register_workflow_agent_execution_routes(
                 if not membership or membership["role"] not in ("owner", "manager", "reviewer"):
                     raise HTTPException(403, "Reviewer role required")
             execution = c.execute(
-                """SELECT id,assigned_to_member_id,intervention_status
+                """SELECT id,task_id,workflow_run_id,assigned_to_member_id,intervention_status
                    FROM workflow_agent_executions
                    WHERE id=? AND tenant_id=? AND project_id=?
                      AND superseded_by_execution_id IS NULL
@@ -939,13 +939,135 @@ def register_workflow_agent_execution_routes(
                      "feedback_stage_key": feedback_stage_key or None,
                  }, sort_keys=True, separators=(",", ":")), stamp),
             )
+            feedback_item_id = None
+            if status == "RESOLVED" and feedback_stage_key:
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}", feedback_stage_key):
+                    raise HTTPException(422, "feedback_stage_key must be a safe stage identifier")
+                task = c.execute(
+                    """SELECT t.requirement_id FROM tasks t
+                       JOIN requirements r ON r.id=t.requirement_id
+                       WHERE t.id=? AND r.project_id=?""",
+                    (execution["task_id"], project_id),
+                ).fetchone()
+                if not task:
+                    raise HTTPException(409, "Feedback source Task or Requirement is unavailable")
+                feedback_item_id = "sdlc_feedback_" + uuid.uuid4().hex
+                c.execute(
+                    """INSERT OR IGNORE INTO workflow_sdlc_feedback_items
+                       (id,tenant_id,project_id,requirement_id,task_id,workflow_run_id,
+                        execution_id,feedback_stage_key,root_cause_category,root_cause_note,
+                        corrective_action,status,created_by_member_id,created_at,updated_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,'OPEN',?,?,?)""",
+                    (feedback_item_id, project["tenant_id"], project_id, task["requirement_id"],
+                     execution["task_id"], execution["workflow_run_id"], execution_id,
+                     feedback_stage_key, root_cause_category, root_cause_note,
+                     corrective_action, current["id"], stamp, stamp),
+                )
+                feedback = c.execute(
+                    "SELECT id FROM workflow_sdlc_feedback_items WHERE execution_id=? AND tenant_id=?",
+                    (execution_id, project["tenant_id"]),
+                ).fetchone()
+                feedback_item_id = feedback["id"] if feedback else None
+                c.execute(
+                    """INSERT INTO workflow_agent_execution_events
+                       (id,execution_id,tenant_id,event_type,actor_member_id,payload_json,created_at)
+                       VALUES(?,?,?,?,?,?,?)""",
+                    ("wfaevt_" + uuid.uuid4().hex, execution_id, project["tenant_id"],
+                     "workflow.agent_execution.sdlc_feedback_created", current["id"],
+                     json.dumps({"feedback_item_id": feedback_item_id,
+                                 "feedback_stage_key": feedback_stage_key,
+                                 "requirement_id": task["requirement_id"]},
+                                sort_keys=True, separators=(",", ":")), stamp),
+                )
         return {"execution_id": execution_id, "intervention_status": status,
                 "acknowledged_at": acknowledged_at or stamp if status == "IN_PROGRESS" else None,
                 "resolved_at": resolved_at, "resolution_note": note or None,
                 "root_cause_category": root_cause_category or None,
                 "root_cause_note": root_cause_note or None,
                 "corrective_action": corrective_action or None,
-                "feedback_stage_key": feedback_stage_key or None}
+                "feedback_stage_key": feedback_stage_key or None,
+                "feedback_item_id": feedback_item_id}
+
+    @app.get("/api/v1/projects/{project_id}/workflow-feedback-items")
+    def list_workflow_feedback_items(project_id: str, status: str = "", authorization: str = Header(None)):
+        current = _member_actor(authorization)
+        normalized_status = status.strip().upper()
+        if normalized_status and normalized_status not in ("OPEN", "IN_PROGRESS", "DONE"):
+            raise HTTPException(422, "status must be OPEN, IN_PROGRESS, or DONE")
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            rows = c.execute(
+                """SELECT f.*,r.title AS requirement_title,t.title AS task_title,
+                          m.name AS assignee_name
+                   FROM workflow_sdlc_feedback_items f
+                   JOIN requirements r ON r.id=f.requirement_id AND r.project_id=f.project_id
+                   JOIN tasks t ON t.id=f.task_id AND t.requirement_id=f.requirement_id
+                   LEFT JOIN members m ON m.id=f.assigned_to_member_id AND m.tenant_id=f.tenant_id
+                   WHERE f.tenant_id=? AND f.project_id=?
+                     AND (?='' OR f.status=?)
+                   ORDER BY CASE f.status WHEN 'OPEN' THEN 0 WHEN 'IN_PROGRESS' THEN 1 ELSE 2 END,
+                            f.created_at DESC,f.id
+                   LIMIT 200""",
+                (project["tenant_id"], project_id, normalized_status, normalized_status),
+            ).fetchall()
+            return {"items": [dict(row) for row in rows], "total": len(rows)}
+
+    @app.patch("/api/v1/projects/{project_id}/workflow-feedback-items/{item_id}")
+    def update_workflow_feedback_item(project_id: str, item_id: str, payload: dict = Body(default={}),
+                                      authorization: str = Header(None)):
+        current = _member_actor(authorization)
+        status = str(payload.get("status") or "").strip().upper()
+        assigned_to = payload.get("assigned_to_member_id")
+        if status not in ("OPEN", "IN_PROGRESS", "DONE"):
+            raise HTTPException(422, "status must be OPEN, IN_PROGRESS, or DONE")
+        if assigned_to is not None:
+            assigned_to = str(assigned_to).strip() or None
+        stamp = _stamp()
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            membership = c.execute(
+                "SELECT role FROM project_members WHERE project_id=? AND member_id=?",
+                (project_id, current["id"]),
+            ).fetchone()
+            is_platform_admin = current.get("role") == "admin" and current.get("tenant_id") == "tenant-default"
+            if not is_platform_admin and (not membership or membership["role"] not in ("owner", "manager", "reviewer")):
+                raise HTTPException(403, "Reviewer role required")
+            item = c.execute(
+                "SELECT id,execution_id FROM workflow_sdlc_feedback_items WHERE id=? AND tenant_id=? AND project_id=?",
+                (item_id, project["tenant_id"], project_id),
+            ).fetchone()
+            if not item:
+                raise HTTPException(404, "SDLC feedback item not found")
+            if assigned_to:
+                eligible = c.execute(
+                    """SELECT m.id FROM members m JOIN project_members pm
+                       ON pm.member_id=m.id AND pm.project_id=?
+                       WHERE m.id=? AND m.tenant_id=?
+                         AND pm.role IN ('owner','manager','reviewer')""",
+                    (project_id, assigned_to, project["tenant_id"]),
+                ).fetchone()
+                if not eligible:
+                    raise HTTPException(422, "Assignee must be a project owner, manager, or reviewer")
+            c.execute(
+                """UPDATE workflow_sdlc_feedback_items
+                   SET status=?,assigned_to_member_id=?,updated_at=?,
+                       completed_at=CASE WHEN ?='DONE' THEN COALESCE(completed_at,?)
+                                         WHEN ?<>'DONE' THEN NULL ELSE completed_at END
+                   WHERE id=? AND tenant_id=? AND project_id=?""",
+                (status, assigned_to, stamp, status, stamp, status, item_id, project["tenant_id"], project_id),
+            )
+            c.execute(
+                """INSERT INTO workflow_agent_execution_events
+                   (id,execution_id,tenant_id,event_type,actor_member_id,payload_json,created_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                ("wfaevt_" + uuid.uuid4().hex, item["execution_id"], project["tenant_id"],
+                 "workflow.agent_execution.sdlc_feedback_updated", current["id"],
+                 json.dumps({"feedback_item_id": item_id, "status": status,
+                             "assigned_to_member_id": assigned_to},
+                            sort_keys=True, separators=(",", ":")), stamp),
+            )
+            return {"id": item_id, "status": status, "assigned_to_member_id": assigned_to,
+                    "updated_at": stamp, "workflow_advanced": False, "execution_created": False}
 
     @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/intervention-metrics")
     def get_workflow_intervention_metrics(project_id: str, authorization: str = Header(None)):
