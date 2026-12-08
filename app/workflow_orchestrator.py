@@ -107,10 +107,10 @@ def evaluate_workflow_orchestration(
                         "pending_artifact_ids": pending,
                         "rejected_artifact_ids": rejected,
                     })
-            if blockers:
-                if any("ARTIFACTS_REJECTED" in item["reasons"] for item in blockers):
+            if blockers and decision not in ("MANUAL_INTERVENTION_REQUIRED", "WAITING_FOR_AGENT_RETRY"):
+                if any("ARTIFACTS_REJECTED" in item.get("reasons", []) for item in blockers):
                     decision, action = "REWORK_REQUIRED", "CREATE_REWORK_EXECUTION"
-                elif any("ARTIFACTS_PENDING_REVIEW" in item["reasons"] for item in blockers):
+                elif any("ARTIFACTS_PENDING_REVIEW" in item.get("reasons", []) for item in blockers):
                     decision, action = "WAITING_FOR_HUMAN_ACCEPTANCE", "REVIEW_AGENT_ARTIFACTS"
                 else:
                     decision, action = "WAITING_FOR_AGENT_EXECUTION", "WAIT_FOR_AGENT_EXECUTION"
