@@ -78,7 +78,7 @@ Example Runtime request:
 Example response:
 
 ```json
-{"outcome":"SUCCEEDED","summary":"Implementation completed; awaiting review."}
+{"outcome":"SUCCEEDED","summary":"Implementation completed; awaiting review.","artifacts":[{"artifact_key":"commit-main","artifact_type":"git_commit","title":"Implementation commit","uri":"https://git.example/commit/abc1234","commit_sha":"abc1234","metadata":{"branch":"feature/example"}}]}
 ```
 
 
