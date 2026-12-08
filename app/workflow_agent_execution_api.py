@@ -191,6 +191,82 @@ def register_workflow_agent_execution_routes(
                 raise HTTPException(409, "Execution lease is missing, expired, or owned by another Worker")
         return result
 
+    @app.post("/internal/v1/workflow-agent-executions/{execution_id}/context")
+    def get_workflow_agent_execution_context(
+        execution_id: str, payload: dict = Body(default={}), authorization: str = Header(None)
+    ):
+        """Return only the task context for the current live lease owner."""
+        if require_worker is None:
+            raise HTTPException(503, "Worker execution protocol is not configured")
+        require_worker(authorization)
+        worker_id = str(payload.get("worker_id") or "").strip()
+        lease_token = str(payload.get("lease_token") or "").strip()
+        if not worker_id or len(worker_id) > 128 or not lease_token or len(lease_token) > 128:
+            raise HTTPException(422, "worker_id and lease_token are required")
+        stamp = _stamp()
+        with conn() as c:
+            row = c.execute(
+                """SELECT e.tenant_id,e.project_id,e.task_id,e.workflow_run_id,
+                          e.stage_key,e.profile_key,e.worker_id,e.lease_token,
+                          e.lease_expires_at,e.worker_outcome,
+                          p.name AS project_name,t.title AS task_title,
+                          t.description AS task_description,t.status AS task_status,
+                          r.title AS requirement_title,
+                          r.description AS requirement_description,
+                          r.acceptance_criteria
+                   FROM workflow_agent_executions e
+                   JOIN projects p ON p.id=e.project_id AND p.tenant_id=e.tenant_id
+                   JOIN tasks t ON t.id=e.task_id
+                   JOIN requirements r ON r.id=t.requirement_id AND r.project_id=p.id
+                   WHERE e.id=? AND e.status='PLANNED' AND e.worker_outcome IS NULL
+                     AND e.worker_id=? AND e.lease_token=? AND e.lease_expires_at>?""",
+                (execution_id, worker_id, lease_token, stamp),
+            ).fetchone()
+            if not row:
+                raise HTTPException(409, "Execution lease is missing, expired, or owned by another Worker")
+            try:
+                criteria = json.loads(row["acceptance_criteria"] or "[]")
+            except (TypeError, ValueError):
+                criteria = []
+            if not isinstance(criteria, list):
+                criteria = []
+            criteria = [
+                str(item).strip()[:2000]
+                for item in criteria[:100]
+                if isinstance(item, (str, int, float)) and str(item).strip()
+            ]
+            c.execute(
+                """INSERT INTO workflow_agent_execution_worker_events
+                   (id,execution_id,tenant_id,worker_id,event_type,payload_json,created_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                (
+                    "wfaw_evt_" + __import__("uuid").uuid4().hex,
+                    execution_id, row["tenant_id"], worker_id,
+                    "workflow.agent_execution.context_accessed",
+                    json.dumps({"project_id": row["project_id"], "task_id": row["task_id"],
+                                "fields": ["project", "task", "requirement", "acceptance_criteria"]},
+                               sort_keys=True, separators=(",", ":")),
+                    stamp,
+                ),
+            )
+            return {
+                "project": {"id": row["project_id"], "name": row["project_name"]},
+                "task": {
+                    "id": row["task_id"], "title": row["task_title"],
+                    "description": row["task_description"] or "",
+                    "status": row["task_status"],
+                },
+                "requirement": {
+                    "title": row["requirement_title"],
+                    "description": row["requirement_description"] or "",
+                    "acceptance_criteria": criteria,
+                },
+                "execution": {
+                    "id": execution_id, "workflow_run_id": row["workflow_run_id"],
+                    "stage_key": row["stage_key"], "profile_key": row["profile_key"],
+                },
+            }
+
     @app.get("/api/v1/projects/{project_id}/workflow-agent-executions")
     def list_workflow_agent_executions(
         project_id: str,
