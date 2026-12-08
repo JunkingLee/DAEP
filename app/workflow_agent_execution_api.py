@@ -150,6 +150,100 @@ def register_workflow_agent_execution_routes(
     def _stamp():
         return now() if now else datetime.now(timezone.utc).isoformat()
 
+    @app.post("/api/v1/projects/{project_id}/workflow-workers")
+    def create_workflow_worker(project_id: str, payload: dict = Body(default={}), authorization: str = Header(None)):
+        current = _member_actor(authorization)
+        name = str(payload.get("name") or "").strip()
+        if not name or len(name) > 120:
+            raise HTTPException(422, "name is required and must be at most 120 characters")
+        max_concurrency = payload.get("max_concurrency", 5)
+        if not isinstance(max_concurrency, int) or isinstance(max_concurrency, bool) or not 1 <= max_concurrency <= 100:
+            raise HTTPException(422, "max_concurrency must be between 1 and 100")
+        capabilities = payload.get("capabilities", [])
+        if not isinstance(capabilities, list) or len(capabilities) > 50 or any(not isinstance(x, str) or len(x) > 80 for x in capabilities):
+            raise HTTPException(422, "capabilities must be a list of at most 50 short strings")
+        stamp = _stamp()
+        worker_id = "wkr_" + uuid.uuid4().hex
+        raw_token = "daep_wk_" + uuid.uuid4().hex + uuid.uuid4().hex
+        token_hash = __import__("hashlib").sha256(raw_token.encode()).hexdigest()
+        with conn() as c:
+            _project_context(c, project_id, current)
+            c.execute("INSERT INTO workflow_workers(id,tenant_id,project_id,name,status,token_hash,capabilities_json,max_concurrency,created_by_member_id,created_at,updated_at) VALUES(?,?,?,?,'ACTIVE',?,?,?,?,?,?)",
+                (worker_id, current.get("tenant_id", "tenant-default"), project_id, name, token_hash,
+                 json.dumps(sorted(set(capabilities))), max_concurrency, current["id"], stamp, stamp))
+        return {"id": worker_id, "project_id": project_id, "name": name, "status": "ACTIVE",
+                "max_concurrency": max_concurrency, "capabilities": sorted(set(capabilities)),
+                "created_at": stamp, "token": raw_token, "token_once": True}
+
+    @app.get("/api/v1/projects/{project_id}/workflow-workers")
+    def list_workflow_workers(project_id: str, authorization: str = Header(None)):
+        current = _member_actor(authorization)
+        with conn() as c:
+            _project_context(c, project_id, current)
+            rows = c.execute("""SELECT id,project_id,name,status,capabilities_json,max_concurrency,
+                created_at,updated_at,last_seen_at FROM workflow_workers
+                WHERE tenant_id=? AND project_id=? ORDER BY created_at DESC,id""",
+                (current.get("tenant_id", "tenant-default"), project_id)).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            try: item["capabilities"] = json.loads(item.pop("capabilities_json") or "[]")
+            except (TypeError, ValueError): item["capabilities"] = []
+            items.append(item)
+        return {"items": items, "count": len(items)}
+
+    @app.post("/api/v1/workflow-workers/{worker_id}/drain")
+    def drain_workflow_worker(worker_id: str, payload: dict = Body(default={}), authorization: str = Header(None)):
+        current = _member_actor(authorization)
+        reason = str(payload.get("reason") or "").strip()
+        if not reason or len(reason) > 500:
+            raise HTTPException(422, "reason is required and must be at most 500 characters")
+        stamp = _stamp()
+        with conn() as c:
+            row = c.execute("SELECT * FROM workflow_workers WHERE id=? AND tenant_id=?",
+                (worker_id, current.get("tenant_id", "tenant-default"))).fetchone()
+            if not row: raise HTTPException(404, "Worker not found")
+            _project_context(c, row["project_id"], current)
+            if row["status"] == "REVOKED": raise HTTPException(409, "Worker credential has been revoked")
+            c.execute("UPDATE workflow_workers SET status='DRAINING',updated_at=? WHERE id=? AND status IN ('ACTIVE','DRAINING')", (stamp, worker_id))
+            active = c.execute("""SELECT COUNT(*) AS n FROM workflow_agent_executions
+                WHERE worker_id=? AND status='PLANNED' AND worker_outcome IS NULL AND lease_expires_at>?""",
+                (worker_id, stamp)).fetchone()["n"]
+        return {"worker_id": worker_id, "status": "DRAINING", "active_executions": int(active),
+                "new_claims_allowed": False, "reason": reason}
+
+    @app.post("/api/v1/workflow-workers/{worker_id}/resume")
+    def resume_workflow_worker(worker_id: str, authorization: str = Header(None)):
+        current = _member_actor(authorization)
+        stamp = _stamp()
+        with conn() as c:
+            row = c.execute("SELECT * FROM workflow_workers WHERE id=? AND tenant_id=?",
+                (worker_id, current.get("tenant_id", "tenant-default"))).fetchone()
+            if not row: raise HTTPException(404, "Worker not found")
+            _project_context(c, row["project_id"], current)
+            if row["status"] in ("REVOKED", "OFFLINE"): raise HTTPException(409, "Offline or revoked Worker requires credential rotation/re-registration")
+            c.execute("UPDATE workflow_workers SET status='ACTIVE',updated_at=? WHERE id=?", (stamp, worker_id))
+        return {"worker_id": worker_id, "status": "ACTIVE"}
+
+    @app.post("/internal/v1/workflow-workers/heartbeat")
+    def heartbeat_workflow_worker(authorization: str = Header(None)):
+        if require_worker is None: raise HTTPException(503, "Worker execution protocol is not configured")
+        identity = require_worker(authorization)
+        if not identity: raise HTTPException(401, "A registered Worker credential is required")
+        stamp = _stamp()
+        with conn() as c:
+            row = c.execute("SELECT id,tenant_id,status FROM workflow_workers WHERE id=?", (identity["worker_id"],)).fetchone()
+            if not row: raise HTTPException(401, "Worker identity is no longer registered")
+            active = c.execute("""SELECT COUNT(*) AS n FROM workflow_agent_executions
+                WHERE worker_id=? AND status='PLANNED' AND worker_outcome IS NULL AND lease_expires_at>?""",
+                (identity["worker_id"], stamp)).fetchone()["n"]
+            status = row["status"]
+            if status == "DRAINING" and int(active) == 0: status = "OFFLINE"
+            c.execute("UPDATE workflow_workers SET status=?,last_seen_at=?,updated_at=? WHERE id=?",
+                (status, stamp, stamp, identity["worker_id"]))
+        return {"worker_id": identity["worker_id"], "status": status,
+                "active_executions": int(active), "drained": status == "OFFLINE"}
+
     def _lease_expiry(stamp, seconds):
         return (datetime.fromisoformat(stamp) + timedelta(seconds=seconds)).isoformat()
 
@@ -252,8 +346,8 @@ def register_workflow_agent_execution_routes(
     def claim_workflow_agent_executions(payload: dict = Body(default={}), authorization: str = Header(None)):
         if require_worker is None:
             raise HTTPException(503, "Worker execution protocol is not configured")
-        require_worker(authorization)
-        worker_id = str(payload.get("worker_id") or "").strip()
+        identity = require_worker(authorization)
+        worker_id = identity["worker_id"] if identity else str(payload.get("worker_id") or "").strip()
         limit = payload.get("limit", 10)
         lease_seconds = payload.get("lease_seconds", 60)
         if not worker_id or len(worker_id) > 128:
@@ -270,6 +364,8 @@ def register_workflow_agent_execution_routes(
         except ValueError:
             max_concurrency = 5
         max_concurrency = max(1, min(max_concurrency, 100))
+        if identity and identity.get("status") != "ACTIVE":
+            return {"items": [], "count": 0, "worker_id": identity["worker_id"], "max_concurrency": max_concurrency, "active_executions": 0, "worker_status": identity.get("status")}
         stamp = _stamp()
         with conn() as c:
             active_for_worker = lock_worker_claim_capacity(
@@ -287,8 +383,8 @@ def register_workflow_agent_execution_routes(
     def heartbeat_workflow_agent_execution(execution_id: str, payload: dict = Body(default={}), authorization: str = Header(None)):
         if require_worker is None:
             raise HTTPException(503, "Worker execution protocol is not configured")
-        require_worker(authorization)
-        worker_id = str(payload.get("worker_id") or "").strip()
+        identity = require_worker(authorization)
+        worker_id = identity["worker_id"] if identity else str(payload.get("worker_id") or "").strip()
         lease_token = str(payload.get("lease_token") or "").strip()
         lease_seconds = payload.get("lease_seconds", 60)
         if not worker_id or len(worker_id) > 128 or not lease_token or len(lease_token) > 128:
@@ -320,8 +416,8 @@ def register_workflow_agent_execution_routes(
     ):
         if require_worker is None:
             raise HTTPException(503, "Worker execution protocol is not configured")
-        require_worker(authorization)
-        worker_id = str(payload.get("worker_id") or "").strip()
+        identity = require_worker(authorization)
+        worker_id = identity["worker_id"] if identity else str(payload.get("worker_id") or "").strip()
         lease_token = str(payload.get("lease_token") or "").strip()
         outcome = str(payload.get("outcome") or "").strip().upper()
         summary = str(payload.get("summary") or "").strip()
