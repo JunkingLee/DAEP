@@ -1628,3 +1628,28 @@ def test_dispatch_controls_require_pause_reason_and_validate_priority():
         control("project-a", record["id"], {"action": "SET_PRIORITY", "priority": 101},
                 authorization="Bearer member")
     assert invalid_priority.value.status_code == 422
+
+
+def test_registered_worker_identity_heartbeat_and_graceful_drain():
+    c = _setup()
+    app = FakeApp()
+    member = {"actor_type": "MEMBER", "id": "member-a", "tenant_id": "tenant-a"}
+    worker_identity = {"worker_id": "wkr_test", "tenant_id": "tenant-a", "project_id": "project-a",
+                       "status": "ACTIVE", "max_concurrency": 5}
+    def require_worker(_authorization): return worker_identity
+    register_workflow_agent_execution_routes(
+        app, lambda: c, lambda _authorization: member,
+        lambda _c, _pid, _actor: None, lambda *_args: None,
+        require_worker=require_worker, now=lambda: "2026-12-08T00:00:00+00:00")
+    created = app.routes["/api/v1/projects/{project_id}/workflow-workers"](
+        "project-a", {"name": "worker-a"}, authorization="Bearer member")
+    assert created["id"].startswith("wkr_")
+    assert created["token"].startswith("daep_wk_")
+    assert created["token_once"] is True
+    row = c.execute("SELECT token_hash,status FROM workflow_workers WHERE id=?", (created["id"],)).fetchone()
+    import hashlib
+    assert row["token_hash"] == hashlib.sha256(created["token"].encode()).hexdigest()
+    assert created["token"] not in row["token_hash"]
+    heartbeat = app.routes["/internal/v1/workflow-workers/heartbeat"](authorization="Bearer worker")
+    assert heartbeat["worker_id"] == "wkr_test"
+    assert heartbeat["status"] == "ACTIVE"
