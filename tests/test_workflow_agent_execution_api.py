@@ -652,7 +652,7 @@ def test_manager_can_manually_retry_failed_execution_after_retry_budget_exhausti
         (result["execution"]["id"],),
     ).fetchone()
     assert event["event_type"] == "workflow.agent_execution.retry_created"
-    assert "负责人确认失败原因已修复" in event["payload_json"]
+    assert "负责人确认失败原因已修复" in json.loads(event["payload_json"])["reason"]
 
 def test_worker_reported_failure_schedules_bounded_retry_after_delay():
     from dataclasses import replace
