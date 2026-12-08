@@ -511,6 +511,8 @@ def register_workflow_agent_execution_routes(
         """Create a new Agent execution after rejected deliverables; never mutate old artifacts."""
         current = _member_actor(authorization)
         reason = str(payload.get("reason") or "").strip()
+        if not reason:
+            raise HTTPException(422, "A human retry reason is required")
         if len(reason) > 2000:
             raise HTTPException(422, "reason must be at most 2000 characters")
         stamp = _stamp()
@@ -534,7 +536,7 @@ def register_workflow_agent_execution_routes(
                 reason=reason or "根据交付物审核意见返工", timestamp=stamp,
             )
             if result is None:
-                raise HTTPException(409, "Execution has no active rejected artifacts or has already been superseded")
+                raise HTTPException(409, "Execution is not an active failed attempt or has no rejected artifacts")
             return {
                 "execution": _public_execution(result, []),
                 "retry_of_execution_id": execution_id,
