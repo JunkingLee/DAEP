@@ -260,7 +260,7 @@ async function openRun(run:RunItem){
     selectedExecutions.value=executions.items||[];
     executionEvents.value={};
     const eventResults=await Promise.all((executions.items||[]).map(async execution=>{
-      const response=await api<{items:AgentExecutionEvent[]}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${execution.id}/events?limit=30&offset=0`);
+      const response=await api<{items:AgentExecutionEvent[]}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${execution.id}/events?limit=30&offset=0`).catch(()=>({items:[]}));
       return [execution.id,response.items||[]] as const;
     }));
     executionEvents.value=Object.fromEntries(eventResults);
