@@ -39,6 +39,19 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
             ON workflow_workers(tenant_id, project_id, status, created_at DESC)
         """)
         c.execute("""
+            CREATE TABLE IF NOT EXISTS workflow_worker_events (
+                id TEXT PRIMARY KEY, worker_id TEXT NOT NULL, tenant_id TEXT NOT NULL,
+                project_id TEXT NOT NULL, actor_member_id TEXT NOT NULL,
+                event_type TEXT NOT NULL, details_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(worker_id) REFERENCES workflow_workers(id)
+            )
+        """)
+        c.execute("""
+            CREATE INDEX IF NOT EXISTS idx_workflow_worker_events_scope
+            ON workflow_worker_events(tenant_id, project_id, worker_id, created_at DESC)
+        """)
+        c.execute("""
             CREATE TABLE IF NOT EXISTS workflow_agent_executions (
                 id TEXT PRIMARY KEY,
                 tenant_id TEXT NOT NULL,
