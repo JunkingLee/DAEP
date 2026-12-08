@@ -54,6 +54,7 @@ def _public_execution(row: dict, artifacts: Optional[list] = None) -> dict:
         "worker_result": json.loads(row.get("worker_result_json") or "{}"),
         "worker_finished_at": row.get("worker_finished_at"),
         "retry_of_execution_id": row.get("retry_of_execution_id"),
+        "available_at": row.get("available_at"),
         "superseded_by_execution_id": row.get("superseded_by_execution_id"),
         "artifacts": artifacts or [],
     }
