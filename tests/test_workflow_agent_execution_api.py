@@ -315,10 +315,26 @@ def test_worker_result_requires_live_lease_and_records_success_and_failure():
     success = report(success_record["id"], {
         "worker_id": "worker-a", "lease_token": success_lease["lease_token"],
         "outcome": "SUCCEEDED", "summary": "Worker completed its assigned operation",
+        "artifacts": [{
+            "artifact_key": "commit-main", "artifact_type": "git_commit",
+            "title": "Implementation commit", "uri": "https://git.example/commit/abc1234",
+            "commit_sha": "abc1234", "metadata": {"branch": "feature/example"},
+        }],
     }, authorization="Bearer worker-secret")
     assert success["worker_outcome"] == "SUCCEEDED"
     assert success["status"] == "PLANNED"  # Worker success is not business acceptance.
     assert success["worker_result"]["summary"] == "Worker completed its assigned operation"
+    saved_artifacts = c.execute(
+        "SELECT artifact_key,artifact_type,title,uri,commit_sha,metadata_json FROM workflow_agent_execution_artifacts WHERE execution_id=?",
+        (success_record["id"],),
+    ).fetchall()
+    assert len(saved_artifacts) == 1
+    assert saved_artifacts[0]["artifact_key"] == "commit-main"
+    assert json.loads(saved_artifacts[0]["metadata_json"]) == {"branch": "feature/example"}
+    public_detail = routes["/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}"](
+        "project-a", success_record["id"], authorization="Bearer member"
+    )
+    assert public_detail["artifacts"][0]["title"] == "Implementation commit"
 
     assert claim({"worker_id": "worker-b"}, authorization="Bearer worker-secret")["count"] == 0
     with pytest.raises(HTTPException) as duplicate:
@@ -406,6 +422,29 @@ def test_worker_context_requires_current_lease_and_returns_only_scoped_task_data
             authorization="Bearer worker-secret",
         )
     assert wrong_lease.value.status_code == 409
+
+    invalid_record, _ = create_or_get_execution(
+        c, replace(_plan(), idempotency_key="wfagent_invalid_artifact"),
+        "2026-12-07T00:00:02+00:00",
+    )
+    invalid_lease = claim(
+        {"worker_id": "worker-z", "lease_seconds": 10, "limit": 1},
+        authorization="Bearer worker-secret",
+    )["items"][0]
+    with pytest.raises(HTTPException) as invalid_uri:
+        report(invalid_record["id"], {
+            "worker_id": "worker-z", "lease_token": invalid_lease["lease_token"],
+            "outcome": "SUCCEEDED", "summary": "bad artifact",
+            "artifacts": [{
+                "artifact_key": "bad", "artifact_type": "document",
+                "title": "Unsafe", "uri": "file:///etc/passwd",
+            }],
+        }, authorization="Bearer worker-secret")
+    assert invalid_uri.value.status_code == 422
+    assert c.execute(
+        "SELECT COUNT(*) FROM workflow_agent_execution_artifacts WHERE execution_id=?",
+        (invalid_record["id"],),
+    ).fetchone()[0] == 0
     event = c.execute(
         """SELECT event_type,payload_json FROM workflow_agent_execution_worker_events
            WHERE execution_id=? AND event_type='workflow.agent_execution.context_accessed'""",
