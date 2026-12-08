@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from app.workflow_agent_execution_api import register_workflow_agent_execution_routes
 from app.workflow_agent_execution_store import (
     create_or_get_execution,
+    create_or_get_orchestrated_execution,
     ensure_workflow_agent_execution_schema,
 )
 from app.workflow_agent_runtime import AgentExecutionContext, AgentProfile, AgentProfileRegistry, plan_agent_execution
@@ -572,3 +573,40 @@ def test_rejected_artifact_retry_creates_new_execution_and_passes_review_feedbac
     assert context["execution"]["retry_feedback"][0]["artifact_key"] == "commit-main"
     assert context["execution"]["retry_feedback"][0]["review_comment"] == "缺少异常处理和对应测试"
     assert "lease_token" not in json.dumps(context)
+
+
+
+def test_orchestrator_agent_execution_planning_is_idempotent_and_validates_profile():
+    c = _setup()
+    args = {
+        "tenant_id": "tenant-a",
+        "project_id": "project-a",
+        "task_id": "task-a",
+        "workflow_run_id": "run-a",
+        "stage_key": "TEST",
+        "profile_key": "engineering.default",
+        "initiated_by_member_id": "member-a",
+        "timeout_seconds": 1800,
+        "max_retries": 1,
+        "retry_delay_seconds": 30,
+        "timestamp": "2026-12-08T02:10:00+00:00",
+    }
+    first, created = create_or_get_orchestrated_execution(c, **args)
+    second, created_again = create_or_get_orchestrated_execution(c, **args)
+    assert created is True
+    assert created_again is False
+    assert first["id"] == second["id"]
+    assert first["status"] == "PLANNED"
+    assert c.execute(
+        "SELECT COUNT(*) FROM workflow_agent_executions WHERE workflow_run_id='run-a' AND stage_key='TEST'"
+    ).fetchone()[0] == 1
+    assert c.execute(
+        """SELECT COUNT(*) FROM workflow_agent_execution_events
+           WHERE execution_id=? AND event_type='workflow.agent_execution.orchestrator_planned'""",
+        (first["id"],),
+    ).fetchone()[0] == 1
+
+    with pytest.raises(ValueError):
+        create_or_get_orchestrated_execution(
+            c, **{**args, "stage_key": "INVALID", "profile_key": ""}
+        )
