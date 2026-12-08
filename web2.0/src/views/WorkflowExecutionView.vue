@@ -30,6 +30,10 @@ interface ExecutionQueue {
   queued_items:Array<{id:string;task_id:string;task_title:string|null;workflow_run_id:string;stage_key:string;profile_key:string;created_at:string;available_at:string|null;attempt_count:number;max_retries:number;dispatch_priority:number}>;
   paused_items:Array<{id:string;task_id:string;task_title:string|null;workflow_run_id:string;stage_key:string;profile_key:string;created_at:string;dispatch_priority:number;dispatch_paused_at:string;dispatch_paused_by:string;dispatch_pause_reason:string}>;
 }
+interface WorkerInstance {
+  id:string; project_id:string; name:string; status:'ACTIVE'|'DRAINING'|'OFFLINE'|'MAINTENANCE'|'REVOKED';
+  capabilities:string[]; max_concurrency:number; created_at:string; updated_at:string; last_seen_at:string|null;
+}
 interface RunDetail extends RunItem {
   workflow_snapshot:Array<Record<string,unknown>>;
   events:RunEvent[]; events_total:number; events_has_more:boolean; events_before_sequence:number|null;
@@ -66,6 +70,12 @@ const loading=ref(false);
 const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,stage_distribution:[] as Array<{stage_key:string;count:number}>});
 const runs=ref<RunItem[]>([]);
 const executionQueue=ref<ExecutionQueue>({as_of:'',worker_max_concurrency:5,alert_summary:{LEASE_EXPIRED:0,EXECUTION_TIMEOUT:0,HEARTBEAT_STALE:0,QUEUE_WAIT_LONG:0,total:0},alerts:[],summary:{queued:0,leased:0,delayed:0,expired:0,paused:0,failed:0,cancelled:0,total:0,active_workers:0},workers:[],queued_items:[],paused_items:[]});
+const workerInstances=ref<WorkerInstance[]>([]);
+const workerName=ref('');
+const workerConcurrency=ref(5);
+const registeringWorker=ref(false);
+const workerActionId=ref('');
+const newlyIssuedWorkerToken=ref('');
 const interventions=ref<InterventionItem[]>([]);
 const feedbackItems=ref<FeedbackItem[]>([]);
 const updatingFeedbackId=ref('');
@@ -149,7 +159,7 @@ async function load(){
     const interventionQs=new URLSearchParams({limit:'100',offset:'0'});
     if(interventionCategoryFilter.value)interventionQs.set('category',interventionCategoryFilter.value);
     if(stageFilter.value)interventionQs.set('stage_key',stageFilter.value);
-    const [queue,s,l,q,assignees,metrics,feedback]=await Promise.all([
+    const [queue,s,l,q,assignees,metrics,feedback,workers]=await Promise.all([
       api<ExecutionQueue>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/queue?limit=10`),
       api<typeof summary.value & {project_id:string}>(`/api/v1/projects/${projectId.value}/workflow-runs/summary`),
       api<{items:RunItem[];total:number;has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`),
@@ -164,13 +174,40 @@ async function load(){
         : Promise.resolve(slaMetrics.value),
       canReviewInterventions.value
         ? api<{items:FeedbackItem[]}>(`/api/v1/projects/${projectId.value}/workflow-feedback-items`)
-        : Promise.resolve({items:[]})
+        : Promise.resolve({items:[]}),
+      api<{items:WorkerInstance[]}>(`/api/v1/projects/${projectId.value}/workflow-workers/list`).catch(()=>({items:[]}))
     ]);
     summary.value=s;executionQueue.value=queue;runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
-    interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];
+    interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];workerInstances.value=workers.items||[];
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];}
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
   finally{loading.value=false;}
+}
+async function registerWorker(){
+  if(!projectId.value||!workerName.value.trim()||registeringWorker.value)return;
+  registeringWorker.value=true;newlyIssuedWorkerToken.value='';
+  try{
+    const created=await api<WorkerInstance&{token:string}>(`/api/v1/projects/${projectId.value}/workflow-workers`,{
+      method:'POST',body:JSON.stringify({name:workerName.value.trim(),max_concurrency:workerConcurrency.value})
+    });
+    workerName.value='';
+    newlyIssuedWorkerToken.value=created.token;
+    showToast('Worker 实例已注册。请立即复制并安全保存 Token；关闭后不会再次显示。','success');
+    await load();
+  }catch(e){showToast(e instanceof Error?e.message:'注册 Worker 失败','error');}
+  finally{registeringWorker.value=false;}
+}
+async function changeWorkerLifecycle(worker:WorkerInstance,action:'drain'|'resume'){
+  if(workerActionId.value)return;
+  workerActionId.value=worker.id;
+  try{
+    await api(`/api/v1/workflow-workers/${worker.id}/${action}`,{
+      method:'POST',body:JSON.stringify(action==='drain'?{reason:'项目负责人在 Workflow 执行中心发起优雅排空'}:{})
+    });
+    showToast(action==='drain'?'已请求 Worker 优雅排空':'Worker 已恢复接收新任务','success');
+    await load();
+  }catch(e){showToast(e instanceof Error?e.message:'更新 Worker 状态失败','error');}
+  finally{workerActionId.value='';}
 }
 async function loadMoreRuns(){
   if(!projectId.value||!runsHasMore.value||loadingMoreRuns.value)return;
@@ -498,6 +535,41 @@ onMounted(load);
             <p class="text-light-on-surface-variant mt-1">{{worker.active_executions}} / {{executionQueue.worker_max_concurrency}} 个执行（并发上限） · 最近心跳 {{worker.last_heartbeat?formatTime(worker.last_heartbeat):'未知'}}</p>
             <p class="text-light-on-surface-variant">最近租约到期 {{worker.nearest_lease_expiry?formatTime(worker.nearest_lease_expiry):'未知'}}</p>
           </div>
+        </div>
+      </div>
+      <div class="border-t border-light-outline-variant p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div><p class="text-xs font-medium">Worker 实例管理</p><p class="text-[11px] text-light-on-surface-variant mt-1">实例心跳独立于执行租约；排空只停止领取新任务，不中断正在执行的任务。</p></div>
+          <span class="text-[11px] text-light-on-surface-variant">{{workerInstances.length}} 个已注册实例</span>
+        </div>
+        <div v-if="isManager" class="grid grid-cols-1 sm:grid-cols-[1fr_110px_auto] gap-2 mb-3">
+          <input v-model="workerName" class="h-9 min-w-0 rounded-md border border-light-outline-variant bg-light-surface px-3 text-xs" maxlength="120" placeholder="Worker 实例名称，例如 worker-prod-01" />
+          <select v-model.number="workerConcurrency" class="h-9 rounded-md border border-light-outline-variant bg-light-surface px-2 text-xs">
+            <option :value="1">并发上限 1</option><option :value="2">并发上限 2</option><option :value="5">并发上限 5</option><option :value="10">并发上限 10</option><option :value="20">并发上限 20</option><option :value="50">并发上限 50</option><option :value="100">并发上限 100</option>
+          </select>
+          <button class="h-9 rounded-md bg-light-primary px-3 text-xs text-white disabled:opacity-50" :disabled="registeringWorker||!workerName.trim()" @click="registerWorker">{{registeringWorker?'注册中…':'注册 Worker'}}</button>
+        </div>
+        <div v-if="newlyIssuedWorkerToken" class="mb-3 rounded-lg border border-light-outline-variant p-3">
+          <p class="text-xs font-medium">新 Worker Token（仅本次显示）</p>
+          <p class="mt-1 break-all font-mono text-[11px] select-all">{{newlyIssuedWorkerToken}}</p>
+          <p class="mt-1 text-[10px] text-light-on-surface-variant">请复制到 Worker 的安全密钥管理系统。不要提交到代码仓库或日志。</p>
+          <button class="mt-2 h-7 rounded border border-light-outline-variant px-2 text-[11px]" @click="newlyIssuedWorkerToken=''">已安全保存，关闭</button>
+        </div>
+        <div v-if="!workerInstances.length" class="rounded-lg bg-light-surface-container-low p-3 text-xs text-light-on-surface-variant">当前项目尚未注册 Worker 实例。</div>
+        <div v-else class="space-y-2">
+          <article v-for="worker in workerInstances" :key="worker.id" class="rounded-lg border border-light-outline-variant p-3">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div class="min-w-0">
+                <p class="text-xs font-medium">{{worker.name}} <span class="ml-1 text-[10px] text-light-on-surface-variant">{{worker.id}}</span></p>
+                <p class="mt-1 text-[11px] text-light-on-surface-variant">状态：{{worker.status==='ACTIVE'?'在线/可领取':worker.status==='DRAINING'?'排空中':worker.status==='OFFLINE'?'已下线':worker.status==='MAINTENANCE'?'维护中':'已撤销'}} · 并发上限 {{worker.max_concurrency}}</p>
+                <p class="text-[11px] text-light-on-surface-variant">最近实例心跳：{{worker.last_seen_at?formatTime(worker.last_seen_at):'尚未上报'}} · 注册时间：{{formatTime(worker.created_at)}}</p>
+              </div>
+              <div v-if="isManager" class="flex flex-wrap gap-2">
+                <button v-if="worker.status==='ACTIVE'" class="h-8 rounded border border-light-outline-variant px-2 text-[11px] disabled:opacity-50" :disabled="workerActionId===worker.id" @click="changeWorkerLifecycle(worker,'drain')">优雅排空</button>
+                <button v-else-if="worker.status==='DRAINING'" class="h-8 rounded border border-light-outline-variant px-2 text-[11px] disabled:opacity-50" :disabled="workerActionId===worker.id" @click="changeWorkerLifecycle(worker,'resume')">取消排空</button>
+              </div>
+            </div>
+          </article>
         </div>
       </div>
       <div class="border-t border-light-outline-variant p-4">
