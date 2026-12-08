@@ -29,6 +29,7 @@ def upgrade():
             UNIQUE (tenant_id, execution_id, artifact_key)
         )
     """)
+    op.execute("ALTER TABLE public.workflow_agent_execution_artifacts OWNER TO daep_schema_owner")
     op.execute("""
         CREATE INDEX IF NOT EXISTS idx_workflow_agent_execution_artifacts_task
         ON public.workflow_agent_execution_artifacts(tenant_id, task_id, created_at DESC)
