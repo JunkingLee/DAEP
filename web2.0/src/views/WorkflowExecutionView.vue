@@ -42,6 +42,13 @@ const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,st
 const runs=ref<RunItem[]>([]);
 const interventions=ref<InterventionItem[]>([]);
 const interventionsTotal=ref(0);
+const slaMetrics=ref({
+  open_count:0,assigned_count:0,unassigned_count:0,
+  first_response_overdue_count:0,overdue_72h_count:0,
+  first_response_overdue_rate:0,overdue_72h_rate:0,
+  average_first_response_hours:null as number|null,
+  assignees:[] as Array<{member_id:string;member_name:string;open_count:number;overdue_72h_count:number}>
+});
 const interventionAssignees=ref<Array<{id:string;name:string;role:string}>>([]);
 const assigningExecutionId=ref('');
 const interventionCategoryFilter=ref('');
@@ -109,7 +116,7 @@ async function load(){
     const interventionQs=new URLSearchParams({limit:'100',offset:'0'});
     if(interventionCategoryFilter.value)interventionQs.set('category',interventionCategoryFilter.value);
     if(stageFilter.value)interventionQs.set('stage_key',stageFilter.value);
-    const [s,l,q,assignees]=await Promise.all([
+    const [s,l,q,assignees,metrics]=await Promise.all([
       api<typeof summary.value & {project_id:string}>(`/api/v1/projects/${projectId.value}/workflow-runs/summary`),
       api<{items:RunItem[];total:number;has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`),
       canReviewInterventions.value
@@ -117,10 +124,13 @@ async function load(){
         : Promise.resolve({items:[],total:0}),
       canReviewInterventions.value
         ? api<{items:Array<{id:string;name:string;role:string}>}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/intervention-assignees`)
-        : Promise.resolve({items:[]})
+        : Promise.resolve({items:[]}),
+      canReviewInterventions.value
+        ? api<typeof slaMetrics.value>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/intervention-metrics`)
+        : Promise.resolve(slaMetrics.value)
     ]);
     summary.value=s;runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
-    interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];
+    interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];}
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
   finally{loading.value=false;}
@@ -310,6 +320,23 @@ onMounted(load);
           <select v-model="interventionCategoryFilter" class="h-9 rounded border border-light-outline-variant bg-transparent px-2 text-xs">
             <option value="">全部异常</option><option value="RETRY_BUDGET_EXHAUSTED">自动重试耗尽</option><option value="REJECTED_ARTIFACTS">交付物被驳回</option>
           </select>
+        </div>
+      </div>
+      <div class="grid grid-cols-2 xl:grid-cols-5 gap-2 p-4">
+        <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">当前待处理</p><p class="text-xl font-semibold tabular-nums mt-1">{{slaMetrics.open_count}}</p></div>
+        <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">未指派</p><p class="text-xl font-semibold tabular-nums mt-1">{{slaMetrics.unassigned_count}}</p></div>
+        <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">首次响应超时（24h）</p><p class="text-xl font-semibold tabular-nums mt-1">{{slaMetrics.first_response_overdue_count}}</p><p class="text-[10px] text-light-on-surface-variant">{{slaMetrics.first_response_overdue_rate}}% 当前异常</p></div>
+        <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">处理超时（72h）</p><p class="text-xl font-semibold tabular-nums mt-1">{{slaMetrics.overdue_72h_count}}</p><p class="text-[10px] text-light-on-surface-variant">{{slaMetrics.overdue_72h_rate}}% 当前异常</p></div>
+        <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">平均首次响应</p><p class="text-xl font-semibold tabular-nums mt-1">{{slaMetrics.average_first_response_hours===null?'—':slaMetrics.average_first_response_hours+'h'}}</p></div>
+      </div>
+      <div v-if="slaMetrics.assignees.length" class="px-4 pb-4">
+        <p class="text-xs font-medium mb-2">责任人负载</p>
+        <div class="flex flex-wrap gap-2">
+          <div v-for="owner in slaMetrics.assignees" :key="owner.member_id" class="rounded-lg border border-light-outline-variant px-3 py-2 text-xs">
+            <span class="font-medium">{{owner.member_name}}</span>
+            <span class="text-light-on-surface-variant ml-2">{{owner.open_count}} 项处理中</span>
+            <span v-if="owner.overdue_72h_count" class="text-light-error ml-2">{{owner.overdue_72h_count}} 项超 72h</span>
+          </div>
         </div>
       </div>
       <div v-if="!interventions.length" class="p-5 text-sm text-light-on-surface-variant">当前没有需要人工介入的 Agent 执行。</div>
