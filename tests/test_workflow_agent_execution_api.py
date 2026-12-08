@@ -1654,3 +1654,53 @@ def test_registered_worker_identity_heartbeat_and_graceful_drain():
     heartbeat = app.routes["/internal/v1/workflow-workers/heartbeat"](authorization="Bearer worker")
     assert heartbeat["worker_id"] == created["id"]
     assert heartbeat["status"] == "ACTIVE"
+
+
+def test_worker_token_rotation_revocation_maintenance_and_health():
+    c = _setup()
+    app = FakeApp()
+    member = {"actor_type": "MEMBER", "id": "member-b", "tenant_id": "tenant-a"}
+    register_workflow_agent_execution_routes(
+        app, lambda: c, lambda _authorization: member,
+        lambda _c, _pid, _actor: None, lambda *_args: None,
+        require_worker=lambda _authorization: None,
+        now=lambda: "2026-12-08T00:10:00+00:00",
+    )
+    create = app.routes["/api/v1/projects/{project_id}/workflow-workers"](
+        "project-a", {"name": "worker-secure"}, authorization="Bearer member"
+    )
+    worker_id = create["id"]
+    listed = app.routes["/api/v1/projects/{project_id}/workflow-workers/list"](
+        "project-a", authorization="Bearer member"
+    )
+    assert listed["items"][0]["health"] == "UNKNOWN"
+
+    maintenance = app.routes["/api/v1/workflow-workers/{worker_id}/maintenance"]
+    changed = maintenance(worker_id, {"enabled": True, "reason": "planned patch"},
+                          authorization="Bearer member")
+    assert changed["status"] == "MAINTENANCE"
+    with pytest.raises(HTTPException) as maintenance_resume:
+        maintenance(worker_id, {"enabled": False}, authorization="Bearer member")
+    assert maintenance_resume.value.status_code == 409
+    app.routes["/api/v1/workflow-workers/{worker_id}/resume"](
+        worker_id, authorization="Bearer member"
+    )
+
+    rotated = app.routes["/api/v1/workflow-workers/{worker_id}/rotate-token"](
+        worker_id, authorization="Bearer member"
+    )
+    assert rotated["token_once"] is True
+    assert rotated["status"] == "OFFLINE"
+    row = c.execute("SELECT token_hash,status FROM workflow_workers WHERE id=?", (worker_id,)).fetchone()
+    import hashlib
+    assert row["token_hash"] == hashlib.sha256(rotated["token"].encode()).hexdigest()
+    assert row["status"] == "OFFLINE"
+    events = c.execute("SELECT event_type FROM workflow_worker_events WHERE worker_id=?",
+                       (worker_id,)).fetchall()
+    assert any(event["event_type"] == "TOKEN_ROTATED" for event in events)
+
+    revoked = app.routes["/api/v1/workflow-workers/{worker_id}/revoke"](
+        worker_id, {"reason": "credential exposure"}, authorization="Bearer member"
+    )
+    assert revoked["status"] == "REVOKED"
+    assert revoked["active_leases_preserved"] is True
