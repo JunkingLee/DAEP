@@ -989,3 +989,63 @@ def test_intervention_metrics_calculate_response_sla_and_overdue_backlog():
     assert metrics["average_first_response_hours"] == 24.0
     assert metrics["assignees"][0]["member_id"] == "member-b"
     assert metrics["assignees"][0]["overdue_72h_count"] == 1
+
+
+def test_intervention_lifecycle_requires_human_resolution_note_and_closes_queue():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+            started_at,updated_at)
+           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]',
+                  '2026-12-07T00:00:00+00:00','2026-12-08T00:00:00+00:00')"""
+    )
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET worker_outcome='FAILED',attempt_count=3,max_retries=2
+           WHERE id=?""",
+        (record["id"],),
+    )
+    routes = _routes(c)
+    update = routes[
+        "/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/intervention-lifecycle"
+    ]
+    with pytest.raises(HTTPException) as missing_note:
+        update("project-a", record["id"], {"status": "RESOLVED"}, authorization="Bearer member")
+    assert missing_note.value.status_code == 422
+
+    acknowledged = update(
+        "project-a", record["id"], {"status": "IN_PROGRESS"},
+        authorization="Bearer member",
+    )
+    assert acknowledged["intervention_status"] == "IN_PROGRESS"
+    row = c.execute(
+        "SELECT intervention_acknowledged_at FROM workflow_agent_executions WHERE id=?",
+        (record["id"],),
+    ).fetchone()
+    assert row["intervention_acknowledged_at"]
+
+    resolved = update(
+        "project-a", record["id"],
+        {"status": "RESOLVED", "note": "已由人工修复并完成复核"},
+        authorization="Bearer member",
+    )
+    assert resolved["intervention_status"] == "RESOLVED"
+    row = c.execute(
+        """SELECT intervention_status,intervention_resolved_at,intervention_resolution_note
+           FROM workflow_agent_executions WHERE id=?""",
+        (record["id"],),
+    ).fetchone()
+    assert row["intervention_status"] == "RESOLVED"
+    assert row["intervention_resolved_at"]
+    assert row["intervention_resolution_note"] == "已由人工修复并完成复核"
+    events = c.execute(
+        """SELECT event_type FROM workflow_agent_execution_events
+           WHERE execution_id=? ORDER BY created_at,id""",
+        (record["id"],),
+    ).fetchall()
+    assert [row["event_type"] for row in events] == [
+        "workflow.agent_execution.intervention_acknowledged",
+        "workflow.agent_execution.intervention_resolved",
+    ]
