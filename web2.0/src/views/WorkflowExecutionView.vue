@@ -34,12 +34,16 @@ interface InterventionItem {
   failure_message:string|null; worker_summary:string; retry_of_execution_id:string|null;
   available_at:string|null; created_at:string; updated_at:string; run_updated_at:string;
   rejected_artifacts:Array<{id:string;title:string;review_comment:string|null;artifact_key:string}>;
+  assigned_to_member_id:string|null; assigned_by_member_id:string|null; assigned_at:string|null;
+  assignee_name:string|null; processing_status:'ASSIGNED'|'UNASSIGNED'; intervention_since:string; age_hours:number;
 }
 const loading=ref(false);
 const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,stage_distribution:[] as Array<{stage_key:string;count:number}>});
 const runs=ref<RunItem[]>([]);
 const interventions=ref<InterventionItem[]>([]);
 const interventionsTotal=ref(0);
+const interventionAssignees=ref<Array<{id:string;name:string;role:string}>>([]);
+const assigningExecutionId=ref('');
 const interventionCategoryFilter=ref('');
 const runsTotal=ref(0);
 const runsHasMore=ref(false);
@@ -105,15 +109,18 @@ async function load(){
     const interventionQs=new URLSearchParams({limit:'100',offset:'0'});
     if(interventionCategoryFilter.value)interventionQs.set('category',interventionCategoryFilter.value);
     if(stageFilter.value)interventionQs.set('stage_key',stageFilter.value);
-    const [s,l,q]=await Promise.all([
+    const [s,l,q,assignees]=await Promise.all([
       api<typeof summary.value & {project_id:string}>(`/api/v1/projects/${projectId.value}/workflow-runs/summary`),
       api<{items:RunItem[];total:number;has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`),
       canReviewInterventions.value
         ? api<{items:InterventionItem[];total:number}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/interventions?${interventionQs.toString()}`)
-        : Promise.resolve({items:[],total:0})
+        : Promise.resolve({items:[],total:0}),
+      canReviewInterventions.value
+        ? api<{items:Array<{id:string;name:string;role:string}>}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/intervention-assignees`)
+        : Promise.resolve({items:[]})
     ]);
     summary.value=s;runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
-    interventions.value=q.items||[];interventionsTotal.value=q.total||0;
+    interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];}
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
   finally{loading.value=false;}
@@ -238,6 +245,18 @@ function executionEventDescription(event:AgentExecutionEvent){
   if(typeof p.outcome==='string')parts.push('结果：'+p.outcome);
   return parts.join(' · ');
 }
+async function assignIntervention(item:InterventionItem){
+  if(!projectId.value||assigningExecutionId.value)return;
+  assigningExecutionId.value=item.execution_id;
+  try{
+    const result=await api<{assignee_name:string|null;assigned_to_member_id:string|null}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${item.execution_id}/assignment`,{
+      method:'POST',body:JSON.stringify({assigned_to_member_id:item.assigned_to_member_id||null})
+    });
+    showToast(result.assigned_to_member_id?'异常处理责任人已更新':'已取消异常责任人指派','success');
+    await load();
+  }catch(e){showToast(e instanceof Error?e.message:'指派异常处理责任人失败','error');}
+  finally{assigningExecutionId.value='';}
+}
 async function openIntervention(item:InterventionItem){
   const run:RunItem={
     id:item.workflow_run_id,task_id:item.task_id,task_title:item.task_title,
@@ -311,6 +330,22 @@ onMounted(load);
           <div v-if="item.rejected_artifacts.length" class="space-y-1">
             <p class="text-xs font-medium">被驳回交付物</p>
             <p v-for="artifact in item.rejected_artifacts" :key="artifact.id" class="text-xs text-light-on-surface-variant">{{artifact.title}}：{{artifact.review_comment||'未填写审核意见'}}</p>
+          </div>
+          <div class="rounded-lg border border-light-outline-variant p-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="text-xs">
+                <p class="font-medium">处理责任人：{{item.assignee_name||'尚未指派'}}</p>
+                <p class="mt-1 text-light-on-surface-variant">异常持续 {{Math.floor(item.age_hours/24)}} 天 {{item.age_hours%24}} 小时 · {{item.processing_status==='ASSIGNED'?'处理中（已指派）':'待指派'}}</p>
+              </div>
+              <span class="text-[11px] text-light-on-surface-variant">开始 {{formatTime(item.intervention_since)}}</span>
+            </div>
+            <div v-if="canReviewInterventions" class="mt-2 flex flex-wrap gap-2">
+              <select v-model="item.assigned_to_member_id" class="h-9 min-w-48 flex-1 rounded border border-light-outline-variant bg-transparent px-2 text-xs">
+                <option value="">选择异常处理责任人</option>
+                <option v-for="member in interventionAssignees" :key="member.id" :value="member.id">{{member.name}} · {{member.role}}</option>
+              </select>
+              <button class="h-9 px-3 rounded border border-light-outline-variant text-xs disabled:opacity-50" :disabled="assigningExecutionId===item.execution_id" @click="assignIntervention(item)">{{assigningExecutionId===item.execution_id?'保存中…':'保存指派'}}</button>
+            </div>
           </div>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-[11px] text-light-on-surface-variant">最近更新 {{formatTime(item.updated_at)}}</span>
