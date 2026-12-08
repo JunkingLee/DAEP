@@ -759,3 +759,62 @@ def test_intervention_queue_only_lists_active_non_superseded_actionable_executio
 
     c.execute("UPDATE workflow_runs SET status='COMPLETED' WHERE id='run-a'")
     assert queue("project-a",authorization="Bearer member")["total"] == 0
+
+
+def test_intervention_queue_includes_rejected_artifact_and_excludes_superseded_execution():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+            started_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?)""",
+        ("run-a","tenant-a","project-a","task-a","ACTIVE","IMPLEMENT","[]",
+         "2026-12-07T00:00:00+00:00","2026-12-07T01:00:00+00:00"),
+    )
+    c.execute(
+        """INSERT INTO workflow_agent_execution_artifacts
+           (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,title,uri,
+            review_status,review_comment,reviewed_by_member_id,reviewed_at,created_at)
+           VALUES(?,?,?,?,?,?,?,?,?,'REJECTED',?,?,?,?)""",
+        ("artifact-rejected","tenant-a",record["id"],"project-a","task-a","api-change",
+         "git_commit","API implementation","https://git.example/commit/abc",
+         "缺少异常处理测试","member-a","2026-12-07T01:00:00+00:00",
+         "2026-12-07T00:30:00+00:00"),
+    )
+    queue = _routes(c)["/api/v1/projects/{project_id}/workflow-agent-executions/interventions"]
+    result = queue("project-a",authorization="Bearer member")
+    assert result["total"] == 1
+    item = result["items"][0]
+    assert item["categories"] == ["REJECTED_ARTIFACTS"]
+    assert item["rejected_artifacts"][0]["id"] == "artifact-rejected"
+    assert item["rejected_artifacts"][0]["review_comment"] == "缺少异常处理测试"
+
+    c.execute(
+        "UPDATE workflow_agent_executions SET superseded_by_execution_id='replacement-execution' WHERE id=?",
+        (record["id"],),
+    )
+    assert queue("project-a",authorization="Bearer member")["total"] == 0
+
+
+def test_intervention_queue_requires_project_reviewer_permission():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+            started_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?)""",
+        ("run-a","tenant-a","project-a","task-a","ACTIVE","IMPLEMENT","[]",
+         "2026-12-07T00:00:00+00:00","2026-12-07T01:00:00+00:00"),
+    )
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET worker_outcome='FAILED',attempt_count=3,max_retries=2 WHERE id=?""",
+        (record["id"],),
+    )
+    c.execute("DELETE FROM project_members WHERE project_id='project-a' AND member_id='member-a'")
+    queue = _routes(c)["/api/v1/projects/{project_id}/workflow-agent-executions/interventions"]
+    with pytest.raises(HTTPException) as denied:
+        queue("project-a",authorization="Bearer member")
+    assert denied.value.status_code == 403
