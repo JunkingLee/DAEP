@@ -1633,7 +1633,7 @@ def test_dispatch_controls_require_pause_reason_and_validate_priority():
 def test_registered_worker_identity_heartbeat_and_graceful_drain():
     c = _setup()
     app = FakeApp()
-    member = {"actor_type": "MEMBER", "id": "member-a", "tenant_id": "tenant-a"}
+    member = {"actor_type": "MEMBER", "id": "member-b", "tenant_id": "tenant-a"}
     worker_identity = {"worker_id": "wkr_test", "tenant_id": "tenant-a", "project_id": "project-a",
                        "status": "ACTIVE", "max_concurrency": 5}
     def require_worker(_authorization): return worker_identity
