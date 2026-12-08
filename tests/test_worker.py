@@ -90,7 +90,7 @@ def test_agent_runtime_invocation_does_not_forward_worker_lease_secret(monkeypat
     captured = {}
     def fake_request(url, method, payload=None, token=None, timeout=20, headers=None):
         captured.update({"url": url, "method": method, "payload": payload, "token": token, "timeout": timeout, "headers": headers})
-        return {"outcome": "SUCCEEDED", "summary": "Agent completed implementation"}
+        return {"outcome": "SUCCEEDED", "summary": "Agent completed implementation", "artifacts": [{"artifact_key": "commit-main", "artifact_type": "git_commit", "title": "Implementation commit", "uri": "https://git.example/commit/abc1234", "commit_sha": "abc1234"}]}
     monkeypatch.setattr(worker, "AGENT_RUNTIME_URL", "https://agent-runtime.example/execute")
     monkeypatch.setattr(worker, "AGENT_RUNTIME_TOKEN", "runtime-secret-" + "x" * 40)
     monkeypatch.setattr(worker, "_request", fake_request)
@@ -107,9 +107,10 @@ def test_agent_runtime_invocation_does_not_forward_worker_lease_secret(monkeypat
         "workflow_run_id": "run-a", "stage_key": "IMPLEMENT",
         "profile_key": "engineering.default", "attempt_count": 2, "timeout_seconds": 90,
     }
-    outcome, summary = worker.execute_agent_item(item)
+    outcome, summary, artifacts = worker.execute_agent_item(item)
     assert outcome == "SUCCEEDED"
     assert summary == "Agent completed implementation"
+    assert artifacts[0]["artifact_key"] == "commit-main"
     assert captured["payload"]["protocol"] == "daep.agent-execution.v1"
     assert captured["payload"]["idempotency_key"] == "execution-1"
     assert captured["payload"]["context"]["task"]["title"] == "Implement API"
