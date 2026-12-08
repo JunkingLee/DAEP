@@ -36,6 +36,8 @@ interface InterventionItem {
   rejected_artifacts:Array<{id:string;title:string;review_comment:string|null;artifact_key:string}>;
   assigned_to_member_id:string|null; assigned_by_member_id:string|null; assigned_at:string|null;
   assignee_name:string|null; processing_status:'ASSIGNED'|'UNASSIGNED'; intervention_since:string; age_hours:number;
+  intervention_status:'OPEN'|'IN_PROGRESS'|'RESOLVED'; intervention_acknowledged_at:string|null;
+  intervention_resolved_at:string|null; intervention_resolution_note:string|null;
 }
 const loading=ref(false);
 const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,stage_distribution:[] as Array<{stage_key:string;count:number}>});
@@ -270,6 +272,20 @@ async function assignIntervention(item:InterventionItem){
   }catch(e){showToast(e instanceof Error?e.message:'指派异常处理责任人失败','error');}
   finally{assigningExecutionId.value='';}
 }
+async function updateInterventionLifecycle(item:InterventionItem,status:'IN_PROGRESS'|'RESOLVED'){
+  if(!projectId.value||assigningExecutionId.value)return;
+  const note=status==='RESOLVED'?(window.prompt('请填写异常解决说明（必填）')||'').trim():'';
+  if(status==='RESOLVED'&&!note)return;
+  assigningExecutionId.value=item.execution_id;
+  try{
+    await api('/api/v1/projects/'+projectId.value+'/workflow-agent-executions/'+item.execution_id+'/intervention-lifecycle',{
+      method:'POST',body:JSON.stringify({status,note})
+    });
+    showToast(status==='RESOLVED'?'异常已标记为解决':'已确认接单，异常进入处理中','success');
+    await load();
+  }catch(e){showToast(e instanceof Error?e.message:'更新异常处理状态失败','error');}
+  finally{assigningExecutionId.value='';}
+}
 async function openIntervention(item:InterventionItem){
   const run:RunItem={
     id:item.workflow_run_id,task_id:item.task_id,task_title:item.task_title,
@@ -365,7 +381,9 @@ onMounted(load);
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="text-xs">
                 <p class="font-medium">处理责任人：{{item.assignee_name||'尚未指派'}}</p>
-                <p class="mt-1 text-light-on-surface-variant">异常持续 {{Math.floor(item.age_hours/24)}} 天 {{item.age_hours%24}} 小时 · {{item.processing_status==='ASSIGNED'?'处理中（已指派）':'待指派'}}</p>
+                <p class="mt-1 text-light-on-surface-variant">异常持续 {{Math.floor(item.age_hours/24)}} 天 {{item.age_hours%24}} 小时 · {{item.intervention_status==='IN_PROGRESS'?'处理中':item.intervention_status==='RESOLVED'?'已解决':item.processing_status==='ASSIGNED'?'已指派 · 待接单':'待指派'}}</p>
+                <p v-if="item.intervention_acknowledged_at" class="mt-1 text-[11px] text-light-on-surface-variant">接单时间 {{formatTime(item.intervention_acknowledged_at)}}</p>
+                <p v-if="item.intervention_resolution_note" class="mt-1 text-xs text-light-on-surface-variant">解决说明：{{item.intervention_resolution_note}}</p>
               </div>
               <span class="text-[11px] text-light-on-surface-variant">开始 {{formatTime(item.intervention_since)}}</span>
             </div>
@@ -375,6 +393,10 @@ onMounted(load);
                 <option v-for="member in interventionAssignees" :key="member.id" :value="member.id">{{member.name}} · {{member.role}}</option>
               </select>
               <button class="h-9 px-3 rounded border border-light-outline-variant text-xs disabled:opacity-50" :disabled="assigningExecutionId===item.execution_id" @click="assignIntervention(item)">{{assigningExecutionId===item.execution_id?'保存中…':'保存指派'}}</button>
+              <div v-if="item.intervention_status!=='RESOLVED'" class="mt-3 flex flex-wrap gap-2">
+                <button v-if="item.intervention_status==='OPEN'" class="h-9 px-3 rounded border border-light-outline-variant text-xs disabled:opacity-50" :disabled="assigningExecutionId===item.execution_id||!item.assigned_to_member_id" @click="updateInterventionLifecycle(item,'IN_PROGRESS')">确认接单</button>
+                <button class="h-9 px-3 rounded border border-light-outline-variant text-xs disabled:opacity-50" :disabled="assigningExecutionId===item.execution_id" @click="updateInterventionLifecycle(item,'RESOLVED')">标记已解决</button>
+              </div>
             </div>
           </div>
           <div class="flex flex-wrap items-center justify-between gap-2">
