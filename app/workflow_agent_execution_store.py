@@ -313,7 +313,7 @@ def lock_worker_claim_capacity(c, *, worker_id: str, timestamp: str) -> int:
 
 
 def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
-                            timestamp: str, lease_expires_at: str) -> list[dict[str, Any]]:
+                            timestamp: str, lease_expires_at: str, project_id: str | None = None) -> list[dict[str, Any]]:
     """Atomically lease available PLANNED executions; never dispatch an Agent."""
     # Expired leases consume an attempt. Once the configured retry budget
     # has been used, close the execution as FAILED instead of leasing it again.
@@ -349,8 +349,9 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
              AND (available_at IS NULL OR available_at<=?)
              AND (lease_expires_at IS NULL OR lease_expires_at<=?)
              AND dispatch_paused_at IS NULL
+             AND (? IS NULL OR project_id=?)
            ORDER BY dispatch_priority DESC,created_at,id LIMIT ?""",
-        (timestamp, timestamp, limit),
+        (timestamp, timestamp, project_id, project_id, limit),
     ).fetchall()
     claimed = []
     for candidate in rows:
