@@ -71,6 +71,7 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
             ("dispatch_paused_at", "TEXT"),
             ("dispatch_paused_by", "TEXT"),
             ("dispatch_pause_reason", "TEXT"),
+            ("worker_started_at", "TEXT"),
         ):
             if name not in columns:
                 c.execute(f"ALTER TABLE workflow_agent_executions ADD COLUMN {name} {definition}")
@@ -349,8 +350,8 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
         token = uuid.uuid4().hex
         updated = c.execute(
             """UPDATE workflow_agent_executions
-               SET worker_id=?,lease_token=?,lease_expires_at=?,heartbeat_at=?,available_at=NULL,
-                   attempt_count=attempt_count+1,updated_at=?
+               SET worker_id=?,lease_token=?,lease_expires_at=?,heartbeat_at=?,worker_started_at=?,
+                   available_at=NULL,attempt_count=attempt_count+1,updated_at=?
                WHERE id=? AND tenant_id=? AND status='PLANNED'
                  AND worker_outcome IS NULL
                  AND (lease_expires_at IS NULL OR lease_expires_at<=?)
@@ -363,7 +364,7 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
                        AND sibling.status='PLANNED' AND sibling.worker_outcome IS NULL
                        AND sibling.worker_id IS NOT NULL AND sibling.lease_expires_at>?
                  )""",
-            (worker_id, token, lease_expires_at, timestamp, timestamp,
+            (worker_id, token, lease_expires_at, timestamp, timestamp, timestamp,
              candidate["id"], candidate["tenant_id"], timestamp, timestamp),
         )
         if updated.rowcount != 1:
