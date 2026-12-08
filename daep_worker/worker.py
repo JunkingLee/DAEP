@@ -94,6 +94,17 @@ def execute_agent_item(item):
     heartbeat = threading.Thread(target=_heartbeat_until_stopped, args=(item, stop), daemon=True)
     heartbeat.start()
     timeout = max(1, min(int(item.get("timeout_seconds") or 120), 3600))
+    try:
+        execution_context = call(
+            "POST",
+            f"/internal/v1/workflow-agent-executions/{item['id']}/context",
+            {"worker_id": WORKER_ID, "lease_token": item["lease_token"]},
+            timeout=20,
+        )
+    except Exception:
+        stop.set()
+        heartbeat.join(timeout=2)
+        raise
     request_payload = {
         "protocol": "daep.agent-execution.v1",
         "execution_id": item["id"],
@@ -106,6 +117,7 @@ def execute_agent_item(item):
         "stage_key": item["stage_key"],
         "attempt": item.get("attempt_count", 1),
         "timeout_seconds": timeout,
+        "context": execution_context,
     }
     try:
         response = _request(
