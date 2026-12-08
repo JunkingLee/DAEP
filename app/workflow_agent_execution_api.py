@@ -638,7 +638,7 @@ def register_workflow_agent_execution_routes(
                      AND e.worker_id IS NULL
                      AND (e.lease_expires_at IS NULL OR e.lease_expires_at<=?)
                      AND (e.available_at IS NULL OR e.available_at<=?)
-                   ORDER BY e.created_at,e.id LIMIT ?""",
+                   ORDER BY e.dispatch_priority DESC,e.created_at,e.id LIMIT ?""",
                 (tenant_id, project_id, stamp, stamp, limit),
             ).fetchall()
             def count(name):
