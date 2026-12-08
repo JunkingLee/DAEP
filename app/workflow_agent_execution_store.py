@@ -530,3 +530,44 @@ def list_execution_events(c, *, tenant_id: str, execution_id: str) -> list[dict[
         (tenant_id, execution_id),
     ).fetchall()
     return [{**dict(row), "payload": json.loads(row["payload_json"])} for row in rows]
+
+
+def create_or_get_orchestrated_execution(
+    c, *, tenant_id: str, project_id: str, task_id: str, workflow_run_id: str,
+    stage_key: str, profile_key: str, initiated_by_member_id: str,
+    timeout_seconds: int, max_retries: int, retry_delay_seconds: int,
+    timestamp: str,
+) -> tuple[dict[str, Any], bool]:
+    """Idempotently plan the Agent execution for one Workflow Run stage."""
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}", profile_key or ""):
+        raise ValueError("AGENT node requires a valid agent_profile_key")
+    if not (30 <= timeout_seconds <= 86400 and 0 <= max_retries <= 10
+            and 0 <= retry_delay_seconds <= 3600):
+        raise ValueError("Agent execution policy is outside supported bounds")
+    idempotency_key = f"orchestrator:{workflow_run_id}:{stage_key}"
+    plan_id = "wfaexec_" + uuid.uuid4().hex
+    cursor = c.execute(
+        """INSERT OR IGNORE INTO workflow_agent_executions
+           (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
+            initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
+            retry_delay_seconds,result_json,created_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?)""",
+        (plan_id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
+         initiated_by_member_id,idempotency_key,timeout_seconds,max_retries,
+         retry_delay_seconds,timestamp,timestamp),
+    )
+    created = cursor.rowcount == 1
+    row = c.execute(
+        "SELECT * FROM workflow_agent_executions WHERE tenant_id=? AND idempotency_key=?",
+        (tenant_id,idempotency_key),
+    ).fetchone()
+    if not row:
+        raise RuntimeError("orchestrated Agent execution could not be loaded")
+    if created:
+        _event(c,row["id"],tenant_id,"workflow.agent_execution.orchestrator_planned",
+               initiated_by_member_id,
+               {"project_id":project_id,"task_id":task_id,"workflow_run_id":workflow_run_id,
+                "stage_key":stage_key,"profile_key":profile_key,"status":"PLANNED",
+                "idempotency_key":idempotency_key},timestamp)
+    return dict(row),created
