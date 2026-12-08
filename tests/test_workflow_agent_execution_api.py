@@ -929,7 +929,9 @@ def test_intervention_owner_assignment_is_scoped_audited_and_notifies_assignee()
     assert notifications[0][3].startswith("workflow-agent-intervention-assigned:")
     event = c.execute(
         """SELECT event_type,actor_member_id,payload_json
-           FROM workflow_agent_execution_events WHERE execution_id=?""",
+           FROM workflow_agent_execution_events
+           WHERE execution_id=? AND event_type='workflow.agent_execution.intervention_assigned'
+           ORDER BY created_at DESC LIMIT 1""",
         (record["id"],),
     ).fetchone()
     assert event["event_type"] == "workflow.agent_execution.intervention_assigned"
