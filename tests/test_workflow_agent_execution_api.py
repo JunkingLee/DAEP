@@ -1650,6 +1650,7 @@ def test_registered_worker_identity_heartbeat_and_graceful_drain():
     import hashlib
     assert row["token_hash"] == hashlib.sha256(created["token"].encode()).hexdigest()
     assert created["token"] not in row["token_hash"]
+    worker_identity.update({"worker_id": created["id"], "tenant_id": "tenant-a", "project_id": "project-a"})
     heartbeat = app.routes["/internal/v1/workflow-workers/heartbeat"](authorization="Bearer worker")
-    assert heartbeat["worker_id"] == "wkr_test"
+    assert heartbeat["worker_id"] == created["id"]
     assert heartbeat["status"] == "ACTIVE"
