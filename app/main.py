@@ -5099,6 +5099,7 @@ register_notification_governance_routes(app, conn, actor, now)
 from app.workflow_agent_execution_api import register_workflow_agent_execution_routes
 register_workflow_agent_execution_routes(
     app, conn, actor, require_project_access, require_task_access, require_worker, now,
+    enqueue_notification=enqueue_member_notification,
 )
 from app.workflow_run_api import register_workflow_run_routes
 register_workflow_run_routes(
