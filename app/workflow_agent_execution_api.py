@@ -559,6 +559,81 @@ def register_workflow_agent_execution_routes(
                 "has_more": offset + len(rows) < total,
             }
 
+    @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/queue")
+    def get_workflow_agent_execution_queue(
+        project_id: str,
+        limit: int = 10,
+        authorization: str = Header(None),
+    ):
+        """Read-only project queue and active Worker lease overview."""
+        current = _member_actor(authorization)
+        if limit < 1 or limit > 50:
+            raise HTTPException(422, "limit must be between 1 and 50")
+        stamp = _stamp()
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            tenant_id = project["tenant_id"]
+            base = "tenant_id=? AND project_id=?"
+            args = (tenant_id, project_id)
+            counts = c.execute(
+                f"""SELECT
+                    SUM(CASE WHEN status='PLANNED' AND worker_outcome IS NULL
+                        AND (lease_expires_at IS NULL OR lease_expires_at<=?)
+                        AND (available_at IS NULL OR available_at<=?) THEN 1 ELSE 0 END) AS queued,
+                    SUM(CASE WHEN status='PLANNED' AND worker_outcome IS NULL
+                        AND lease_expires_at>? THEN 1 ELSE 0 END) AS leased,
+                    SUM(CASE WHEN status='PLANNED' AND worker_outcome IS NULL
+                        AND available_at>? AND (lease_expires_at IS NULL OR lease_expires_at<=?) THEN 1 ELSE 0 END) AS delayed,
+                    SUM(CASE WHEN status='PLANNED' AND worker_outcome IS NULL
+                        AND worker_id IS NOT NULL AND lease_expires_at IS NOT NULL
+                        AND lease_expires_at<=? THEN 1 ELSE 0 END) AS expired,
+                    SUM(CASE WHEN status='FAILED' THEN 1 ELSE 0 END) AS failed,
+                    SUM(CASE WHEN status='CANCELLED' THEN 1 ELSE 0 END) AS cancelled,
+                    COUNT(*) AS total
+                    FROM workflow_agent_executions WHERE {base}""",
+                (stamp, stamp, stamp, stamp, stamp, stamp, *args),
+            ).fetchone()
+            worker_rows = c.execute(
+                """SELECT worker_id,COUNT(*) AS active_executions,
+                          MAX(heartbeat_at) AS last_heartbeat,
+                          MIN(lease_expires_at) AS nearest_lease_expiry
+                   FROM workflow_agent_executions
+                   WHERE tenant_id=? AND project_id=? AND status='PLANNED'
+                     AND worker_outcome IS NULL AND worker_id IS NOT NULL
+                     AND lease_expires_at>?
+                   GROUP BY worker_id ORDER BY worker_id""",
+                (tenant_id, project_id, stamp),
+            ).fetchall()
+            queued_rows = c.execute(
+                """SELECT e.id,e.task_id,e.workflow_run_id,e.stage_key,e.profile_key,
+                          e.created_at,e.available_at,e.attempt_count,e.max_retries,
+                          t.title AS task_title
+                   FROM workflow_agent_executions e
+                   LEFT JOIN tasks t ON t.id=e.task_id
+                   WHERE e.tenant_id=? AND e.project_id=? AND e.status='PLANNED'
+                     AND e.worker_outcome IS NULL
+                     AND (e.lease_expires_at IS NULL OR e.lease_expires_at<=?)
+                     AND (e.available_at IS NULL OR e.available_at<=?)
+                   ORDER BY e.created_at,e.id LIMIT ?""",
+                (tenant_id, project_id, stamp, stamp, limit),
+            ).fetchall()
+            def count(name):
+                return int(counts[name] or 0)
+            return {
+                "project_id": project_id,
+                "as_of": stamp,
+                "summary": {
+                    "queued": count("queued"), "leased": count("leased"),
+                    "delayed": count("delayed"), "expired": count("expired"),
+                    "failed": count("failed"), "cancelled": count("cancelled"),
+                    "total": count("total"),
+                    "active_workers": len(worker_rows),
+                },
+                "workers": [dict(row) for row in worker_rows],
+                "queued_items": [dict(row) for row in queued_rows],
+                "queued_items_limit": limit,
+            }
+
     @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/interventions")
     def list_workflow_agent_execution_interventions(
         project_id: str,
