@@ -181,7 +181,8 @@ async function retryAgentExecution(execution:AgentExecution){
     const result=await api<{execution:AgentExecution}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${execution.id}/retry`,{
       method:'POST',body:JSON.stringify({reason})
     });
-    showToast('已创建新的 Agent 返工执行，旧执行和交付物已保留','success');
+    interventionReason.value='';
+    showToast('已创建新的 Agent 执行，旧执行和交付物已保留','success');
     const run=runs.value.find(item=>item.id===selected.value?.id);
     if(run)await openRun(run);
   }catch(e){showToast(e instanceof Error?e.message:'创建 Agent 返工执行失败','error');}
