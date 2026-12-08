@@ -6,9 +6,11 @@ import pytest
 from app.workflow_agent_runtime import (
     AgentExecutionContext, AgentProfile, AgentProfileRegistry, plan_agent_execution,
 )
+from app.workflow_run_store import ensure_workflow_run_schema
+
 from app.workflow_agent_execution_store import (
     complete_dry_run, create_or_get_execution, ensure_workflow_agent_execution_schema,
-    get_execution, list_execution_events,
+    get_execution, list_execution_events, task_execution_acceptance_blockers,
 )
 
 
@@ -83,3 +85,52 @@ def test_execution_records_and_events_are_tenant_scoped():
     record, _ = create_or_get_execution(c, make_plan(), "2026-12-07T00:00:00+00:00")
     assert get_execution(c, tenant_id="tenant-b", execution_id=record["id"]) is None
     assert list_execution_events(c, tenant_id="tenant-b", execution_id=record["id"]) == []
+
+
+def test_task_acceptance_gate_requires_worker_success_and_all_current_run_artifacts_approved():
+    c = setup_store()
+    ensure_workflow_run_schema(ConnectionFactory(c))
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
+           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','REVIEW','[]','2026-12-07T00:00:00Z','2026-12-07T00:00:00Z')"""
+    )
+    record, _ = create_or_get_execution(c, make_plan(), "2026-12-07T00:00:01+00:00")
+    blockers = task_execution_acceptance_blockers(
+        c, tenant_id="tenant-a", project_id="project-a", task_id="task-a")
+    assert blockers[0]["reasons"] == ["WORKER_NOT_SUCCEEDED", "NO_ARTIFACTS"]
+
+    c.execute(
+        "UPDATE workflow_agent_executions SET worker_outcome='SUCCEEDED' WHERE id=?",
+        (record["id"],),
+    )
+    c.execute(
+        """INSERT INTO workflow_agent_execution_artifacts
+           (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,title,uri,created_at)
+           VALUES('artifact-a','tenant-a',?,'project-a','task-a','commit-a','git_commit',
+                  'Implementation','https://git.example/commit/abc','2026-12-07T00:00:02Z')""",
+        (record["id"],),
+    )
+    blockers = task_execution_acceptance_blockers(
+        c, tenant_id="tenant-a", project_id="project-a", task_id="task-a")
+    assert blockers[0]["reasons"] == ["ARTIFACTS_PENDING_REVIEW"]
+    assert blockers[0]["pending_artifact_ids"] == ["artifact-a"]
+
+    c.execute(
+        """UPDATE workflow_agent_execution_artifacts
+           SET review_status='APPROVED',reviewed_by_member_id='reviewer-a',
+               reviewed_at='2026-12-07T00:00:03Z'
+           WHERE id='artifact-a'"""
+    )
+    assert task_execution_acceptance_blockers(
+        c, tenant_id="tenant-a", project_id="project-a", task_id="task-a") == []
+
+    # A historical execution from a closed Run must not block a reopened Task.
+    c.execute("UPDATE workflow_runs SET status='COMPLETED' WHERE id='run-a'")
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
+           VALUES('run-b','tenant-a','project-a','task-a','ACTIVE','REVIEW','[]','2026-12-08T00:00:00Z','2026-12-08T00:00:00Z')"""
+    )
+    assert task_execution_acceptance_blockers(
+        c, tenant_id="tenant-a", project_id="project-a", task_id="task-a") == []
