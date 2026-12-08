@@ -1538,6 +1538,14 @@ def test_dispatch_controls_pause_resume_priority_and_reject_claimed_execution():
                       authorization="Bearer member")
     assert resumed["dispatch_paused_at"] is None
     assert resumed["dispatch_pause_reason"] is None
+    # The same Task cannot receive another lease until its current execution ends.
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET worker_outcome='SUCCEEDED',lease_token=NULL,lease_expires_at=NULL
+           WHERE id=?""",
+        (second["id"],),
+    )
+    c.commit()
     claimed_again = claim({"worker_id": "worker-b", "limit": 10, "lease_seconds": 60},
                           authorization="Bearer worker-secret")
     assert claimed_again["count"] == 1
