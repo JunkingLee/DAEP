@@ -221,7 +221,7 @@ def register_workflow_agent_execution_routes(
                 (worker_id, current.get("tenant_id", "tenant-default"))).fetchone()
             if not row: raise HTTPException(404, "Worker not found")
             _worker_admin_context(c, row["project_id"], current)
-            if row["status"] in ("REVOKED", "OFFLINE"): raise HTTPException(409, "Offline or revoked Worker requires credential rotation/re-registration")
+            if row["status"] == "REVOKED": raise HTTPException(409, "Revoked Worker requires re-registration")
             c.execute("UPDATE workflow_workers SET status='ACTIVE',updated_at=? WHERE id=?", (stamp, worker_id))
         return {"worker_id": worker_id, "status": "ACTIVE"}
 
