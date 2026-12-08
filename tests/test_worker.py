@@ -94,6 +94,12 @@ def test_agent_runtime_invocation_does_not_forward_worker_lease_secret(monkeypat
     monkeypatch.setattr(worker, "AGENT_RUNTIME_URL", "https://agent-runtime.example/execute")
     monkeypatch.setattr(worker, "AGENT_RUNTIME_TOKEN", "runtime-secret-" + "x" * 40)
     monkeypatch.setattr(worker, "_request", fake_request)
+    context_calls = []
+    def fake_context_call(method, path, payload=None, timeout=20):
+        context_calls.append((method, path, payload, timeout))
+        return {"task": {"id": "task-a", "title": "Implement API"},
+                "requirement": {"title": "Approved requirement"}}
+    monkeypatch.setattr(worker, "call", fake_context_call)
     monkeypatch.setattr(worker, "_heartbeat_until_stopped", lambda item, stop: stop.wait(0.01))
     item = {
         "id": "execution-1", "lease_token": "daep-private-lease-token",
@@ -106,6 +112,10 @@ def test_agent_runtime_invocation_does_not_forward_worker_lease_secret(monkeypat
     assert summary == "Agent completed implementation"
     assert captured["payload"]["protocol"] == "daep.agent-execution.v1"
     assert captured["payload"]["idempotency_key"] == "execution-1"
+    assert captured["payload"]["context"]["task"]["title"] == "Implement API"
+    assert len(context_calls) == 1
+    assert context_calls[0][1] == "/internal/v1/workflow-agent-executions/execution-1/context"
+    assert context_calls[0][2]["lease_token"] == "daep-private-lease-token"
     assert "lease_token" not in captured["payload"]
     assert captured["token"] == worker.AGENT_RUNTIME_TOKEN
     assert captured["headers"]["Idempotency-Key"] == "execution-1"
@@ -115,6 +125,7 @@ def test_agent_runtime_response_is_validated(monkeypatch):
     monkeypatch.setattr(worker, "AGENT_RUNTIME_URL", "https://agent-runtime.example/execute")
     monkeypatch.setattr(worker, "AGENT_RUNTIME_TOKEN", "runtime-secret-" + "x" * 40)
     monkeypatch.setattr(worker, "_request", lambda *args, **kwargs: {"outcome": "UNKNOWN", "summary": "bad"})
+    monkeypatch.setattr(worker, "call", lambda *args, **kwargs: {"task": {"id": "task-a"}})
     monkeypatch.setattr(worker, "_heartbeat_until_stopped", lambda item, stop: stop.wait(0.01))
     item = {
         "id": "execution-2", "lease_token": "lease", "tenant_id": "tenant-a",
