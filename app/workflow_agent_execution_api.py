@@ -103,6 +103,10 @@ def _public_execution(row: dict, artifacts: Optional[list] = None) -> dict:
         "worker_finished_at": row.get("worker_finished_at"),
         "retry_of_execution_id": row.get("retry_of_execution_id"),
         "available_at": row.get("available_at"),
+        "dispatch_priority": row.get("dispatch_priority", 0),
+        "dispatch_paused_at": row.get("dispatch_paused_at"),
+        "dispatch_paused_by": row.get("dispatch_paused_by"),
+        "dispatch_pause_reason": row.get("dispatch_pause_reason"),
         "superseded_by_execution_id": row.get("superseded_by_execution_id"),
         "artifacts": artifacts or [],
     }
@@ -536,7 +540,9 @@ def register_workflow_agent_execution_routes(
                            profile_key,initiated_by_member_id,idempotency_key,status,
                            timeout_seconds,max_retries,retry_delay_seconds,result_json,worker_id,lease_expires_at,heartbeat_at,attempt_count,
                            worker_outcome,worker_result_json,worker_finished_at,
-                           retry_of_execution_id,superseded_by_execution_id,created_at,updated_at
+                           retry_of_execution_id,superseded_by_execution_id,
+                           dispatch_priority,dispatch_paused_at,dispatch_paused_by,dispatch_pause_reason,
+                           created_at,updated_at
                     FROM workflow_agent_executions
                     WHERE {where}
                     ORDER BY created_at DESC,id DESC
@@ -578,6 +584,7 @@ def register_workflow_agent_execution_routes(
             counts = c.execute(
                 f"""SELECT
                     SUM(CASE WHEN status='PLANNED' AND worker_outcome IS NULL AND worker_id IS NULL
+                        AND dispatch_paused_at IS NULL
                         AND (lease_expires_at IS NULL OR lease_expires_at<=?)
                         AND (available_at IS NULL OR available_at<=?) THEN 1 ELSE 0 END) AS queued,
                     SUM(CASE WHEN status='PLANNED' AND worker_outcome IS NULL
@@ -595,6 +602,19 @@ def register_workflow_agent_execution_routes(
                     FROM workflow_agent_executions WHERE {base}""",
                 (stamp, stamp, stamp, stamp, stamp, stamp, *args),
             ).fetchone()
+            paused_rows = c.execute(
+                """SELECT e.id,e.task_id,e.workflow_run_id,e.stage_key,e.profile_key,
+                          e.created_at,e.dispatch_priority,e.dispatch_paused_at,
+                          e.dispatch_paused_by,e.dispatch_pause_reason,t.title AS task_title
+                   FROM workflow_agent_executions e
+                   LEFT JOIN tasks t ON t.id=e.task_id
+                   WHERE e.tenant_id=? AND e.project_id=? AND e.status='PLANNED'
+                     AND e.worker_outcome IS NULL AND e.dispatch_paused_at IS NOT NULL
+                     AND e.worker_id IS NULL AND e.lease_token IS NULL
+                     AND e.lease_expires_at IS NULL
+                   ORDER BY e.dispatch_priority DESC,e.dispatch_paused_at,e.id LIMIT ?""",
+                (tenant_id, project_id, limit),
+            ).fetchall()
             worker_rows = c.execute(
                 """SELECT worker_id,COUNT(*) AS active_executions,
                           MAX(heartbeat_at) AS last_heartbeat,
@@ -635,6 +655,7 @@ def register_workflow_agent_execution_routes(
                 },
                 "workers": [dict(row) for row in worker_rows],
                 "queued_items": [dict(row) for row in queued_rows],
+                "paused_items": [dict(row) for row in paused_rows],
                 "queued_items_limit": limit,
             }
 
