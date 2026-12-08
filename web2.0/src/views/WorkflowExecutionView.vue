@@ -495,7 +495,7 @@ onMounted(load);
         <div v-else class="flex flex-wrap gap-2">
           <div v-for="worker in executionQueue.workers" :key="worker.worker_id" class="rounded-lg border border-light-outline-variant px-3 py-2 text-xs">
             <p class="font-medium">{{worker.worker_id}}</p>
-            <p class="text-light-on-surface-variant mt-1">{{worker.active_executions}} 个执行 · 最近心跳 {{worker.last_heartbeat?formatTime(worker.last_heartbeat):'未知'}}</p>
+            <p class="text-light-on-surface-variant mt-1">{{worker.active_executions}} / {{executionQueue.worker_max_concurrency}} 个执行（并发上限） · 最近心跳 {{worker.last_heartbeat?formatTime(worker.last_heartbeat):'未知'}}</p>
             <p class="text-light-on-surface-variant">最近租约到期 {{worker.nearest_lease_expiry?formatTime(worker.nearest_lease_expiry):'未知'}}</p>
           </div>
         </div>
