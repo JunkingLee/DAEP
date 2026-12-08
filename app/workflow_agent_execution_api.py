@@ -186,6 +186,7 @@ def register_workflow_agent_execution_routes(
                    JOIN tasks t ON t.id=e.task_id
                    JOIN requirements r ON r.id=t.requirement_id AND r.project_id=e.project_id
                    WHERE e.superseded_by_execution_id IS NULL
+                     AND COALESCE(e.intervention_status,'OPEN') <> 'RESOLVED'
                      AND ((e.worker_outcome='FAILED' AND e.attempt_count>e.max_retries)
                        OR EXISTS (SELECT 1 FROM workflow_agent_execution_artifacts a
                                   WHERE a.tenant_id=e.tenant_id AND a.execution_id=e.id
