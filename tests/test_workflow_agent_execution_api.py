@@ -1028,18 +1028,31 @@ def test_intervention_lifecycle_requires_human_resolution_note_and_closes_queue(
 
     resolved = update(
         "project-a", record["id"],
-        {"status": "RESOLVED", "note": "已由人工修复并完成复核"},
+        {
+            "status": "RESOLVED",
+            "note": "已由人工修复并完成复核",
+            "root_cause_category": "DEVELOPMENT",
+            "root_cause_note": "代码边界条件遗漏",
+            "corrective_action": "补充边界校验并增加回归测试",
+            "feedback_stage_key": "DEVELOP",
+        },
         authorization="Bearer member",
     )
     assert resolved["intervention_status"] == "RESOLVED"
     row = c.execute(
-        """SELECT intervention_status,intervention_resolved_at,intervention_resolution_note
+        """SELECT intervention_status,intervention_resolved_at,intervention_resolution_note,
+                  intervention_root_cause_category,intervention_root_cause_note,
+                  intervention_corrective_action,intervention_feedback_stage_key
            FROM workflow_agent_executions WHERE id=?""",
         (record["id"],),
     ).fetchone()
     assert row["intervention_status"] == "RESOLVED"
     assert row["intervention_resolved_at"]
     assert row["intervention_resolution_note"] == "已由人工修复并完成复核"
+    assert row["intervention_root_cause_category"] == "DEVELOPMENT"
+    assert row["intervention_root_cause_note"] == "代码边界条件遗漏"
+    assert row["intervention_corrective_action"] == "补充边界校验并增加回归测试"
+    assert row["intervention_feedback_stage_key"] == "DEVELOP"
     events = c.execute(
         """SELECT event_type FROM workflow_agent_execution_events
            WHERE execution_id=? AND event_type IN (
