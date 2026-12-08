@@ -37,6 +37,7 @@ const reviewingArtifactId=ref('');
 const retryingExecutionId=ref('');
 const selected=ref<RunDetail|null>(null);
 const selectedExecutions=ref<AgentExecution[]>([]);
+const orchestrationDecision=ref<Record<string,any>|null>(null);
 const loadingExecutions=ref(false);
 const statusFilter=ref('');
 const stageFilter=ref('');
@@ -164,16 +165,18 @@ async function openRun(run:RunItem){
   const runId=run.id;
   loadingExecutions.value=true;
   try{
-    const [detail,executions]=await Promise.all([
+    const [detail,executions,decision]=await Promise.all([
       api<RunDetail>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}`),
-      api<{items:AgentExecution[]}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions?workflow_run_id=${encodeURIComponent(runId)}&limit=50&offset=0`)
+      api<{items:AgentExecution[]}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions?workflow_run_id=${encodeURIComponent(runId)}&limit=50&offset=0`),
+      api<Record<string,any>>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}/orchestration`)
     ]);
     selected.value=detail;
     selectedExecutions.value=executions.items||[];
+    orchestrationDecision.value=decision;
   }catch(e){showToast(e instanceof Error?e.message:'加载执行轨迹失败','error');}
   finally{loadingExecutions.value=false;}
 }
-watch([projectId,statusFilter,stageFilter],()=>{selected.value=null;selectedExecutions.value=[];terminationReason.value='';void load();});
+watch([projectId,statusFilter,stageFilter],()=>{selected.value=null;selectedExecutions.value=[];orchestrationDecision.value=null;terminationReason.value='';void load();});
 onMounted(load);
 </script>
 
@@ -292,6 +295,20 @@ onMounted(load);
                 </div>
               </article>
             </div>
+          </div>
+          <div v-if="orchestrationDecision" class="mt-5 rounded-lg border border-light-outline-variant p-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-xs font-semibold">Orchestrator 决策</p>
+              <span class="text-[10px] rounded-full px-2 py-1 bg-light-surface-container-high">{{orchestrationDecision.decision}}</span>
+            </div>
+            <p class="mt-2 text-sm">{{orchestrationDecision.action}}</p>
+            <p v-if="orchestrationDecision.next_stage_key" class="mt-1 text-xs text-light-on-surface-variant">
+              下一阶段：{{orchestrationDecision.next_stage_name}}（{{orchestrationDecision.next_stage_key}} · {{orchestrationDecision.next_node_type}}）
+            </p>
+            <ul v-if="orchestrationDecision.blockers?.length" class="mt-2 space-y-1 text-xs text-light-error">
+              <li v-for="(blocker,index) in orchestrationDecision.blockers" :key="index">{{blocker.reason||blocker.reasons?.join('、')}}</li>
+            </ul>
+            <p class="mt-2 text-[10px] text-light-on-surface-variant">这是只读决策结果，不会绕过人工审批或直接触发外部 Agent、脚本运行时。</p>
           </div>
           <div class="mt-5 p-3 rounded-lg bg-light-surface-container-low"><p class="text-xs font-semibold mb-2">Workflow 阶段快照</p><div class="flex flex-wrap gap-2"><span v-for="stage in selected.workflow_snapshot" :key="String(stage.key)" class="text-[11px] px-2 py-1 rounded border border-light-outline-variant">{{stage.name}} <span class="text-light-on-surface-variant">({{stage.key}})</span></span></div></div>
           <p class="text-[11px] text-light-on-surface-variant mt-3">Agent 节点执行记录独立展示于任务详情；Dry Run 不代表真实 Agent 已执行。</p>
