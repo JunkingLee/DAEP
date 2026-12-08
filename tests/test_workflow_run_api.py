@@ -354,3 +354,70 @@ def test_workflow_advance_cannot_skip_pending_human_artifact_acceptance():
     else:
         raise AssertionError("pending artifacts must block advancement")
     assert calls == []
+
+
+def test_workflow_advance_to_agent_plans_execution_claimable_by_worker():
+    from app.workflow_agent_execution_store import (
+        claim_execution_leases, ensure_workflow_agent_execution_schema,
+    )
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
+        CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL);
+        CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL);
+        INSERT INTO projects VALUES('p1','tenant-a');
+        INSERT INTO requirements VALUES('req1','p1','Requirement');
+        INSERT INTO tasks VALUES('task1','req1','Task');
+    """)
+    ensure_workflow_run_schema(lambda: db)
+    ensure_workflow_agent_execution_schema(lambda: db)
+    snapshot = [
+        {"key":"REVIEW","name":"人工验收","node_config":{"node_type":"MANUAL"},"next_keys":["IMPLEMENT"]},
+        {"key":"IMPLEMENT","name":"开发","node_config":{
+            "node_type":"AGENT","agent_profile_key":"engineering.default",
+            "timeout_seconds":600,"max_retries":2,"retry_delay_seconds":15,
+        },"next_keys":["TEST"]},
+        {"key":"TEST","name":"测试","node_config":{"node_type":"MANUAL"},"next_keys":[]},
+    ]
+    db.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+         started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)""",
+        ("run1","tenant-a","p1","task1","ACTIVE","REVIEW",json.dumps(snapshot),
+         "2026-12-08T00:00:00Z","2026-12-08T00:00:00Z"))
+    current = {"id":"member1","actor_type":"MEMBER","tenant_id":"tenant-a","role":"owner"}
+    app = FakeApp()
+
+    def advance_task(c, task_id, target, member_id, comment):
+        c.execute("UPDATE workflow_runs SET current_stage_key=? WHERE id='run1'", (target,))
+        return "transition-event-agent"
+
+    register_workflow_run_routes(
+        app, lambda: db, lambda _: dict(current),
+        lambda *_args, **_kwargs: None, lambda: "2026-12-08T00:01:00Z",
+        advance_task=advance_task,
+    )
+    route = app.routes[("POST","/api/v1/projects/{project_id}/workflow-runs/{run_id}/advance")]
+    result = route("p1","run1",{"expected_current_stage_key":"REVIEW"},authorization="member")
+    assert result["status"] == "ADVANCED"
+    assert result["next_node_type"] == "AGENT"
+    assert result["agent_execution"]["status"] == "PLANNED"
+    assert result["agent_execution"]["created"] is True
+
+    executions = db.execute(
+        "SELECT * FROM workflow_agent_executions WHERE workflow_run_id='run1'"
+    ).fetchall()
+    assert len(executions) == 1
+    assert executions[0]["profile_key"] == "engineering.default"
+    assert executions[0]["timeout_seconds"] == 600
+    assert executions[0]["max_retries"] == 2
+
+    claimed = claim_execution_leases(
+        db, worker_id="worker-a", limit=10, lease_seconds=60,
+        timestamp="2026-12-08T00:02:00Z", lease_expires_at="2026-12-08T00:03:00Z",
+    )
+    assert len(claimed) == 1
+    assert claimed[0]["id"] == result["agent_execution"]["id"]
+    assert claimed[0]["profile_key"] == "engineering.default"
+    assert claimed[0]["attempt_count"] == 1
