@@ -38,6 +38,8 @@ interface InterventionItem {
   assignee_name:string|null; processing_status:'ASSIGNED'|'UNASSIGNED'; intervention_since:string; age_hours:number;
   intervention_status:'OPEN'|'IN_PROGRESS'|'RESOLVED'; intervention_acknowledged_at:string|null;
   intervention_resolved_at:string|null; intervention_resolution_note:string|null;
+  intervention_root_cause_category:string|null; intervention_root_cause_note:string|null;
+  intervention_corrective_action:string|null; intervention_feedback_stage_key:string|null;
 }
 const loading=ref(false);
 const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,stage_distribution:[] as Array<{stage_key:string;count:number}>});
@@ -274,12 +276,16 @@ async function assignIntervention(item:InterventionItem){
 }
 async function updateInterventionLifecycle(item:InterventionItem,status:'IN_PROGRESS'|'RESOLVED'){
   if(!projectId.value||assigningExecutionId.value)return;
-  const note=status==='RESOLVED'?(window.prompt('请填写异常解决说明（必填）')||'').trim():'';
-  if(status==='RESOLVED'&&!note)return;
+  const note=status==='RESOLVED'?(window.prompt('异常解决说明（必填）')||'').trim():'';
+  const rootCauseCategory=status==='RESOLVED'?(window.prompt('根因类别：REQUIREMENT / DESIGN / DEVELOPMENT / TESTING / DEPLOYMENT / ENVIRONMENT / AGENT_RUNTIME / PROCESS / OTHER')||'').trim().toUpperCase():'';
+  const rootCauseNote=status==='RESOLVED'?(window.prompt('根因分析（必填）')||'').trim():'';
+  const correctiveAction=status==='RESOLVED'?(window.prompt('纠正措施（必填）')||'').trim():'';
+  const feedbackStageKey=status==='RESOLVED'?(window.prompt('需要回溯的 SDLC 阶段 Key（可留空）')||'').trim():'';
+  if(status==='RESOLVED'&&(!note||!rootCauseCategory||!rootCauseNote||!correctiveAction))return;
   assigningExecutionId.value=item.execution_id;
   try{
     await api('/api/v1/projects/'+projectId.value+'/workflow-agent-executions/'+item.execution_id+'/intervention-lifecycle',{
-      method:'POST',body:JSON.stringify({status,note})
+      method:'POST',body:JSON.stringify({status,note,root_cause_category:rootCauseCategory,root_cause_note:rootCauseNote,corrective_action:correctiveAction,feedback_stage_key:feedbackStageKey})
     });
     showToast(status==='RESOLVED'?'异常已标记为解决':'已确认接单，异常进入处理中','success');
     await load();
@@ -384,6 +390,9 @@ onMounted(load);
                 <p class="mt-1 text-light-on-surface-variant">异常持续 {{Math.floor(item.age_hours/24)}} 天 {{item.age_hours%24}} 小时 · {{item.intervention_status==='IN_PROGRESS'?'处理中':item.intervention_status==='RESOLVED'?'已解决':item.processing_status==='ASSIGNED'?'已指派 · 待接单':'待指派'}}</p>
                 <p v-if="item.intervention_acknowledged_at" class="mt-1 text-[11px] text-light-on-surface-variant">接单时间 {{formatTime(item.intervention_acknowledged_at)}}</p>
                 <p v-if="item.intervention_resolution_note" class="mt-1 text-xs text-light-on-surface-variant">解决说明：{{item.intervention_resolution_note}}</p>
+                <p v-if="item.intervention_root_cause_category" class="mt-1 text-xs text-light-on-surface-variant">根因：{{item.intervention_root_cause_category}} · {{item.intervention_root_cause_note}}</p>
+                <p v-if="item.intervention_corrective_action" class="mt-1 text-xs text-light-on-surface-variant">纠正措施：{{item.intervention_corrective_action}}</p>
+                <p v-if="item.intervention_feedback_stage_key" class="mt-1 text-xs text-light-on-surface-variant">SDLC 回溯阶段：{{stageName(item.intervention_feedback_stage_key)}}</p>
               </div>
               <span class="text-[11px] text-light-on-surface-variant">开始 {{formatTime(item.intervention_since)}}</span>
             </div>
