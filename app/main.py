@@ -2624,6 +2624,19 @@ def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
     if not task: raise HTTPException(404,'Task not found')
     enforce_workflow_transition(c,pid,task['status'],target_stage)
     enforce_workflow_stage(c,pid,target_stage,actor_member_id,tid)
+    if target_stage == 'DONE':
+        project_tenant = c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
+        if project_tenant:
+            from app.workflow_agent_execution_store import task_execution_acceptance_blockers
+            blockers = task_execution_acceptance_blockers(
+                c, tenant_id=project_tenant['tenant_id'], project_id=pid, task_id=tid)
+            if blockers:
+                raise HTTPException(409,detail={
+                    'message':'Agent execution deliverables must be completed and human-approved before this Task can enter DONE',
+                    'gate_key':'AGENT_EXECUTION_ACCEPTANCE',
+                    'task_id':tid,
+                    'blockers':blockers,
+                })
     progress=100 if target_stage=='DONE' else (100 if target_stage=='REVIEW' else task['progress'])
     stamp=now()
     c.execute('UPDATE tasks SET status=?,progress=?,updated_at=? WHERE id=?',(target_stage,progress,stamp,tid))
