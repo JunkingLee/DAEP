@@ -123,7 +123,6 @@ class TapdClient:
             "workspace_id": self.config.workspace_id,
             "title": title[:200],
             "description": description[:8000],
-            "priority_label": "普通",
         })
         rows = self._bug_rows(data)
         if rows and rows[0].get("id"):
