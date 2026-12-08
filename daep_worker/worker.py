@@ -209,6 +209,13 @@ def run_once():
         # Reminder dispatch is best-effort and must not block durable Outbox delivery.
         print(f"[daep-worker] workflow intervention reminder dispatch failed ({type(exc).__name__})", flush=True)
     try:
+        tapd = call("POST", "/internal/v1/workflow-feedback-items/tapd/dispatch", {"limit": min(BATCH, 50)})
+        if tapd.get("count"):
+            print(f"[daep-worker] processed {tapd['count']} TAPD feedback sync item(s)", flush=True)
+    except Exception as exc:
+        # TAPD is optional; missing credentials must not block Outbox or Agent work.
+        print(f"[daep-worker] TAPD feedback sync unavailable ({type(exc).__name__})", flush=True)
+    try:
         process_agent_executions()
     except Exception as exc:
         # Agent execution is optional and must not block Outbox delivery.
