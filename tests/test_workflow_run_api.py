@@ -264,7 +264,9 @@ def test_workflow_advance_rechecks_decision_and_uses_governed_transition_adapter
          started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)""",
         ("run1","tenant-a","p1","task1","ACTIVE","IMPLEMENT",json.dumps(snapshot),
          "2026-12-07T00:00:00Z","2026-12-07T01:00:00Z"))
-    db.execute("INSERT INTO workflow_agent_executions VALUES(?,?,?,?,?,?,?,?,?)",
+    db.execute("""INSERT INTO workflow_agent_executions
+        (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,worker_outcome,superseded_by_execution_id,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?)""",
         ("exec1","tenant-a","p1","task1","run1","IMPLEMENT","SUCCEEDED",None,"2026-12-07T01:00:00Z"))
     db.execute("INSERT INTO workflow_agent_execution_artifacts VALUES(?,?,?,?,?)",
         ("artifact1","tenant-a","exec1","APPROVED","2026-12-07T01:01:00Z"))
@@ -339,7 +341,9 @@ def test_workflow_advance_cannot_skip_pending_human_artifact_acceptance():
          started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)""",
         ("run1","tenant-a","p1","task1","ACTIVE","IMPLEMENT",json.dumps(snapshot),
          "2026-12-07T00:00:00Z","2026-12-07T01:00:00Z"))
-    db.execute("INSERT INTO workflow_agent_executions VALUES(?,?,?,?,?,?,?,?,?)",
+    db.execute("""INSERT INTO workflow_agent_executions
+        (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,worker_outcome,superseded_by_execution_id,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?)""",
         ("exec1","tenant-a","p1","task1","run1","IMPLEMENT","SUCCEEDED",None,"2026-12-07T01:00:00Z"))
     db.execute("INSERT INTO workflow_agent_execution_artifacts VALUES(?,?,?,?,?)",
         ("artifact1","tenant-a","exec1","PENDING","2026-12-07T01:01:00Z"))
