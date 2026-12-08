@@ -72,6 +72,10 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
                 uri TEXT NOT NULL,
                 commit_sha TEXT,
                 metadata_json TEXT NOT NULL DEFAULT '{}',
+                review_status TEXT NOT NULL DEFAULT 'PENDING',
+                review_comment TEXT,
+                reviewed_by_member_id TEXT,
+                reviewed_at TEXT,
                 created_at TEXT NOT NULL,
                 UNIQUE(tenant_id, execution_id, artifact_key),
                 FOREIGN KEY(execution_id) REFERENCES workflow_agent_executions(id)
@@ -80,6 +84,19 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
         c.execute("""
             CREATE INDEX IF NOT EXISTS idx_workflow_agent_execution_artifacts_task
             ON workflow_agent_execution_artifacts(tenant_id, task_id, created_at DESC)
+        """)
+        artifact_columns = {row["name"] for row in c.execute("PRAGMA table_info(workflow_agent_execution_artifacts)").fetchall()}
+        for name, definition in (
+            ("review_status", "TEXT NOT NULL DEFAULT 'PENDING'"),
+            ("review_comment", "TEXT"),
+            ("reviewed_by_member_id", "TEXT"),
+            ("reviewed_at", "TEXT"),
+        ):
+            if name not in artifact_columns:
+                c.execute(f"ALTER TABLE workflow_agent_execution_artifacts ADD COLUMN {name} {definition}")
+        c.execute("""
+            CREATE INDEX IF NOT EXISTS idx_workflow_agent_execution_artifacts_review
+            ON workflow_agent_execution_artifacts(tenant_id, project_id, review_status, created_at DESC)
         """)
         c.execute("""
             CREATE TABLE IF NOT EXISTS workflow_agent_execution_worker_events (
@@ -358,7 +375,8 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
 
 def list_execution_artifacts(c, *, tenant_id: str, execution_id: str) -> list[dict[str, Any]]:
     rows = c.execute(
-        """SELECT id,artifact_key,artifact_type,title,uri,commit_sha,metadata_json,created_at
+        """SELECT id,artifact_key,artifact_type,title,uri,commit_sha,metadata_json,
+                  review_status,review_comment,reviewed_by_member_id,reviewed_at,created_at
            FROM workflow_agent_execution_artifacts
            WHERE tenant_id=? AND execution_id=? ORDER BY created_at,id""",
         (tenant_id, execution_id),
