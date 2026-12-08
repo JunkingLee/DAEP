@@ -112,7 +112,7 @@ def _plan():
     )
 
 
-def _routes(c, *, require_worker=None, now=None, enqueue_notification=None):
+def _routes(c, *, require_worker=None, now=None, enqueue_notification=None, tapd_client_factory=None):
     app = FakeApp()
 
     def actor(_authorization):
@@ -147,6 +147,7 @@ def _routes(c, *, require_worker=None, now=None, enqueue_notification=None):
         app, lambda: c, actor, require_project_access, require_task_access,
         require_worker=require_worker, now=now,
         enqueue_notification=enqueue_notification,
+        tapd_client_factory=tapd_client_factory or __import__('app.tapd_integration', fromlist=['TapdClient']).TapdClient,
     )
     return app.routes
 
@@ -1133,3 +1134,86 @@ def test_resolved_intervention_creates_human_managed_sdlc_feedback_item():
     assert c.execute(
         "SELECT current_stage_key,status FROM workflow_runs WHERE id='run-a'"
     ).fetchone()["current_stage_key"] == "IMPLEMENT"
+
+
+def test_feedback_item_tapd_sync_is_queued_and_dispatched_idempotently(monkeypatch):
+    from app.tapd_integration import TapdConfig
+
+    monkeypatch.setenv("DAEP_TAPD_API_USER", "api-user")
+    monkeypatch.setenv("DAEP_TAPD_API_PASSWORD", "api-password")
+    monkeypatch.setenv("DAEP_TAPD_WORKSPACE_ID", "123456")
+
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_sdlc_feedback_items
+           (id,tenant_id,project_id,requirement_id,task_id,workflow_run_id,execution_id,
+            feedback_stage_key,root_cause_category,root_cause_note,corrective_action,
+            status,created_by_member_id,created_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,'OPEN',?,?,?)""",
+        ("feedback-a","tenant-a","project-a","req-a","task-a","run-a",record["id"],
+         "TEST","TESTING","边界条件遗漏","补充回归用例","member-a",
+         "2026-12-08T00:00:00+00:00","2026-12-08T00:00:00+00:00"),
+    )
+
+    class FakeTapdClient:
+        def __init__(self, config):
+            assert config.workspace_id == "123456"
+        def create_feedback_bug(self, item):
+            assert item["id"] == "feedback-a"
+            assert "[DAEP回溯]" in item["requirement_title"] or item["requirement_title"] == "Requirement"
+            return "tapd-bug-9001"
+
+    def require_worker(_authorization):
+        return True
+
+    routes = _routes(c, require_worker=require_worker,
+                     tapd_client_factory=FakeTapdClient,
+                     now=lambda: "2026-12-08T02:00:00+00:00")
+    queued = routes[
+        "/api/v1/projects/{project_id}/workflow-feedback-items/{item_id}/tapd-sync"
+    ]("project-a","feedback-a",authorization="Bearer member")
+    assert queued["tapd_sync_status"] == "PENDING"
+
+    dispatched = routes["/internal/v1/workflow-feedback-items/tapd/dispatch"](
+        {"limit":10},authorization="Bearer worker"
+    )
+    assert dispatched["count"] == 1
+    assert dispatched["processed"][0]["status"] == "SYNCED"
+    row = c.execute(
+        "SELECT tapd_sync_status,tapd_bug_id,tapd_bug_url,tapd_attempts FROM workflow_sdlc_feedback_items WHERE id='feedback-a'"
+    ).fetchone()
+    assert row["tapd_sync_status"] == "SYNCED"
+    assert row["tapd_bug_id"] == "tapd-bug-9001"
+    assert row["tapd_bug_url"] == "https://www.tapd.cn/123456/bug/detail/tapd-bug-9001"
+    assert row["tapd_attempts"] == 1
+
+    again = routes[
+        "/api/v1/projects/{project_id}/workflow-feedback-items/{item_id}/tapd-sync"
+    ]("project-a","feedback-a",authorization="Bearer member")
+    assert again["tapd_sync_status"] == "SYNCED"
+    assert c.execute("SELECT COUNT(*) FROM workflow_agent_execution_events WHERE event_type='workflow.agent_execution.tapd_sync_succeeded'").fetchone()[0] == 1
+
+
+def test_feedback_item_tapd_sync_requires_configuration(monkeypatch):
+    monkeypatch.delenv("DAEP_TAPD_API_USER", raising=False)
+    monkeypatch.delenv("DAEP_TAPD_API_PASSWORD", raising=False)
+    monkeypatch.delenv("DAEP_TAPD_WORKSPACE_ID", raising=False)
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_sdlc_feedback_items
+           (id,tenant_id,project_id,requirement_id,task_id,workflow_run_id,execution_id,
+            feedback_stage_key,root_cause_category,root_cause_note,corrective_action,
+            status,created_by_member_id,created_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,'OPEN',?,?,?)""",
+        ("feedback-b","tenant-a","project-a","req-a","task-a","run-a",record["id"],
+         "TEST","TESTING","note","action","member-a","2026-12-08T00:00:00+00:00",
+         "2026-12-08T00:00:00+00:00"),
+    )
+    routes = _routes(c)
+    with pytest.raises(HTTPException) as missing:
+        routes["/api/v1/projects/{project_id}/workflow-feedback-items/{item_id}/tapd-sync"](
+            "project-a","feedback-b",authorization="Bearer member"
+        )
+    assert missing.value.status_code == 503
