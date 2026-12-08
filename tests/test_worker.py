@@ -51,12 +51,15 @@ def test_run_once_dispatches_grant_reminders_without_blocking_outbox(monkeypatch
             return {"items": [], "count": 0}
         if path == "/internal/v1/collaboration-grants/reminders/dispatch":
             return {"dispatched": 2, "checked": 3}
+        if path == "/internal/v1/workflow-agent-executions/interventions/reminders/dispatch":
+            return {"dispatched": 1, "examined": 2}
         raise AssertionError(path)
     monkeypatch.setattr(worker, "call", fake_call)
     assert worker.run_once() == 0
     assert [path for _, path, _ in calls] == [
         "/internal/v1/outbox/claim",
         "/internal/v1/collaboration-grants/reminders/dispatch",
+        "/internal/v1/workflow-agent-executions/interventions/reminders/dispatch",
     ]
 
 
@@ -72,6 +75,7 @@ def test_run_once_keeps_outbox_working_when_reminder_dispatch_fails(monkeypatch)
     assert calls == [
         "/internal/v1/outbox/claim",
         "/internal/v1/collaboration-grants/reminders/dispatch",
+        "/internal/v1/workflow-agent-executions/interventions/reminders/dispatch",
     ]
 
 
