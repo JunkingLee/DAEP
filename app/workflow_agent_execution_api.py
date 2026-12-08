@@ -1126,13 +1126,16 @@ def register_workflow_agent_execution_routes(
             raise HTTPException(503, "TAPD integration is not configured")
         limit = max(1, min(int(body.get("limit", 20)), 100))
         stamp = _stamp()
+        stale_before = (datetime.fromisoformat(stamp.replace("Z", "+00:00")) -
+                        timedelta(minutes=5)).isoformat()
         with conn() as c:
             candidates = c.execute(
                 """SELECT id,tenant_id,project_id FROM workflow_sdlc_feedback_items
-                   WHERE tapd_sync_status IN ('PENDING','RETRY')
-                     AND (tapd_next_attempt_at IS NULL OR tapd_next_attempt_at<=?)
+                   WHERE ((tapd_sync_status IN ('PENDING','RETRY')
+                           AND (tapd_next_attempt_at IS NULL OR tapd_next_attempt_at<=?))
+                       OR (tapd_sync_status='IN_PROGRESS' AND updated_at<=?))
                    ORDER BY created_at,id LIMIT ?""",
-                (stamp, limit),
+                (stamp, stale_before, limit),
             ).fetchall()
         processed = []
         for candidate in candidates:
@@ -1143,9 +1146,11 @@ def register_workflow_agent_execution_routes(
                        SET tapd_sync_status='IN_PROGRESS',tapd_attempts=tapd_attempts+1,
                            updated_at=?
                        WHERE id=? AND tenant_id=? AND project_id=?
-                         AND tapd_sync_status IN ('PENDING','RETRY')
-                         AND (tapd_next_attempt_at IS NULL OR tapd_next_attempt_at<=?)""",
-                    (claimed_at, candidate["id"], candidate["tenant_id"], candidate["project_id"], claimed_at),
+                         AND ((tapd_sync_status IN ('PENDING','RETRY')
+                               AND (tapd_next_attempt_at IS NULL OR tapd_next_attempt_at<=?))
+                           OR (tapd_sync_status='IN_PROGRESS' AND updated_at<=?))""",
+                    (claimed_at, candidate["id"], candidate["tenant_id"], candidate["project_id"],
+                     claimed_at, stale_before),
                 )
                 if not claimed.rowcount:
                     continue
