@@ -60,6 +60,8 @@ def _setup():
     c.execute(
         """INSERT INTO projects(id,tenant_id,status) VALUES('project-a','tenant-a','ACTIVE')"""
     )
+    c.execute("CREATE TABLE members(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL)")
+    c.execute("INSERT INTO members(id,tenant_id) VALUES('member-a','tenant-a')")
     c.execute("CREATE TABLE project_members(project_id TEXT NOT NULL,member_id TEXT NOT NULL,role TEXT NOT NULL)")
     c.execute("""CREATE TABLE workflow_runs(
         id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
@@ -102,7 +104,7 @@ def _plan():
     )
 
 
-def _routes(c, *, require_worker=None, now=None):
+def _routes(c, *, require_worker=None, now=None, enqueue_notification=None):
     app = FakeApp()
 
     def actor(_authorization):
@@ -136,6 +138,7 @@ def _routes(c, *, require_worker=None, now=None):
     register_workflow_agent_execution_routes(
         app, lambda: c, actor, require_project_access, require_task_access,
         require_worker=require_worker, now=now,
+        enqueue_notification=enqueue_notification,
     )
     return app.routes
 
@@ -818,3 +821,65 @@ def test_intervention_queue_requires_project_reviewer_permission():
     with pytest.raises(HTTPException) as denied:
         queue("project-a",authorization="Bearer member")
     assert denied.value.status_code == 403
+
+
+def test_workflow_intervention_reminders_are_worker_only_and_idempotent():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-01T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
+           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]',
+                  '2026-12-01T00:00:00+00:00','2026-12-01T00:00:00+00:00')"""
+    )
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET worker_outcome='FAILED',attempt_count=3,max_retries=2,
+               worker_finished_at='2026-12-01T00:00:00+00:00',
+               updated_at='2026-12-01T00:00:00+00:00'
+           WHERE id=?""",
+        (record["id"],),
+    )
+    stamps = iter([
+        "2026-12-02T01:00:00+00:00",
+        "2026-12-02T01:00:01+00:00",
+        "2026-12-04T01:00:00+00:00",
+    ])
+    keys = set()
+    sent = []
+
+    def enqueue(_c, recipient, tenant, task, project, message_type, title, content,
+                priority, idempotency_key=None):
+        if idempotency_key in keys:
+            return None
+        keys.add(idempotency_key)
+        sent.append((recipient, message_type, priority, idempotency_key))
+        return "msg-" + str(len(sent))
+
+    def require_worker(authorization):
+        if authorization != "Bearer worker-secret":
+            raise HTTPException(401, "invalid worker")
+
+    route = _routes(
+        c, require_worker=require_worker, now=lambda: next(stamps),
+        enqueue_notification=enqueue,
+    )["/internal/v1/workflow-agent-executions/interventions/reminders/dispatch"]
+
+    first = route(authorization="Bearer worker-secret")
+    assert first["examined"] == 1
+    assert first["dispatched"] == 1
+    assert sent[0][1] == "WORKFLOW_AGENT_INTERVENTION_REMINDER"
+    assert sent[0][2] == "NORMAL"
+
+    duplicate = route(authorization="Bearer worker-secret")
+    assert duplicate["dispatched"] == 0
+    assert len(sent) == 1
+
+    escalated = route(authorization="Bearer worker-secret")
+    assert escalated["dispatched"] == 1
+    assert sent[-1][2] == "HIGH"
+    assert len({item[3] for item in sent}) == 2
+
+    with pytest.raises(HTTPException) as denied:
+        route(authorization="Bearer invalid")
+    assert denied.value.status_code == 401
