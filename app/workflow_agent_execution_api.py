@@ -35,7 +35,7 @@ def _completion_orchestration_decision(c, *, tenant_id: str, project_id: str,
     except (TypeError, ValueError):
         snapshot = []
     rows = c.execute(
-        """SELECT id,stage_key,worker_outcome,superseded_by_execution_id
+        """SELECT id,stage_key,status,worker_outcome,attempt_count,max_retries,available_at,superseded_by_execution_id
            FROM workflow_agent_executions
            WHERE tenant_id=? AND project_id=? AND task_id=? AND workflow_run_id=?
              AND superseded_by_execution_id IS NULL
