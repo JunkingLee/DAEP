@@ -288,7 +288,7 @@ def test_worker_claim_and_heartbeat_are_authenticated_leased_and_audited():
         auth_calls.append(authorization)
         if authorization != "Bearer worker-secret":
             raise HTTPException(401, "invalid worker")
-    routes = _routes(c, require_worker=require_worker, now=lambda: fixed_stamp)
+    routes = _routes(c, require_worker=require_worker, now=lambda: next(stamps))
     claim = routes["/internal/v1/workflow-agent-executions/claim"]
     heartbeat = routes["/internal/v1/workflow-agent-executions/{execution_id}/heartbeat"]
 
@@ -1434,7 +1434,7 @@ def test_dispatch_controls_pause_resume_priority_and_reject_claimed_execution():
     def require_worker(authorization):
         if authorization != "Bearer worker-secret":
             raise HTTPException(401, "invalid worker")
-    routes = _routes(c, require_worker=require_worker, now=lambda: next(stamps))
+    routes = _routes(c, require_worker=require_worker, now=lambda: fixed_stamp)
     control = routes["/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/dispatch-control"]
     paused = control("project-a", first["id"], {"action": "PAUSE", "reason": "等待人工确认资源"},
                      authorization="Bearer member")
