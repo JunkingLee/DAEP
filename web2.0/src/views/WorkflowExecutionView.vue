@@ -35,6 +35,7 @@ const terminating=ref(false);
 const artifactReviewComment=ref('');
 const reviewingArtifactId=ref('');
 const retryingExecutionId=ref('');
+const interventionReason=ref('');
 const advancingWorkflow=ref(false);
 const selected=ref<RunDetail|null>(null);
 const selectedExecutions=ref<AgentExecution[]>([]);
@@ -173,10 +174,12 @@ async function advanceWorkflowRun(){
 }
 async function retryAgentExecution(execution:AgentExecution){
   if(!projectId.value||retryingExecutionId.value||!execution.id||execution.superseded_by_execution_id)return;
+  const reason=interventionReason.value.trim();
+  if(!reason){showToast('请填写人工重新执行的原因','error');return;}
   retryingExecutionId.value=execution.id;
   try{
     const result=await api<{execution:AgentExecution}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${execution.id}/retry`,{
-      method:'POST',body:JSON.stringify({reason:'根据交付物审核意见进行返工'})
+      method:'POST',body:JSON.stringify({reason})
     });
     showToast('已创建新的 Agent 返工执行，旧执行和交付物已保留','success');
     const run=runs.value.find(item=>item.id===selected.value?.id);
@@ -290,11 +293,14 @@ onMounted(load);
                   <span v-if="execution.retry_of_execution_id">返工自执行：{{execution.retry_of_execution_id}}</span>
                   <span v-if="execution.superseded_by_execution_id"> · 已由新执行 {{execution.superseded_by_execution_id}} 替代</span>
                 </div>
-                <div v-if="execution.artifacts?.some(a=>a.review_status==='REJECTED')&&!execution.superseded_by_execution_id&&(isManager||isReviewer)" class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-light-error/30 p-2">
-                  <span class="text-xs text-light-error">存在被驳回的交付物，需要 Agent 返工</span>
-                  <button class="h-8 px-3 rounded bg-light-primary text-white text-xs disabled:opacity-50" :disabled="!!retryingExecutionId" @click="retryAgentExecution(execution)">
-                    {{retryingExecutionId===execution.id?'正在创建…':'创建返工执行'}}
-                  </button>
+                <div v-if="(execution.artifacts?.some(a=>a.review_status==='REJECTED')||(execution.worker_outcome==='FAILED'&&(execution.attempt_count||0)>(execution.max_retries||0)))&&!execution.superseded_by_execution_id&&(isManager||isReviewer)" class="mt-3 rounded-md border border-light-error/30 p-3">
+                  <p class="text-xs font-medium text-light-error">{{execution.worker_outcome==='FAILED'?'自动重试额度已耗尽，需要负责人决定是否重新执行':'存在被驳回的交付物，需要 Agent 返工'}}</p>
+                  <textarea v-model="interventionReason" rows="2" maxlength="2000" placeholder="填写人工处理决定和重新执行原因（必填）" class="mt-2 w-full rounded border border-light-outline-variant bg-transparent p-2 text-xs"></textarea>
+                  <div class="mt-2 flex justify-end">
+                    <button class="h-8 px-3 rounded bg-light-primary text-white text-xs disabled:opacity-50" :disabled="!!retryingExecutionId||!interventionReason.trim()" @click="retryAgentExecution(execution)">
+                      {{retryingExecutionId===execution.id?'正在创建…':'确认并创建新执行'}}
+                    </button>
+                  </div>
                 </div>
                 <div v-if="execution.artifacts?.length" class="mt-3 border-t border-light-outline-variant pt-3">
                   <p class="text-xs font-medium mb-2">Agent 提交的交付物（{{execution.artifacts.length}}）</p>
