@@ -322,6 +322,9 @@ async function updateFeedbackItem(item:FeedbackItem,event:Event){
   }catch(e){showToast(e instanceof Error?e.message:'更新回溯事项失败','error');}
   finally{updatingFeedbackId.value='';}
 }
+function tapdStatusLabel(status:string){
+  return ({NOT_CONFIGURED:'未配置',PENDING:'待同步',IN_PROGRESS:'同步中',RETRY:'等待重试',SYNCED:'已同步',DEAD:'同步失败'} as Record<string,string>)[status]||status;
+}
 async function syncFeedbackToTapd(item:FeedbackItem){
   if(!projectId.value||tapdSyncingId.value)return;
   tapdSyncingId.value=item.id;
@@ -474,7 +477,7 @@ onMounted(load);
               <p class="text-xs text-light-on-surface-variant mt-1">纠正措施：{{item.corrective_action}}</p>
               <p class="text-[11px] text-light-on-surface-variant mt-2">Run {{item.workflow_run_id}} · 原执行 {{item.execution_id}} · 创建 {{formatTime(item.created_at)}}</p>
               <div class="mt-3 flex flex-wrap items-center gap-2 text-xs">
-                <span class="rounded bg-light-surface-container px-2 py-1">TAPD：{{({NOT_CONFIGURED:'未配置',PENDING:'待同步',IN_PROGRESS:'同步中',RETRY:'等待重试',SYNCED:'已同步',DEAD:'同步失败'} as Record<string,string>)[item.tapd_sync_status]||item.tapd_sync_status}}</span>
+                <span class="rounded bg-light-surface-container px-2 py-1">TAPD：{{tapdStatusLabel(item.tapd_sync_status)}}</span>
                 <a v-if="item.tapd_bug_url" :href="item.tapd_bug_url" target="_blank" rel="noopener noreferrer" class="text-light-primary underline">打开 TAPD 缺陷 {{item.tapd_bug_id}}</a>
                 <span v-if="item.tapd_attempts" class="text-light-on-surface-variant">尝试 {{item.tapd_attempts}} 次</span>
                 <span v-if="item.tapd_last_error" class="text-light-error">{{item.tapd_last_error}}</span>
