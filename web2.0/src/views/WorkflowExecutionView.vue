@@ -35,6 +35,7 @@ const terminating=ref(false);
 const artifactReviewComment=ref('');
 const reviewingArtifactId=ref('');
 const retryingExecutionId=ref('');
+const advancingWorkflow=ref(false);
 const selected=ref<RunDetail|null>(null);
 const selectedExecutions=ref<AgentExecution[]>([]);
 const orchestrationDecision=ref<Record<string,any>|null>(null);
@@ -147,6 +148,22 @@ async function reviewAgentArtifact(execution:AgentExecution,artifact:Record<stri
     if(run)await openRun(run);
   }catch(e){showToast(e instanceof Error?e.message:'审核 Agent 交付物失败','error');}
   finally{reviewingArtifactId.value='';}
+}
+async function advanceWorkflowRun(){
+  if(!projectId.value||!selected.value||!orchestrationDecision.value||advancingWorkflow.value)return;
+  const decision=orchestrationDecision.value;
+  if(decision.decision!=='READY_FOR_NEXT_STAGE'||!['MANUAL','SYSTEM'].includes(decision.next_node_type))return;
+  advancingWorkflow.value=true;
+  try{
+    await api(`/api/v1/projects/${projectId.value}/workflow-runs/${selected.value.id}/advance`,{
+      method:'POST',body:JSON.stringify({expected_current_stage_key:selected.value.current_stage_key})
+    });
+    showToast('Workflow 已通过治理检查并推进到下一阶段','success');
+    const currentRun=runs.value.find(item=>item.id===selected.value?.id);
+    if(currentRun)await openRun(currentRun);
+    await loadRuns();
+  }catch(e){showToast(e instanceof Error?e.message:'Workflow 自动推进失败，请刷新后重试','error');}
+  finally{advancingWorkflow.value=false;}
 }
 async function retryAgentExecution(execution:AgentExecution){
   if(!projectId.value||retryingExecutionId.value||!execution.id||execution.superseded_by_execution_id)return;
@@ -308,7 +325,12 @@ onMounted(load);
             <ul v-if="orchestrationDecision.blockers?.length" class="mt-2 space-y-1 text-xs text-light-error">
               <li v-for="(blocker,index) in orchestrationDecision.blockers" :key="index">{{blocker.reason||blocker.reasons?.join('、')}}</li>
             </ul>
-            <p class="mt-2 text-[10px] text-light-on-surface-variant">这是只读决策结果，不会绕过人工审批或直接触发外部 Agent、脚本运行时。</p>
+            <div v-if="isManager&&orchestrationDecision.decision==='READY_FOR_NEXT_STAGE'&&['MANUAL','SYSTEM'].includes(orchestrationDecision.next_node_type)" class="mt-3 flex justify-end">
+              <button class="h-8 px-3 rounded bg-light-primary text-white text-xs disabled:opacity-50" :disabled="advancingWorkflow" @click="advanceWorkflowRun">
+                {{advancingWorkflow?'正在推进…':'确认系统推进到下一阶段'}}
+              </button>
+            </div>
+            <p class="mt-2 text-[10px] text-light-on-surface-variant">推进会重新计算决策，并通过现有 Task 阶段门禁、权限检查和审计事务；不会自动启动未接入的 Agent 或脚本运行时。</p>
           </div>
           <div class="mt-5 p-3 rounded-lg bg-light-surface-container-low"><p class="text-xs font-semibold mb-2">Workflow 阶段快照</p><div class="flex flex-wrap gap-2"><span v-for="stage in selected.workflow_snapshot" :key="String(stage.key)" class="text-[11px] px-2 py-1 rounded border border-light-outline-variant">{{stage.name}} <span class="text-light-on-surface-variant">({{stage.key}})</span></span></div></div>
           <p class="text-[11px] text-light-on-surface-variant mt-3">Agent 节点执行记录独立展示于任务详情；Dry Run 不代表真实 Agent 已执行。</p>
