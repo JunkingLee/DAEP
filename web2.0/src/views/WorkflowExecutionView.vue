@@ -31,7 +31,7 @@ interface ExecutionQueue {
   paused_items:Array<{id:string;task_id:string;task_title:string|null;workflow_run_id:string;stage_key:string;profile_key:string;created_at:string;dispatch_priority:number;dispatch_paused_at:string;dispatch_paused_by:string;dispatch_pause_reason:string}>;
 }
 interface WorkerInstance {
-  id:string; project_id:string; name:string; status:'ACTIVE'|'DRAINING'|'OFFLINE'|'MAINTENANCE'|'REVOKED';
+  id:string; project_id:string; name:string; status:'ACTIVE'|'DRAINING'|'OFFLINE'|'MAINTENANCE'|'REVOKED'; health?:'HEALTHY'|'STALE'|'UNKNOWN'|'ACTIVE'|'DRAINING'|'OFFLINE'|'MAINTENANCE'|'REVOKED';
   capabilities:string[]; max_concurrency:number; created_at:string; updated_at:string; last_seen_at:string|null;
 }
 interface RunDetail extends RunItem {
@@ -197,14 +197,21 @@ async function registerWorker(){
   }catch(e){showToast(e instanceof Error?e.message:'注册 Worker 失败','error');}
   finally{registeringWorker.value=false;}
 }
-async function changeWorkerLifecycle(worker:WorkerInstance,action:'drain'|'resume'){
+async function workerLifecycleAction(worker:WorkerInstance,action:'drain'|'resume'|'rotate-token'|'revoke'|'maintenance'){
   if(workerActionId.value)return;
+  const reason=action==='revoke'?'管理员在执行中心撤销凭证':action==='maintenance'?'管理员发起维护窗口':'';
+  if(action==='revoke'&&!window.confirm('撤销后该 Worker Token 将立即失效；不会自动停止外部 Runtime。确定继续？'))return;
+  if(action==='rotate-token'&&!window.confirm('轮换前必须完成排空并等待所有活动租约结束。旧 Token 将立即失效。确定继续？'))return;
   workerActionId.value=worker.id;
   try{
-    await api(`/api/v1/workflow-workers/${worker.id}/${action}`,{
-      method:'POST',body:JSON.stringify(action==='drain'?{reason:'项目负责人在 Workflow 执行中心发起优雅排空'}:{})
-    });
-    showToast(action==='drain'?'已请求 Worker 优雅排空':'Worker 已恢复接收新任务','success');
+    const path=action==='maintenance'?'maintenance':action;
+    const body=action==='drain'?{reason:'项目负责人在 Workflow 执行中心发起优雅排空'}:
+      action==='revoke'?{reason}:action==='maintenance'?{enabled:true,reason}: {};
+    const result=await api<any>(`/api/v1/workflow-workers/${worker.id}/${path}`,{method:'POST',body:JSON.stringify(body)});
+    if(action==='rotate-token'){
+      newlyIssuedWorkerToken.value=result.token||'';
+      showToast('Token 已轮换。请更新 Worker 安全配置后再重新上线。','success');
+    }else showToast(action==='drain'?'已请求 Worker 优雅排空':action==='resume'?'Worker 已恢复接收新任务':action==='revoke'?'Worker 凭证已撤销':'Worker 已进入维护状态','success');
     await load();
   }catch(e){showToast(e instanceof Error?e.message:'更新 Worker 状态失败','error');}
   finally{workerActionId.value='';}
@@ -539,7 +546,7 @@ onMounted(load);
       </div>
       <div class="border-t border-light-outline-variant p-4">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <div><p class="text-xs font-medium">Worker 实例管理</p><p class="text-[11px] text-light-on-surface-variant mt-1">实例心跳独立于执行租约；排空只停止领取新任务，不中断正在执行的任务。</p></div>
+          <div><p class="text-xs font-medium">Worker 实例管理</p><p class="text-[11px] text-light-on-surface-variant mt-1">实例心跳独立于执行租约；心跳超时不代表 Runtime 已退出。轮换 Token 前须先排空并清空活动租约；撤销凭证不会自动终止外部进程。</p></div>
           <span class="text-[11px] text-light-on-surface-variant">{{workerInstances.length}} 个已注册实例</span>
         </div>
         <div v-if="isManager" class="grid grid-cols-1 sm:grid-cols-[1fr_110px_auto] gap-2 mb-3">
@@ -562,11 +569,15 @@ onMounted(load);
               <div class="min-w-0">
                 <p class="text-xs font-medium">{{worker.name}} <span class="ml-1 text-[10px] text-light-on-surface-variant">{{worker.id}}</span></p>
                 <p class="mt-1 text-[11px] text-light-on-surface-variant">状态：{{worker.status==='ACTIVE'?'在线/可领取':worker.status==='DRAINING'?'排空中':worker.status==='OFFLINE'?'已下线':worker.status==='MAINTENANCE'?'维护中':'已撤销'}} · 并发上限 {{worker.max_concurrency}}</p>
-                <p class="text-[11px] text-light-on-surface-variant">最近实例心跳：{{worker.last_seen_at?formatTime(worker.last_seen_at):'尚未上报'}} · 注册时间：{{formatTime(worker.created_at)}}</p>
+                <p class="text-[11px] text-light-on-surface-variant">健康状态：{{worker.health==='HEALTHY'?'健康':worker.health==='STALE'?'心跳超时':worker.health==='UNKNOWN'?'未知':worker.health==='REVOKED'?'已撤销':worker.health==='MAINTENANCE'?'维护中':worker.health==='DRAINING'?'排空中':'已下线'}} · 最近实例心跳：{{worker.last_seen_at?formatTime(worker.last_seen_at):'尚未上报'}} · 注册时间：{{formatTime(worker.created_at)}}</p>
               </div>
               <div v-if="isManager" class="flex flex-wrap gap-2">
-                <button v-if="worker.status==='ACTIVE'" class="h-8 rounded border border-light-outline-variant px-2 text-[11px] disabled:opacity-50" :disabled="workerActionId===worker.id" @click="changeWorkerLifecycle(worker,'drain')">优雅排空</button>
-                <button v-else-if="worker.status==='DRAINING'||worker.status==='OFFLINE'" class="h-8 rounded border border-light-outline-variant px-2 text-[11px] disabled:opacity-50" :disabled="workerActionId===worker.id" @click="changeWorkerLifecycle(worker,'resume')">{{worker.status==='DRAINING'?'取消排空':'重新上线'}}</button>
+                <button v-if="worker.status==='ACTIVE'" class="h-8 rounded border border-light-outline-variant px-2 text-[11px] disabled:opacity-50" :disabled="workerActionId===worker.id" @click="workerLifecycleAction(worker,'drain')">优雅排空</button>
+                <button v-if="worker.status==='DRAINING'||worker.status==='OFFLINE'" class="h-8 rounded border border-light-outline-variant px-2 text-[11px] disabled:opacity-50" :disabled="workerActionId===worker.id" @click="workerLifecycleAction(worker,'resume')">{{worker.status==='DRAINING'?'取消排空':'重新上线'}}</button>
+                <button v-if="worker.status==='ACTIVE'" class="h-8 rounded border border-light-outline-variant px-2 text-[11px] disabled:opacity-50" :disabled="workerActionId===worker.id" @click="workerLifecycleAction(worker,'maintenance')">进入维护</button>
+                <button v-if="worker.status==='MAINTENANCE'" class="h-8 rounded border border-light-outline-variant px-2 text-[11px] disabled:opacity-50" :disabled="workerActionId===worker.id" @click="workerLifecycleAction(worker,'resume')">结束维护并上线</button>
+                <button v-if="worker.status!=='REVOKED'" class="h-8 rounded border border-light-outline-variant px-2 text-[11px] disabled:opacity-50" :disabled="workerActionId===worker.id||worker.status==='ACTIVE'||worker.status==='DRAINING'" @click="workerLifecycleAction(worker,'rotate-token')">轮换 Token</button>
+                <button v-if="worker.status!=='REVOKED'" class="h-8 rounded border border-red-300 px-2 text-[11px] text-red-700 disabled:opacity-50" :disabled="workerActionId===worker.id" @click="workerLifecycleAction(worker,'revoke')">撤销凭证</button>
               </div>
             </div>
           </article>
