@@ -177,6 +177,59 @@ def test_execution_api_lists_filters_and_paginates_without_sensitive_fields():
     assert "failure_message" not in detail
 
 
+def test_execution_queue_overview_separates_queued_leased_delayed_and_expired_items():
+    c = _setup()
+    base = _plan()
+    records = []
+    for index in range(4):
+        plan = dict(base)
+        plan["idempotency_key"] = f"queue-item-{index}"
+        plan["workflow_run_id"] = "run-a"
+        record, _ = create_or_get_execution(c, plan, "2026-12-08T00:00:00+00:00")
+        records.append(record)
+    c.execute(
+        """UPDATE workflow_agent_executions SET worker_id='worker-a',
+           lease_expires_at='2026-12-08T00:10:00+00:00',
+           heartbeat_at='2026-12-08T00:09:00+00:00' WHERE id=?""",
+        (records[1]["id"],),
+    )
+    c.execute(
+        """UPDATE workflow_agent_executions SET available_at='2026-12-08T01:00:00+00:00'
+           WHERE id=?""",
+        (records[2]["id"],),
+    )
+    c.execute(
+        """UPDATE workflow_agent_executions SET worker_id='worker-old',
+           lease_expires_at='2026-12-08T00:01:00+00:00' WHERE id=?""",
+        (records[3]["id"],),
+    )
+    routes = _routes(c, now=lambda: "2026-12-08T00:05:00+00:00")
+    result = routes[
+        "/api/v1/projects/{project_id}/workflow-agent-executions/queue"
+    ]("project-a", authorization="Bearer member")
+    assert result["summary"]["queued"] == 1
+    assert result["summary"]["leased"] == 1
+    assert result["summary"]["delayed"] == 1
+    assert result["summary"]["expired"] == 1
+    assert result["summary"]["active_workers"] == 1
+    assert result["workers"][0]["worker_id"] == "worker-a"
+    assert result["queued_items"][0]["id"] == records[0]["id"]
+    assert "lease_token" not in json.dumps(result)
+    assert "secret" not in json.dumps(result)
+
+
+def test_execution_queue_overview_validates_limit_and_project_scope():
+    c = _setup()
+    routes = _routes(c)
+    queue = routes["/api/v1/projects/{project_id}/workflow-agent-executions/queue"]
+    with pytest.raises(HTTPException) as invalid_limit:
+        queue("project-a", limit=100, authorization="Bearer member")
+    assert invalid_limit.value.status_code == 422
+    with pytest.raises(HTTPException) as missing_project:
+        queue("missing-project", authorization="Bearer member")
+    assert missing_project.value.status_code == 404
+
+
 def test_execution_api_enforces_project_tenant_and_audit_event_pagination():
     c = _setup()
     record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
