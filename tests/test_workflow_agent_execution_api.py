@@ -949,3 +949,43 @@ def test_intervention_owner_assignment_is_scoped_audited_and_notifies_assignee()
         assign("project-a", record["id"], {"assigned_to_member_id": "not-a-project-member"},
                authorization="Bearer member")
     assert invalid.value.status_code == 422
+
+
+def test_intervention_metrics_calculate_response_sla_and_overdue_backlog():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-01T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+            started_at,updated_at)
+           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]',
+                  '2026-12-01T00:00:00+00:00','2026-12-08T00:00:00+00:00')"""
+    )
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET worker_outcome='FAILED',attempt_count=3,max_retries=2,
+               worker_finished_at='2026-12-01T00:00:00+00:00',
+               assigned_to_member_id='member-b',
+               assigned_by_member_id='member-a',
+               assigned_at='2026-12-02T00:00:00+00:00'
+           WHERE id=?""",
+        (record["id"],),
+    )
+    c.execute(
+        """INSERT INTO workflow_agent_execution_events
+           (id,execution_id,tenant_id,event_type,actor_member_id,payload_json,created_at)
+           VALUES('evt-assigned',?,?,?,'member-a','{}','2026-12-02T00:00:00+00:00')""",
+        (record["id"], "tenant-a", "workflow.agent_execution.intervention_assigned"),
+    )
+    routes = _routes(c)
+    metrics = routes["/api/v1/projects/{project_id}/workflow-agent-executions/intervention-metrics"](
+        "project-a", authorization="Bearer member"
+    )
+    assert metrics["open_count"] == 1
+    assert metrics["assigned_count"] == 1
+    assert metrics["unassigned_count"] == 0
+    assert metrics["first_response_overdue_count"] == 0
+    assert metrics["overdue_72h_count"] == 1
+    assert metrics["average_first_response_hours"] == 24.0
+    assert metrics["assignees"][0]["member_id"] == "member-b"
+    assert metrics["assignees"][0]["overdue_72h_count"] == 1
