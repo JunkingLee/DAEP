@@ -167,7 +167,7 @@ def register_workflow_agent_execution_routes(
         raw_token = "daep_wk_" + uuid.uuid4().hex + uuid.uuid4().hex
         token_hash = __import__("hashlib").sha256(raw_token.encode()).hexdigest()
         with conn() as c:
-            _project_context(c, project_id, current)
+            _worker_admin_context(c, project_id, current)
             c.execute("INSERT INTO workflow_workers(id,tenant_id,project_id,name,status,token_hash,capabilities_json,max_concurrency,created_by_member_id,created_at,updated_at) VALUES(?,?,?,?,'ACTIVE',?,?,?,?,?,?)",
                 (worker_id, current.get("tenant_id", "tenant-default"), project_id, name, token_hash,
                  json.dumps(sorted(set(capabilities))), max_concurrency, current["id"], stamp, stamp))
@@ -203,7 +203,7 @@ def register_workflow_agent_execution_routes(
             row = c.execute("SELECT * FROM workflow_workers WHERE id=? AND tenant_id=?",
                 (worker_id, current.get("tenant_id", "tenant-default"))).fetchone()
             if not row: raise HTTPException(404, "Worker not found")
-            _project_context(c, row["project_id"], current)
+            _worker_admin_context(c, row["project_id"], current)
             if row["status"] == "REVOKED": raise HTTPException(409, "Worker credential has been revoked")
             c.execute("UPDATE workflow_workers SET status='DRAINING',updated_at=? WHERE id=? AND status IN ('ACTIVE','DRAINING')", (stamp, worker_id))
             active = c.execute("""SELECT COUNT(*) AS n FROM workflow_agent_executions
@@ -220,7 +220,7 @@ def register_workflow_agent_execution_routes(
             row = c.execute("SELECT * FROM workflow_workers WHERE id=? AND tenant_id=?",
                 (worker_id, current.get("tenant_id", "tenant-default"))).fetchone()
             if not row: raise HTTPException(404, "Worker not found")
-            _project_context(c, row["project_id"], current)
+            _worker_admin_context(c, row["project_id"], current)
             if row["status"] in ("REVOKED", "OFFLINE"): raise HTTPException(409, "Offline or revoked Worker requires credential rotation/re-registration")
             c.execute("UPDATE workflow_workers SET status='ACTIVE',updated_at=? WHERE id=?", (stamp, worker_id))
         return {"worker_id": worker_id, "status": "ACTIVE"}
@@ -259,6 +259,17 @@ def register_workflow_agent_execution_routes(
             current.get("role") == "admin" and current.get("tenant_id") == "tenant-default"
         ):
             raise HTTPException(404, "Project not found")
+        return project
+
+    def _worker_admin_context(c, project_id, current):
+        project = _project_context(c, project_id, current)
+        if current.get("role") != "admin":
+            membership = c.execute(
+                "SELECT role FROM project_members WHERE project_id=? AND member_id=?",
+                (project_id, current["id"]),
+            ).fetchone()
+            if not membership or membership["role"] not in ("owner", "manager"):
+                raise HTTPException(403, "Project Owner or Manager permission required for Worker administration")
         return project
 
     @app.post("/internal/v1/workflow-agent-executions/interventions/reminders/dispatch")
