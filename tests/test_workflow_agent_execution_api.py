@@ -179,12 +179,29 @@ def test_execution_api_lists_filters_and_paginates_without_sensitive_fields():
 
 def test_execution_queue_overview_separates_queued_leased_delayed_and_expired_items():
     c = _setup()
-    base = _plan()
     records = []
     for index in range(4):
-        plan = dict(base)
-        plan["idempotency_key"] = f"queue-item-{index}"
-        plan["workflow_run_id"] = "run-a"
+        task_id = f"task-{index}"
+        c.execute(
+            "INSERT INTO tasks(id,requirement_id,title) VALUES(?,?,?)",
+            (task_id, "req-a", f"Task {index}"),
+        )
+        context = AgentExecutionContext(
+            tenant_id="tenant-a", project_id="project-a", task_id=task_id,
+            workflow_run_id="run-a", stage_key="IMPLEMENT", actor_member_id="member-a",
+            actor_type="MEMBER", task_status="IN_PROGRESS", assignment_status="ACCEPTED",
+        )
+        registry = AgentProfileRegistry((
+            AgentProfile(
+                key="engineering.default", tenant_id="tenant-a",
+                allowed_project_ids=("project-a",),
+            ),
+        ))
+        plan = plan_agent_execution(
+            {"node_type": "AGENT", "agent_profile_key": "engineering.default",
+             "timeout_seconds": 120, "max_retries": 2, "retry_delay_seconds": 15},
+            context, registry,
+        )
         record, _ = create_or_get_execution(c, plan, "2026-12-08T00:00:00+00:00")
         records.append(record)
     c.execute(
