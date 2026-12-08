@@ -61,8 +61,34 @@ def evaluate_workflow_orchestration(
             decision, action = "WAITING_FOR_AGENT_EXECUTION", "PLAN_AGENT_EXECUTION"
             blockers.append({"reason": "NO_ACTIVE_AGENT_EXECUTION"})
         else:
+            exhausted = [
+                item for item in stage_executions
+                if item.get("worker_outcome") == "FAILED"
+                and int(item.get("attempt_count") or 0) > int(item.get("max_retries") or 0)
+            ]
+            if exhausted:
+                decision, action = "MANUAL_INTERVENTION_REQUIRED", "HUMAN_REVIEW_AGENT_FAILURE"
+                blockers.extend({
+                    "execution_id": item.get("id"),
+                    "reason": "AGENT_RETRY_BUDGET_EXHAUSTED",
+                    "attempt_count": int(item.get("attempt_count") or 0),
+                    "max_retries": int(item.get("max_retries") or 0),
+                } for item in exhausted)
+            waiting_retry = [
+                item for item in stage_executions
+                if item.get("status") == "PLANNED" and item.get("available_at")
+            ]
+            if waiting_retry and not exhausted:
+                decision, action = "WAITING_FOR_AGENT_RETRY", "WAIT_FOR_RETRY_WINDOW"
+                blockers.extend({
+                    "execution_id": item.get("id"),
+                    "reason": "RETRY_DELAY_NOT_ELAPSED",
+                    "available_at": item.get("available_at"),
+                } for item in waiting_retry)
             for execution in stage_executions:
                 reasons = []
+                if decision in ("MANUAL_INTERVENTION_REQUIRED", "WAITING_FOR_AGENT_RETRY"):
+                    continue
                 if execution.get("worker_outcome") != "SUCCEEDED":
                     reasons.append("WORKER_NOT_SUCCEEDED")
                 artifacts = execution.get("artifacts") or []
