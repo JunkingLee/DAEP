@@ -16,7 +16,7 @@ interface RunEvent {
 interface AgentExecution {
   id:string; workflow_run_id:string; task_id:string; stage_key:string; profile_key:string;
   status:'PLANNED'|'DRY_RUN'|'FAILED'|'CANCELLED'; created_at:string; updated_at:string;
-  worker_id?:string|null; lease_expires_at?:string|null; heartbeat_at?:string|null; attempt_count?:number;
+  worker_id?:string|null; lease_expires_at?:string|null; heartbeat_at?:string|null; attempt_count?:number; max_retries?:number; available_at?:string|null;
   result:Record<string,unknown>; worker_outcome?:'SUCCEEDED'|'FAILED'|null; worker_result?:Record<string,unknown>; worker_finished_at?:string|null; retry_of_execution_id?:string|null; superseded_by_execution_id?:string|null; artifacts?:Array<Record<string,unknown>>;
 }
 interface RunDetail extends RunItem {
@@ -47,6 +47,12 @@ const projectId=computed(()=>appState.selectedProjectId);
 const stages=computed(()=>appState.workflow?.stages||[]);
 
 const stageName=(key:string)=>stages.value.find(s=>s.key===key)?.name||key;
+const retryStateLabel=(execution:AgentExecution)=>{
+  if(execution.worker_outcome==='FAILED'&&(execution.attempt_count||0)>(execution.max_retries||0))return '重试次数已耗尽 · 需要人工介入';
+  if(execution.status==='PLANNED'&&execution.available_at&&new Date(execution.available_at).getTime()>Date.now())return '等待重试时间窗口';
+  if(execution.retry_of_execution_id)return '返工执行已创建 · 等待 Worker 领取';
+  return '';
+};
 const workerLeaseLabel=(execution:AgentExecution)=>{
   if(execution.worker_outcome==='SUCCEEDED')return 'Worker 已回报成功 · 待业务验收';
   if(execution.worker_outcome==='FAILED')return 'Worker 已回报失败';
@@ -271,7 +277,13 @@ onMounted(load);
                   <span class="text-[11px] px-2 py-1 rounded-full" :class="execution.status==='FAILED'?'bg-light-error-container text-light-error':execution.status==='PLANNED'?'bg-light-secondary-container text-light-on-secondary-container':'bg-light-surface-container text-light-on-surface-variant'">{{execution.worker_outcome==='SUCCEEDED'?'Worker 已完成（待验收）':execution.status==='PLANNED'?'待执行（计划）':execution.status==='DRY_RUN'?'Dry Run（演练）':execution.status==='FAILED'?'执行失败':'已取消'}}</span>
                 </div>
                 <p class="text-[11px] text-light-on-surface-variant mt-2">Execution {{execution.id}} · 创建 {{formatTime(execution.created_at)}} · 更新 {{formatTime(execution.updated_at)}}</p>
-                <p class="text-[11px] text-light-on-surface-variant mt-1">{{workerLeaseLabel(execution)}}<span v-if="execution.worker_id"> · {{execution.worker_id}}</span><span v-if="execution.attempt_count"> · 领取次数 {{execution.attempt_count}}</span><span v-if="execution.heartbeat_at"> · 心跳 {{formatTime(execution.heartbeat_at)}}</span></p>
+                <p class="text-[11px] text-light-on-surface-variant mt-1">{{workerLeaseLabel(execution)}}<span v-if="execution.worker_id"> · {{execution.worker_id}}</span><span v-if="execution.attempt_count!==undefined"> · 尝试 {{execution.attempt_count}} / {{execution.max_retries||0}} 次重试额度</span><span v-if="execution.heartbeat_at"> · 心跳 {{formatTime(execution.heartbeat_at)}}</span></p>
+                <div v-if="retryStateLabel(execution)" class="mt-2 rounded-md border px-2 py-2 text-xs"
+                  :class="execution.worker_outcome==='FAILED'&&(execution.attempt_count||0)>(execution.max_retries||0)?'border-light-error/40 bg-light-error-container/30 text-light-error':'border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant'">
+                  <p class="font-medium">{{retryStateLabel(execution)}}</p>
+                  <p v-if="execution.available_at" class="mt-1">计划可领取时间：{{formatTime(execution.available_at)}}</p>
+                  <p v-if="execution.worker_outcome==='FAILED'&&(execution.attempt_count||0)>(execution.max_retries||0)" class="mt-1">系统不会继续自动创建重试。请由负责人检查失败原因，再决定是否人工发起新的执行。</p>
+                </div>
                 <p v-if="typeof execution.worker_result?.summary==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.worker_result.summary}}</p>
                 <p v-else-if="typeof execution.result?.message==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.result.message}}</p>
                 <div v-if="execution.retry_of_execution_id||execution.superseded_by_execution_id" class="mt-2 text-[11px] text-light-on-surface-variant">
