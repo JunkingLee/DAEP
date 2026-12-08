@@ -37,3 +37,14 @@ Agent MCP Adapter 提供 `submit_requirement_analysis` 工具，Agent 可将结�
 - `GET /api/v1/projects/{project_id}/workflow-runs/{run_id}`：Workflow 快照和完整阶段事件时间线。
 
 当前历史数据不会被伪造补录。新任务从创建时开始记录完整 Run；功能上线前已存在的任务会在首次阶段流转时建立追踪基线，之前的变化仍保留在原审计事件中，但不宣称具备完整阶段时间线；执行中心会将未建立 Run 的任务单独统计。Agent 节点执行记录与 Workflow Run 是不同实体；现有 Agent Runtime 仍为 Dry Run，不代表真实 Agent 调度。
+
+
+## Workflow Orchestrator 决策核心（RC73）
+
+- `GET /api/v1/projects/{project_id}/workflow-runs/{run_id}/orchestration` 返回当前 Run 的下一步决策，不执行外部运行时，也不修改 Task 或 Run 状态。
+- AGENT 节点必须有当前阶段的有效执行；Worker 成功且所有交付物经人工 APPROVED 后，才会被判定为可评估下一阶段。
+- PENDING 交付物返回等待人工验收；REJECTED 交付物返回返工要求；已被新执行替代的历史 Execution 不参与当前阶段阻塞判断。
+- MANUAL 节点始终要求人工动作。多条 next_keys 必须经过分支条件评估，不能擅自选择第一条路径。
+- SCRIPT / SUBWORKFLOW 节点在相应可信运行时适配器接入前明确报告未配置；CONDITION 节点在获得受限条件上下文前不会猜测结果。
+- 决策输出会区分下一节点是 AGENT、MANUAL、SYSTEM、SCRIPT、CONDITION 或 SUBWORKFLOW，并返回建议动作和阻塞原因。
+- 此版本是 Orchestrator 的确定性决策核心与只读 API。它不会伪装成已完成的自动调度：Agent 真实调用、脚本执行、分支上下文求值和受治理的阶段状态变更仍需各自的执行适配器与事务边界。
