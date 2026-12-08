@@ -1,0 +1,143 @@
+import pytest
+
+from app.workflow_orchestrator import evaluate_workflow_orchestration
+
+
+def _snapshot(current_node="AGENT", next_node="MANUAL", next_keys=None):
+    return [
+        {
+            "key": "IMPLEMENT",
+            "name": "开发",
+            "node_config": {
+                "node_type": current_node,
+                **({"agent_profile_key": "engineering.default"} if current_node == "AGENT" else {}),
+            },
+            "next_keys": next_keys if next_keys is not None else ["REVIEW"],
+        },
+        {
+            "key": "REVIEW",
+            "name": "人工验收",
+            "node_config": {"node_type": next_node},
+            "next_keys": ["DONE"],
+        },
+        {
+            "key": "DONE",
+            "name": "完成",
+            "node_config": {"node_type": "SYSTEM"},
+            "next_keys": [],
+        },
+    ]
+
+
+def test_agent_stage_waits_for_execution_before_planning_next_action():
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=_snapshot(), current_stage_key="IMPLEMENT", executions=[]
+    )
+    assert result["decision"] == "WAITING_FOR_AGENT_EXECUTION"
+    assert result["action"] == "PLAN_AGENT_EXECUTION"
+    assert result["blockers"] == [{"reason": "NO_ACTIVE_AGENT_EXECUTION"}]
+
+
+def test_agent_stage_waits_for_human_artifact_review():
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=_snapshot(),
+        current_stage_key="IMPLEMENT",
+        executions=[{
+            "id": "exec-1", "stage_key": "IMPLEMENT", "worker_outcome": "SUCCEEDED",
+            "artifacts": [{"id": "artifact-1", "review_status": "PENDING"}],
+        }],
+    )
+    assert result["decision"] == "WAITING_FOR_HUMAN_ACCEPTANCE"
+    assert result["action"] == "REVIEW_AGENT_ARTIFACTS"
+
+
+def test_agent_stage_requires_rework_for_rejected_artifacts():
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=_snapshot(),
+        current_stage_key="IMPLEMENT",
+        executions=[{
+            "id": "exec-1", "stage_key": "IMPLEMENT", "worker_outcome": "SUCCEEDED",
+            "artifacts": [{"id": "artifact-1", "review_status": "REJECTED"}],
+        }],
+    )
+    assert result["decision"] == "REWORK_REQUIRED"
+    assert result["action"] == "CREATE_REWORK_EXECUTION"
+
+
+def test_fully_accepted_agent_stage_resolves_single_next_human_stage():
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=_snapshot(),
+        current_stage_key="IMPLEMENT",
+        executions=[{
+            "id": "exec-1", "stage_key": "IMPLEMENT", "worker_outcome": "SUCCEEDED",
+            "artifacts": [{"id": "artifact-1", "review_status": "APPROVED"}],
+        }],
+    )
+    assert result["decision"] == "READY_FOR_NEXT_STAGE"
+    assert result["next_stage_key"] == "REVIEW"
+    assert result["next_node_type"] == "MANUAL"
+    assert result["action"] == "WAIT_FOR_HUMAN_STAGE"
+
+
+def test_superseded_execution_does_not_block_agent_stage():
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=_snapshot(),
+        current_stage_key="IMPLEMENT",
+        executions=[
+            {
+                "id": "old", "stage_key": "IMPLEMENT", "worker_outcome": "FAILED",
+                "superseded_by_execution_id": "new", "artifacts": [],
+            },
+            {
+                "id": "new", "stage_key": "IMPLEMENT", "worker_outcome": "SUCCEEDED",
+                "artifacts": [{"id": "artifact-new", "review_status": "APPROVED"}],
+            },
+        ],
+    )
+    assert result["decision"] == "READY_FOR_NEXT_STAGE"
+    assert result["execution_count"] == 1
+
+
+def test_multiple_next_stages_require_explicit_branch_evaluation():
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=_snapshot(next_keys=["REVIEW", "DONE"]),
+        current_stage_key="IMPLEMENT",
+        executions=[{
+            "id": "exec-1", "stage_key": "IMPLEMENT", "worker_outcome": "SUCCEEDED",
+            "artifacts": [{"id": "artifact-1", "review_status": "APPROVED"}],
+        }],
+    )
+    assert result["decision"] == "BRANCH_SELECTION_REQUIRED"
+    assert result["action"] == "EVALUATE_BRANCH_CONDITIONS"
+    assert result["candidate_next_stage_keys"] == ["REVIEW", "DONE"]
+
+
+def test_manual_stage_never_auto_advances():
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=_snapshot(current_node="MANUAL"),
+        current_stage_key="IMPLEMENT",
+        executions=[],
+    )
+    assert result["decision"] == "WAITING_FOR_HUMAN"
+    assert result["action"] == "HUMAN_STAGE_ACTION"
+
+
+def test_script_and_subworkflow_nodes_wait_for_real_runtime_adapters():
+    for node_type, expected in (
+        ("SCRIPT", "WAIT_FOR_APPROVED_SCRIPT_RUNTIME"),
+        ("SUBWORKFLOW", "WAIT_FOR_SUBWORKFLOW_RUNTIME"),
+    ):
+        snapshot = _snapshot(current_node=node_type)
+        result = evaluate_workflow_orchestration(
+            workflow_snapshot=snapshot, current_stage_key="IMPLEMENT", executions=[]
+        )
+        assert result["decision"] == "RUNTIME_NOT_CONFIGURED"
+        assert result["action"] == expected
+
+
+def test_missing_current_stage_is_a_configuration_error():
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=_snapshot(), current_stage_key="MISSING", executions=[]
+    )
+    assert result["decision"] == "CONFIGURATION_ERROR"
+    assert result["reason"] == "CURRENT_STAGE_NOT_IN_SNAPSHOT"
