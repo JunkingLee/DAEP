@@ -1421,3 +1421,63 @@ def test_execution_cancellation_requires_reason_and_reviewer_role():
             authorization="Bearer member",
         )
     assert forbidden.value.status_code == 403
+
+def test_dispatch_controls_pause_resume_priority_and_reject_claimed_execution():
+    c = _setup()
+    first, _ = create_or_get_execution(c, _plan(), "2026-12-08T00:00:00+00:00")
+    from dataclasses import replace
+    second, _ = create_or_get_execution(
+        c, replace(_plan(), idempotency_key="priority-second"),
+        "2026-12-08T00:00:01+00:00",
+    )
+    stamps = iter(["2026-12-08T00:01:00+00:00", "2026-12-08T00:01:01+00:00"])
+    def require_worker(authorization):
+        if authorization != "Bearer worker-secret":
+            raise HTTPException(401, "invalid worker")
+    routes = _routes(c, require_worker=require_worker, now=lambda: next(stamps))
+    control = routes["/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/dispatch-control"]
+    paused = control("project-a", first["id"], {"action": "PAUSE", "reason": "等待人工确认资源"},
+                     authorization="Bearer member")
+    assert paused["dispatch_paused_at"] == "2026-12-08T00:01:00+00:00"
+    prioritized = control("project-a", second["id"], {"action": "SET_PRIORITY", "priority": 50},
+                          authorization="Bearer member")
+    assert prioritized["dispatch_priority"] == 50
+    claim = routes["/internal/v1/workflow-agent-executions/claim"]
+    claimed = claim({"worker_id": "worker-a", "limit": 10, "lease_seconds": 60},
+                    authorization="Bearer worker-secret")
+    assert claimed["count"] == 1
+    assert claimed["items"][0]["id"] == second["id"]
+    with pytest.raises(HTTPException) as claimed_pause:
+        control("project-a", second["id"], {"action": "PAUSE", "reason": "too late"},
+                authorization="Bearer member")
+    assert claimed_pause.value.status_code == 409
+    resumed = control("project-a", first["id"], {"action": "RESUME"},
+                      authorization="Bearer member")
+    assert resumed["dispatch_paused_at"] is None
+    assert resumed["dispatch_pause_reason"] is None
+    claimed_again = claim({"worker_id": "worker-b", "limit": 10, "lease_seconds": 60},
+                          authorization="Bearer worker-secret")
+    assert claimed_again["count"] == 1
+    assert claimed_again["items"][0]["id"] == first["id"]
+    events = c.execute(
+        "SELECT event_type FROM workflow_agent_execution_events WHERE execution_id=? ORDER BY created_at,id",
+        (first["id"],),
+    ).fetchall()
+    assert [row["event_type"] for row in events] == [
+        "workflow.agent_execution.planned",
+        "workflow.agent_execution.dispatch_paused",
+        "workflow.agent_execution.dispatch_resumed",
+    ]
+
+
+def test_dispatch_controls_require_pause_reason_and_validate_priority():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-08T00:00:00+00:00")
+    control = _routes(c)["/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/dispatch-control"]
+    with pytest.raises(HTTPException) as missing_reason:
+        control("project-a", record["id"], {"action": "PAUSE"}, authorization="Bearer member")
+    assert missing_reason.value.status_code == 422
+    with pytest.raises(HTTPException) as invalid_priority:
+        control("project-a", record["id"], {"action": "SET_PRIORITY", "priority": 101},
+                authorization="Bearer member")
+    assert invalid_priority.value.status_code == 422
