@@ -475,6 +475,136 @@ def register_workflow_agent_execution_routes(
                 "has_more": offset + len(rows) < total,
             }
 
+    @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/interventions")
+    def list_workflow_agent_execution_interventions(
+        project_id: str,
+        category: Optional[str] = None,
+        task_id: Optional[str] = None,
+        stage_key: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+        authorization: str = Header(None),
+    ):
+        """Aggregate only actionable failures in active, non-superseded Workflow Runs."""
+        current = _member_actor(authorization)
+        if limit < 1 or limit > 100:
+            raise HTTPException(422, "limit must be between 1 and 100")
+        if offset < 0:
+            raise HTTPException(422, "offset must be non-negative")
+        if category is not None and category not in ("RETRY_BUDGET_EXHAUSTED", "REJECTED_ARTIFACTS"):
+            raise HTTPException(422, "Unsupported intervention category")
+        if task_id is not None and len(task_id) > 160:
+            raise HTTPException(422, "task_id is too long")
+        if stage_key is not None and len(stage_key) > 120:
+            raise HTTPException(422, "stage_key is too long")
+
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            is_platform_admin = (
+                current.get("role") == "admin"
+                and current.get("tenant_id") == "tenant-default"
+            )
+            if not is_platform_admin:
+                membership = c.execute(
+                    "SELECT role FROM project_members WHERE project_id=? AND member_id=?",
+                    (project_id, current["id"]),
+                ).fetchone()
+                if not membership or membership["role"] not in ("owner", "manager", "reviewer"):
+                    raise HTTPException(403, "Reviewer role required")
+
+            clauses = [
+                "e.tenant_id=?", "e.project_id=?", "wr.status='ACTIVE'",
+                "e.superseded_by_execution_id IS NULL",
+                """((e.worker_outcome='FAILED' AND e.attempt_count>e.max_retries)
+                    OR EXISTS (
+                        SELECT 1 FROM workflow_agent_execution_artifacts ra
+                        WHERE ra.tenant_id=e.tenant_id AND ra.execution_id=e.id
+                          AND ra.review_status='REJECTED'
+                    ))""",
+            ]
+            args = [project["tenant_id"], project_id]
+            if task_id:
+                clauses.append("e.task_id=?")
+                args.append(task_id)
+            if stage_key:
+                clauses.append("e.stage_key=?")
+                args.append(stage_key)
+            where = " AND ".join(clauses)
+            rows = c.execute(
+                f"""SELECT e.id,e.tenant_id,e.project_id,e.task_id,e.workflow_run_id,
+                           e.stage_key,e.status,e.worker_outcome,e.attempt_count,e.max_retries,
+                           e.available_at,e.failure_code,e.failure_message,e.worker_result_json,
+                           e.retry_of_execution_id,e.created_at,e.updated_at,
+                           t.title AS task_title,r.id AS requirement_id,r.title AS requirement_title,
+                           wr.current_stage_key,wr.updated_at AS run_updated_at
+                    FROM workflow_agent_executions e
+                    JOIN workflow_runs wr ON wr.id=e.workflow_run_id
+                      AND wr.tenant_id=e.tenant_id AND wr.project_id=e.project_id
+                      AND wr.task_id=e.task_id
+                    JOIN tasks t ON t.id=e.task_id
+                    JOIN requirements r ON r.id=t.requirement_id AND r.project_id=e.project_id
+                    WHERE {where}
+                    ORDER BY e.updated_at DESC,e.id DESC""",
+                tuple(args),
+            ).fetchall()
+
+            items = []
+            for row in rows:
+                artifacts = c.execute(
+                    """SELECT id,artifact_key,artifact_type,title,uri,commit_sha,
+                              review_status,review_comment,reviewed_by_member_id,reviewed_at,created_at
+                       FROM workflow_agent_execution_artifacts
+                       WHERE tenant_id=? AND execution_id=? AND review_status='REJECTED'
+                       ORDER BY created_at,id""",
+                    (project["tenant_id"], row["id"]),
+                ).fetchall()
+                reasons = []
+                if row["worker_outcome"] == "FAILED" and row["attempt_count"] > row["max_retries"]:
+                    reasons.append("RETRY_BUDGET_EXHAUSTED")
+                if artifacts:
+                    reasons.append("REJECTED_ARTIFACTS")
+                if category and category not in reasons:
+                    continue
+                try:
+                    worker_result = json.loads(row["worker_result_json"] or "{}")
+                except (TypeError, ValueError):
+                    worker_result = {}
+                items.append({
+                    "execution_id": row["id"],
+                    "tenant_id": row["tenant_id"],
+                    "project_id": row["project_id"],
+                    "task_id": row["task_id"],
+                    "task_title": row["task_title"],
+                    "requirement_id": row["requirement_id"],
+                    "requirement_title": row["requirement_title"],
+                    "workflow_run_id": row["workflow_run_id"],
+                    "current_stage_key": row["current_stage_key"],
+                    "stage_key": row["stage_key"],
+                    "execution_status": row["status"],
+                    "categories": reasons,
+                    "attempt_count": row["attempt_count"],
+                    "max_retries": row["max_retries"],
+                    "failure_code": row["failure_code"],
+                    "failure_message": row["failure_message"],
+                    "worker_summary": worker_result.get("summary", ""),
+                    "retry_of_execution_id": row["retry_of_execution_id"],
+                    "available_at": row["available_at"],
+                    "created_at": row["created_at"],
+                    "updated_at": row["updated_at"],
+                    "run_updated_at": row["run_updated_at"],
+                    "rejected_artifacts": [dict(item) for item in artifacts],
+                })
+            total = len(items)
+            page = items[offset:offset + limit]
+            return {
+                "project_id": project_id,
+                "items": page,
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+                "has_more": offset + len(page) < total,
+            }
+
     @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}")
     def get_workflow_agent_execution(
         project_id: str,
