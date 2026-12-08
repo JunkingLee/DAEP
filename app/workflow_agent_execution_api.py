@@ -596,6 +596,7 @@ def register_workflow_agent_execution_routes(
             clauses = [
                 "e.tenant_id=?", "e.project_id=?", "wr.status='ACTIVE'",
                 "e.superseded_by_execution_id IS NULL",
+                "COALESCE(e.intervention_status,'OPEN') <> 'RESOLVED'",
                 """((e.worker_outcome='FAILED' AND e.attempt_count>e.max_retries)
                     OR EXISTS (
                         SELECT 1 FROM workflow_agent_execution_artifacts ra
@@ -709,6 +710,10 @@ def register_workflow_agent_execution_routes(
                     "assigned_at": row["assigned_at"],
                     "assignee_name": row["assignee_name"],
                     "processing_status": "ASSIGNED" if row["assigned_to_member_id"] else "UNASSIGNED",
+                    "intervention_status": row["intervention_status"] or "OPEN",
+                    "intervention_acknowledged_at": row["intervention_acknowledged_at"],
+                    "intervention_resolved_at": row["intervention_resolved_at"],
+                    "intervention_resolution_note": row["intervention_resolution_note"],
                     "rejected_artifacts": [dict(item) for item in artifacts],
                 })
             total = len(items)
@@ -830,6 +835,79 @@ def register_workflow_agent_execution_routes(
         return {"execution_id": execution_id, "assigned_to_member_id": assigned_to,
                 "assignee_name": assignee_name, "assigned_by_member_id": current["id"],
                 "assigned_at": stamp, "processing_status": "ASSIGNED" if assigned_to else "UNASSIGNED"}
+
+
+    @app.post("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/intervention-lifecycle")
+    def update_workflow_intervention_lifecycle(
+        project_id: str, execution_id: str, payload: dict = Body(default={}),
+        authorization: str = Header(None),
+    ):
+        """Record human acknowledgement or resolution of an intervention."""
+        current = _member_actor(authorization)
+        status = str(payload.get("status") or "").strip().upper()
+        note = str(payload.get("note") or "").strip()
+        if status not in ("IN_PROGRESS", "RESOLVED"):
+            raise HTTPException(422, "status must be IN_PROGRESS or RESOLVED")
+        if status == "RESOLVED" and not note:
+            raise HTTPException(422, "A resolution note is required")
+        if len(note) > 2000:
+            raise HTTPException(422, "note must be at most 2000 characters")
+        stamp = _stamp()
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            is_platform_admin = current.get("role") == "admin" and current.get("tenant_id") == "tenant-default"
+            if not is_platform_admin:
+                membership = c.execute(
+                    "SELECT role FROM project_members WHERE project_id=? AND member_id=?",
+                    (project_id, current["id"]),
+                ).fetchone()
+                if not membership or membership["role"] not in ("owner", "manager", "reviewer"):
+                    raise HTTPException(403, "Reviewer role required")
+            execution = c.execute(
+                """SELECT id,assigned_to_member_id,intervention_status
+                   FROM workflow_agent_executions
+                   WHERE id=? AND tenant_id=? AND project_id=?
+                     AND superseded_by_execution_id IS NULL
+                     AND ((worker_outcome='FAILED' AND attempt_count>max_retries)
+                       OR EXISTS (SELECT 1 FROM workflow_agent_execution_artifacts a
+                                  WHERE a.tenant_id=workflow_agent_executions.tenant_id
+                                    AND a.execution_id=workflow_agent_executions.id
+                                    AND a.review_status='REJECTED'))""",
+                (execution_id, project["tenant_id"], project_id),
+            ).fetchone()
+            if not execution:
+                raise HTTPException(404, "Active intervention not found")
+            if execution["intervention_status"] == "RESOLVED":
+                raise HTTPException(409, "Intervention is already resolved")
+            if execution["assigned_to_member_id"] and execution["assigned_to_member_id"] != current["id"] and not is_platform_admin:
+                raise HTTPException(403, "Only the assigned owner or a project manager/reviewer may update this intervention")
+            acknowledged_at = stamp if status == "IN_PROGRESS" else None
+            resolved_at = stamp if status == "RESOLVED" else None
+            c.execute(
+                """UPDATE workflow_agent_executions
+                   SET intervention_status=?, 
+                       intervention_acknowledged_at=COALESCE(intervention_acknowledged_at,?),
+                       intervention_resolved_at=?,
+                       intervention_resolution_note=CASE WHEN ?='RESOLVED' THEN ? ELSE intervention_resolution_note END,
+                       updated_at=?
+                   WHERE id=? AND tenant_id=? AND project_id=?""",
+                (status, acknowledged_at, resolved_at, status, note or None, stamp,
+                 execution_id, project["tenant_id"], project_id),
+            )
+            event_id = "wfaevt_" + uuid.uuid4().hex
+            event_type = ("workflow.agent_execution.intervention_acknowledged"
+                          if status == "IN_PROGRESS"
+                          else "workflow.agent_execution.intervention_resolved")
+            c.execute(
+                """INSERT INTO workflow_agent_execution_events
+                   (id,execution_id,tenant_id,event_type,actor_member_id,payload_json,created_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                (event_id, execution_id, project["tenant_id"], event_type, current["id"],
+                 json.dumps({"status": status, "note": note}, sort_keys=True, separators=(",", ":")), stamp),
+            )
+        return {"execution_id": execution_id, "intervention_status": status,
+                "acknowledged_at": acknowledged_at or stamp if status == "IN_PROGRESS" else None,
+                "resolved_at": resolved_at, "resolution_note": note or None}
 
     @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/intervention-metrics")
     def get_workflow_intervention_metrics(project_id: str, authorization: str = Header(None)):
