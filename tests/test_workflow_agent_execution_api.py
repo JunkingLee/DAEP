@@ -297,6 +297,8 @@ def test_worker_result_requires_live_lease_and_records_success_and_failure():
         "2026-12-07T00:02:00+00:00",
         "2026-12-07T00:02:05+00:00",
         "2026-12-07T00:02:06+00:00",
+        "2026-12-07T00:03:00+00:00",
+        "2026-12-07T00:03:01+00:00",
     ])
 
     def require_worker(authorization):
@@ -355,6 +357,29 @@ def test_worker_result_requires_live_lease_and_records_success_and_failure():
     }, authorization="Bearer worker-secret")
     assert failure["worker_outcome"] == "FAILED"
     assert failure["status"] == "FAILED"
+
+    invalid_record, _ = create_or_get_execution(
+        c, replace(_plan(), idempotency_key="wfagent_invalid_artifact"),
+        "2026-12-07T00:00:02+00:00",
+    )
+    invalid_lease = claim(
+        {"worker_id": "worker-z", "lease_seconds": 10, "limit": 1},
+        authorization="Bearer worker-secret",
+    )["items"][0]
+    with pytest.raises(HTTPException) as invalid_uri:
+        report(invalid_record["id"], {
+            "worker_id": "worker-z", "lease_token": invalid_lease["lease_token"],
+            "outcome": "SUCCEEDED", "summary": "bad artifact",
+            "artifacts": [{
+                "artifact_key": "bad", "artifact_type": "document",
+                "title": "Unsafe", "uri": "file:///etc/passwd",
+            }],
+        }, authorization="Bearer worker-secret")
+    assert invalid_uri.value.status_code == 422
+    assert c.execute(
+        "SELECT COUNT(*) FROM workflow_agent_execution_artifacts WHERE execution_id=?",
+        (invalid_record["id"],),
+    ).fetchone()[0] == 0
 
     audit = c.execute(
         """SELECT event_type,worker_id,payload_json
@@ -423,28 +448,6 @@ def test_worker_context_requires_current_lease_and_returns_only_scoped_task_data
         )
     assert wrong_lease.value.status_code == 409
 
-    invalid_record, _ = create_or_get_execution(
-        c, replace(_plan(), idempotency_key="wfagent_invalid_artifact"),
-        "2026-12-07T00:00:02+00:00",
-    )
-    invalid_lease = claim(
-        {"worker_id": "worker-z", "lease_seconds": 10, "limit": 1},
-        authorization="Bearer worker-secret",
-    )["items"][0]
-    with pytest.raises(HTTPException) as invalid_uri:
-        report(invalid_record["id"], {
-            "worker_id": "worker-z", "lease_token": invalid_lease["lease_token"],
-            "outcome": "SUCCEEDED", "summary": "bad artifact",
-            "artifacts": [{
-                "artifact_key": "bad", "artifact_type": "document",
-                "title": "Unsafe", "uri": "file:///etc/passwd",
-            }],
-        }, authorization="Bearer worker-secret")
-    assert invalid_uri.value.status_code == 422
-    assert c.execute(
-        "SELECT COUNT(*) FROM workflow_agent_execution_artifacts WHERE execution_id=?",
-        (invalid_record["id"],),
-    ).fetchone()[0] == 0
     event = c.execute(
         """SELECT event_type,payload_json FROM workflow_agent_execution_worker_events
            WHERE execution_id=? AND event_type='workflow.agent_execution.context_accessed'""",
