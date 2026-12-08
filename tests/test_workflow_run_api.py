@@ -227,3 +227,130 @@ def test_workflow_orchestration_api_reports_agent_acceptance_and_next_node():
         assert exc.status_code == 404
     else:
         raise AssertionError("cross-tenant orchestration decisions must be hidden")
+
+
+def test_workflow_advance_rechecks_decision_and_uses_governed_transition_adapter():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
+        CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL);
+        CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL);
+        INSERT INTO projects VALUES('p1','tenant-a');
+        INSERT INTO requirements VALUES('req1','p1','Requirement');
+        INSERT INTO tasks VALUES('task1','req1','Task');
+        CREATE TABLE workflow_agent_executions(
+            id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,workflow_run_id TEXT NOT NULL,stage_key TEXT NOT NULL,
+            worker_outcome TEXT,superseded_by_execution_id TEXT,created_at TEXT NOT NULL
+        );
+        CREATE TABLE workflow_agent_execution_artifacts(
+            id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,execution_id TEXT NOT NULL,
+            review_status TEXT NOT NULL,created_at TEXT NOT NULL
+        );
+    """)
+    ensure_workflow_run_schema(lambda: db)
+    snapshot = [
+        {"key":"IMPLEMENT","name":"开发","node_config":{"node_type":"AGENT"},"next_keys":["REVIEW"]},
+        {"key":"REVIEW","name":"人工验收","node_config":{"node_type":"MANUAL"},"next_keys":["DONE"]},
+        {"key":"DONE","name":"完成","node_config":{"node_type":"SYSTEM"},"next_keys":[]},
+    ]
+    db.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+         started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)""",
+        ("run1","tenant-a","p1","task1","ACTIVE","IMPLEMENT",json.dumps(snapshot),
+         "2026-12-07T00:00:00Z","2026-12-07T01:00:00Z"))
+    db.execute("INSERT INTO workflow_agent_executions VALUES(?,?,?,?,?,?,?,?,?)",
+        ("exec1","tenant-a","p1","task1","run1","IMPLEMENT","SUCCEEDED",None,"2026-12-07T01:00:00Z"))
+    db.execute("INSERT INTO workflow_agent_execution_artifacts VALUES(?,?,?,?,?)",
+        ("artifact1","tenant-a","exec1","APPROVED","2026-12-07T01:01:00Z"))
+    current = {"actor_type":"MEMBER","tenant_id":"tenant-a","role":"owner","id":"member1"}
+    calls = []
+
+    def actor(_authorization):
+        return dict(current)
+
+    def require_project_access(_c, project_id, _actor, write=False):
+        assert project_id == "p1"
+        if write:
+            assert _actor["role"] == "owner"
+
+    def advance_task(c, task_id, target, member_id, comment):
+        calls.append((task_id,target,member_id,comment))
+        c.execute("UPDATE workflow_runs SET current_stage_key=? WHERE id='run1'", (target,))
+        return "transition-event-1"
+
+    app = FakeApp()
+    register_workflow_run_routes(
+        app, lambda: db, actor, require_project_access,
+        lambda: "2026-12-07T02:00:00Z", advance_task=advance_task,
+    )
+    route = app.routes[("POST","/api/v1/projects/{project_id}/workflow-runs/{run_id}/advance")]
+    result = route("p1","run1",{"expected_current_stage_key":"IMPLEMENT"},authorization="member")
+    assert result["status"] == "ADVANCED"
+    assert result["from_stage_key"] == "IMPLEMENT"
+    assert result["to_stage_key"] == "REVIEW"
+    assert result["transition_event_id"] == "transition-event-1"
+    assert len(calls) == 1
+    assert calls[0][0:3] == ("task1","REVIEW","member1")
+
+    try:
+        route("p1","run1",{"expected_current_stage_key":"IMPLEMENT"},authorization="member")
+    except HTTPException as exc:
+        assert exc.status_code == 409
+    else:
+        raise AssertionError("stale transition request must be rejected")
+    assert len(calls) == 1
+
+
+def test_workflow_advance_cannot_skip_pending_human_artifact_acceptance():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
+        CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL);
+        CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL);
+        INSERT INTO projects VALUES('p1','tenant-a');
+        INSERT INTO requirements VALUES('req1','p1','Requirement');
+        INSERT INTO tasks VALUES('task1','req1','Task');
+        CREATE TABLE workflow_agent_executions(
+            id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,workflow_run_id TEXT NOT NULL,stage_key TEXT NOT NULL,
+            worker_outcome TEXT,superseded_by_execution_id TEXT,created_at TEXT NOT NULL
+        );
+        CREATE TABLE workflow_agent_execution_artifacts(
+            id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,execution_id TEXT NOT NULL,
+            review_status TEXT NOT NULL,created_at TEXT NOT NULL
+        );
+    """)
+    ensure_workflow_run_schema(lambda: db)
+    snapshot = [
+        {"key":"IMPLEMENT","name":"开发","node_config":{"node_type":"AGENT"},"next_keys":["REVIEW"]},
+        {"key":"REVIEW","name":"人工验收","node_config":{"node_type":"MANUAL"},"next_keys":[]},
+    ]
+    db.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+         started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)""",
+        ("run1","tenant-a","p1","task1","ACTIVE","IMPLEMENT",json.dumps(snapshot),
+         "2026-12-07T00:00:00Z","2026-12-07T01:00:00Z"))
+    db.execute("INSERT INTO workflow_agent_executions VALUES(?,?,?,?,?,?,?,?,?)",
+        ("exec1","tenant-a","p1","task1","run1","IMPLEMENT","SUCCEEDED",None,"2026-12-07T01:00:00Z"))
+    db.execute("INSERT INTO workflow_agent_execution_artifacts VALUES(?,?,?,?,?)",
+        ("artifact1","tenant-a","exec1","PENDING","2026-12-07T01:01:00Z"))
+    current = {"actor_type":"MEMBER","tenant_id":"tenant-a","role":"owner","id":"member1"}
+    calls = []
+    app = FakeApp()
+    register_workflow_run_routes(
+        app, lambda: db, lambda _: dict(current),
+        lambda *_args, **_kwargs: None, lambda: "2026-12-07T02:00:00Z",
+        advance_task=lambda *args: calls.append(args),
+    )
+    route = app.routes[("POST","/api/v1/projects/{project_id}/workflow-runs/{run_id}/advance")]
+    try:
+        route("p1","run1",{"expected_current_stage_key":"IMPLEMENT"},authorization="member")
+    except HTTPException as exc:
+        assert exc.status_code == 409
+        assert exc.detail["decision"]["decision"] == "WAITING_FOR_HUMAN_ACCEPTANCE"
+    else:
+        raise AssertionError("pending artifacts must block advancement")
+    assert calls == []
