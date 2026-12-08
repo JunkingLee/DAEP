@@ -135,7 +135,18 @@ def execute_agent_item(item):
         raise ValueError("Agent Runtime response outcome must be SUCCEEDED or FAILED")
     if not summary or len(summary) > 2000:
         raise ValueError("Agent Runtime response summary must be 1-2000 characters")
-    return outcome, summary
+    artifacts = response.get("artifacts", [])
+    if not isinstance(artifacts, list) or len(artifacts) > 20:
+        raise ValueError("Agent Runtime response artifacts must be a list of at most 20 items")
+    try:
+        encoded_artifacts = json.dumps(artifacts, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Agent Runtime response artifacts must be JSON-compatible") from exc
+    if len(encoded_artifacts.encode("utf-8")) > 65536:
+        raise ValueError("Agent Runtime response artifacts exceed the 64 KiB limit")
+    if any(not isinstance(artifact, dict) for artifact in artifacts):
+        raise ValueError("Each Agent Runtime artifact must be an object")
+    return outcome, summary, artifacts
 
 
 def process_agent_executions():
@@ -149,12 +160,13 @@ def process_agent_executions():
     items = result.get("items", [])
     for item in items:
         try:
-            outcome, summary = execute_agent_item(item)
+            outcome, summary, artifacts = execute_agent_item(item)
         except Exception as exc:
             # Keep failure reports useful but avoid persisting remote exception text,
             # which may contain URLs, request fragments, or credentials.
             outcome = "FAILED"
             summary = f"Agent Runtime invocation failed ({type(exc).__name__})."
+            artifacts = []
         try:
             call(
                 "POST", f"/internal/v1/workflow-agent-executions/{item['id']}/result",
@@ -163,6 +175,7 @@ def process_agent_executions():
                     "lease_token": item["lease_token"],
                     "outcome": outcome,
                     "summary": summary,
+                    "artifacts": artifacts,
                 },
             )
         except Exception as exc:
