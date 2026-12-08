@@ -1065,3 +1065,65 @@ def test_intervention_lifecycle_requires_human_resolution_note_and_closes_queue(
         "workflow.agent_execution.intervention_acknowledged",
         "workflow.agent_execution.intervention_resolved",
     ]
+
+
+def test_resolved_intervention_creates_human_managed_sdlc_feedback_item():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+            started_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?)""",
+        ("run-a", "tenant-a", "project-a", "task-a", "ACTIVE", "IMPLEMENT", "[]",
+         "2026-12-07T00:00:00+00:00", "2026-12-07T00:00:00+00:00"),
+    )
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET worker_outcome='FAILED',attempt_count=3,max_retries=2,status='FAILED'
+           WHERE id=?""",
+        (record["id"],),
+    )
+    routes = _routes(c, now=lambda: "2026-12-08T02:00:00+00:00")
+    resolve = routes[
+        "/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/intervention-lifecycle"
+    ]
+    result = resolve("project-a", record["id"], {
+        "status": "RESOLVED",
+        "note": "已定位并处理",
+        "root_cause_category": "TESTING",
+        "root_cause_note": "测试阶段未覆盖边界条件",
+        "corrective_action": "补充回归用例并更新测试策略",
+        "feedback_stage_key": "TEST",
+    }, authorization="Bearer member")
+    assert result["feedback_item_id"]
+
+    item = c.execute(
+        """SELECT * FROM workflow_sdlc_feedback_items WHERE execution_id=?""",
+        (record["id"],),
+    ).fetchone()
+    assert item["requirement_id"] == "req-a"
+    assert item["task_id"] == "task-a"
+    assert item["workflow_run_id"] == "run-a"
+    assert item["feedback_stage_key"] == "TEST"
+    assert item["status"] == "OPEN"
+    assert item["created_by_member_id"] == "member-a"
+
+    listed = routes["/api/v1/projects/{project_id}/workflow-feedback-items"](
+        "project-a", authorization="Bearer member"
+    )
+    assert listed["total"] == 1
+    assert listed["items"][0]["requirement_title"] == "Requirement"
+
+    updated = routes["/api/v1/projects/{project_id}/workflow-feedback-items/{item_id}"](
+        "project-a", item["id"],
+        {"status": "IN_PROGRESS", "assigned_to_member_id": "member-b"},
+        authorization="Bearer member",
+    )
+    assert updated["status"] == "IN_PROGRESS"
+    assert updated["assigned_to_member_id"] == "member-b"
+    assert updated["workflow_advanced"] is False
+    assert updated["execution_created"] is False
+    assert c.execute(
+        "SELECT current_stage_key,status FROM workflow_runs WHERE id='run-a'"
+    ).fetchone()["current_stage_key"] == "IMPLEMENT"
