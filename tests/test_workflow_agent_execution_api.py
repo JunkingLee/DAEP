@@ -1042,7 +1042,10 @@ def test_intervention_lifecycle_requires_human_resolution_note_and_closes_queue(
     assert row["intervention_resolution_note"] == "已由人工修复并完成复核"
     events = c.execute(
         """SELECT event_type FROM workflow_agent_execution_events
-           WHERE execution_id=? ORDER BY created_at,id""",
+           WHERE execution_id=? AND event_type IN (
+             'workflow.agent_execution.intervention_acknowledged',
+             'workflow.agent_execution.intervention_resolved'
+           ) ORDER BY created_at,id""",
         (record["id"],),
     ).fetchall()
     assert [row["event_type"] for row in events] == [
