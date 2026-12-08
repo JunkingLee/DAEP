@@ -202,6 +202,13 @@ def run_once():
         # Reminder scheduling must not block durable outbox delivery.
         print(f"[daep-worker] collaboration reminder dispatch failed ({type(exc).__name__})", flush=True)
     try:
+        reminders = call("POST", "/internal/v1/workflow-agent-executions/interventions/reminders/dispatch", {})
+        if reminders.get("dispatched"):
+            print(f"[daep-worker] queued {reminders['dispatched']} workflow intervention reminder(s)", flush=True)
+    except Exception as exc:
+        # Reminder dispatch is best-effort and must not block durable Outbox delivery.
+        print(f"[daep-worker] workflow intervention reminder dispatch failed ({type(exc).__name__})", flush=True)
+    try:
         process_agent_executions()
     except Exception as exc:
         # Agent execution is optional and must not block Outbox delivery.
