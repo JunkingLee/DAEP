@@ -7,6 +7,7 @@ only its linked project/task/requirement context; credentials and artifact conte
 from __future__ import annotations
 
 import json
+import os
 import re
 import uuid
 from urllib.parse import urlparse
@@ -261,13 +262,26 @@ def register_workflow_agent_execution_routes(
             raise HTTPException(422, "limit must be between 1 and 50")
         if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 10 <= lease_seconds <= 900:
             raise HTTPException(422, "lease_seconds must be between 10 and 900")
-        from app.workflow_agent_execution_store import claim_execution_leases
+        from app.workflow_agent_execution_store import (
+            claim_execution_leases, lock_worker_claim_capacity,
+        )
+        try:
+            max_concurrency = int(os.getenv("DAEP_WORKER_MAX_CONCURRENCY", "5"))
+        except ValueError:
+            max_concurrency = 5
+        max_concurrency = max(1, min(max_concurrency, 100))
         stamp = _stamp()
         with conn() as c:
-            items = claim_execution_leases(c, worker_id=worker_id, limit=limit,
-                lease_seconds=lease_seconds, timestamp=stamp,
-                lease_expires_at=_lease_expiry(stamp, lease_seconds))
-        return {"items": items, "count": len(items), "worker_id": worker_id}
+            active_for_worker = lock_worker_claim_capacity(
+                c, worker_id=worker_id, timestamp=stamp,
+            )
+            available_capacity = max(0, max_concurrency - active_for_worker)
+            items = claim_execution_leases(c, worker_id=worker_id,
+                limit=min(limit, available_capacity), lease_seconds=lease_seconds,
+                timestamp=stamp, lease_expires_at=_lease_expiry(stamp, lease_seconds))
+        return {"items": items, "count": len(items), "worker_id": worker_id,
+                "max_concurrency": max_concurrency,
+                "active_executions": active_for_worker + len(items)}
 
     @app.post("/internal/v1/workflow-agent-executions/{execution_id}/heartbeat")
     def heartbeat_workflow_agent_execution(execution_id: str, payload: dict = Body(default={}), authorization: str = Header(None)):
