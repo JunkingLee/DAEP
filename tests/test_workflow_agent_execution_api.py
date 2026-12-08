@@ -70,6 +70,7 @@ def _setup():
         started_at TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL DEFAULT ''
     )""")
     c.execute("INSERT INTO project_members(project_id,member_id,role) VALUES('project-a','member-a','reviewer')")
+    c.execute("INSERT INTO project_members(project_id,member_id,role) VALUES('project-a','member-b','manager')")
     c.execute(
         """INSERT INTO requirements(id,project_id) VALUES('req-a','project-a')"""
     )
