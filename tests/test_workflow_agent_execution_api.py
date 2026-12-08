@@ -59,6 +59,8 @@ def _setup():
     c.execute(
         """INSERT INTO projects(id,tenant_id,status) VALUES('project-a','tenant-a','ACTIVE')"""
     )
+    c.execute("CREATE TABLE project_members(project_id TEXT NOT NULL,member_id TEXT NOT NULL,role TEXT NOT NULL)")
+    c.execute("INSERT INTO project_members(project_id,member_id,role) VALUES('project-a','member-a','reviewer')")
     c.execute(
         """INSERT INTO requirements(id,project_id) VALUES('req-a','project-a')"""
     )
@@ -299,6 +301,8 @@ def test_worker_result_requires_live_lease_and_records_success_and_failure():
         "2026-12-07T00:02:06+00:00",
         "2026-12-07T00:03:00+00:00",
         "2026-12-07T00:03:01+00:00",
+        "2026-12-07T00:03:02+00:00",
+        "2026-12-07T00:03:03+00:00",
     ])
 
     def require_worker(authorization):
@@ -380,6 +384,37 @@ def test_worker_result_requires_live_lease_and_records_success_and_failure():
         "SELECT COUNT(*) FROM workflow_agent_execution_artifacts WHERE execution_id=?",
         (invalid_record["id"],),
     ).fetchone()[0] == 0
+
+    review_route = routes["/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/artifacts/{artifact_id}/review"]
+    artifact_id = c.execute(
+        "SELECT id FROM workflow_agent_execution_artifacts WHERE execution_id=?",
+        (success_record["id"],),
+    ).fetchone()["id"]
+    reviewed = review_route(
+        "project-a", success_record["id"], artifact_id,
+        {"decision": "APPROVE", "comment": "已核对 Commit 与任务范围"},
+        authorization="Bearer member",
+    )
+    assert reviewed["review_status"] == "APPROVED"
+    with pytest.raises(HTTPException) as duplicate_review:
+        review_route(
+            "project-a", success_record["id"], artifact_id,
+            {"decision": "APPROVE"},
+            authorization="Bearer member",
+        )
+    assert duplicate_review.value.status_code == 409
+    reviewed_artifact = routes["/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}"](
+        "project-a", success_record["id"], authorization="Bearer member"
+    )["artifacts"][0]
+    assert reviewed_artifact["review_status"] == "APPROVED"
+    assert reviewed_artifact["review_comment"] == "已核对 Commit 与任务范围"
+    review_event = c.execute(
+        """SELECT event_type,payload_json FROM workflow_agent_execution_events
+           WHERE execution_id=? AND event_type='workflow.agent_execution.artifact_reviewed'""",
+        (success_record["id"],),
+    ).fetchone()
+    assert review_event["event_type"] == "workflow.agent_execution.artifact_reviewed"
+    assert json.loads(review_event["payload_json"])["decision"] == "APPROVE"
 
     audit = c.execute(
         """SELECT event_type,worker_id,payload_json
