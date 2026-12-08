@@ -618,6 +618,8 @@ def register_workflow_agent_execution_routes(
                            e.available_at,e.failure_code,e.failure_message,e.worker_result_json,
                            e.retry_of_execution_id,e.created_at,e.updated_at,e.worker_finished_at,
                            e.assigned_to_member_id,e.assigned_by_member_id,e.assigned_at,
+                           e.intervention_status,e.intervention_acknowledged_at,
+                           e.intervention_resolved_at,e.intervention_resolution_note,
                            assignee.name AS assignee_name,
                            t.title AS task_title,r.id AS requirement_id,r.title AS requirement_title,
                            wr.current_stage_key,wr.updated_at AS run_updated_at
