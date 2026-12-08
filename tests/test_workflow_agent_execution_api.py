@@ -84,6 +84,7 @@ def _setup():
         """INSERT INTO tasks(id,requirement_id) VALUES('task-a','req-a')"""
     )
     ensure_workflow_agent_execution_schema(lambda: c)
+    c.commit()
     return c
 
 
@@ -329,6 +330,81 @@ def test_worker_claim_and_heartbeat_are_authenticated_leased_and_audited():
         "workflow.agent_execution.lease_claimed", "workflow.agent_execution.heartbeat"
     ]
     assert len(auth_calls) == 4
+
+
+def test_worker_claim_never_leases_two_executions_for_the_same_task():
+    from dataclasses import replace
+
+    c = _setup()
+    first, _ = create_or_get_execution(c, _plan(), "2026-12-08T00:00:00+00:00")
+    second, _ = create_or_get_execution(
+        c, replace(_plan(), idempotency_key="same-task-second-execution"),
+        "2026-12-08T00:00:01+00:00",
+    )
+    stamps = iter([
+        "2026-12-08T00:01:00+00:00",
+        "2026-12-08T00:01:01+00:00",
+        "2026-12-08T00:01:02+00:00",
+    ])
+    routes = _routes(
+        c, require_worker=lambda authorization: None,
+        now=lambda: next(stamps),
+    )
+    claim = routes["/internal/v1/workflow-agent-executions/claim"]
+    first_claim = claim(
+        {"worker_id": "worker-a", "limit": 10, "lease_seconds": 60},
+        authorization="Bearer worker-secret",
+    )
+    assert [item["id"] for item in first_claim["items"]] == [first["id"]]
+
+    blocked = claim(
+        {"worker_id": "worker-b", "limit": 10, "lease_seconds": 60},
+        authorization="Bearer worker-secret",
+    )
+    assert blocked["count"] == 0
+
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET worker_outcome='SUCCEEDED',lease_token=NULL,lease_expires_at=NULL
+           WHERE id=?""",
+        (first["id"],),
+    )
+    c.commit()
+    next_claim = claim(
+        {"worker_id": "worker-b", "limit": 10, "lease_seconds": 60},
+        authorization="Bearer worker-secret",
+    )
+    assert [item["id"] for item in next_claim["items"]] == [second["id"]]
+
+
+def test_worker_claim_respects_per_worker_concurrency_limit(monkeypatch):
+    from dataclasses import replace
+
+    c = _setup()
+    first, _ = create_or_get_execution(c, _plan(), "2026-12-08T00:00:00+00:00")
+    second, _ = create_or_get_execution(
+        c, replace(_plan(), idempotency_key="second-task-capacity"),
+        "2026-12-08T00:00:01+00:00",
+    )
+    c.execute("UPDATE workflow_agent_executions SET task_id='task-b' WHERE id=?", (second["id"],))
+    c.commit()
+    monkeypatch.setenv("DAEP_WORKER_MAX_CONCURRENCY", "1")
+    stamps = iter(["2026-12-08T00:01:00+00:00", "2026-12-08T00:01:01+00:00"])
+    routes = _routes(c, require_worker=lambda authorization: None, now=lambda: next(stamps))
+    claim = routes["/internal/v1/workflow-agent-executions/claim"]
+    first_claim = claim(
+        {"worker_id": "worker-cap", "limit": 10, "lease_seconds": 60},
+        authorization="Bearer worker-secret",
+    )
+    assert first_claim["count"] == 1
+    assert first_claim["max_concurrency"] == 1
+    assert first_claim["active_executions"] == 1
+    blocked = claim(
+        {"worker_id": "worker-cap", "limit": 10, "lease_seconds": 60},
+        authorization="Bearer worker-secret",
+    )
+    assert blocked["count"] == 0
+    assert blocked["active_executions"] == 1
 
 def test_worker_expired_lease_retries_are_bounded_and_audited():
     c = _setup()
