@@ -33,6 +33,9 @@ interface FeedbackItem {
   root_cause_category:string; root_cause_note:string; corrective_action:string;
   status:'OPEN'|'IN_PROGRESS'|'DONE'; assigned_to_member_id:string|null; assignee_name:string|null;
   created_at:string; updated_at:string;
+  tapd_sync_status:'NOT_CONFIGURED'|'PENDING'|'IN_PROGRESS'|'RETRY'|'SYNCED'|'DEAD';
+  tapd_bug_id:string|null; tapd_bug_url:string|null; tapd_attempts:number;
+  tapd_last_error:string|null; tapd_synced_at:string|null;
 }
 interface InterventionItem {
   execution_id:string; task_id:string; task_title:string; requirement_id:string; requirement_title:string;
@@ -54,6 +57,7 @@ const runs=ref<RunItem[]>([]);
 const interventions=ref<InterventionItem[]>([]);
 const feedbackItems=ref<FeedbackItem[]>([]);
 const updatingFeedbackId=ref('');
+const tapdSyncingId=ref('');
 const interventionsTotal=ref(0);
 const slaMetrics=ref({
   open_count:0,assigned_count:0,unassigned_count:0,
@@ -318,6 +322,19 @@ async function updateFeedbackItem(item:FeedbackItem,event:Event){
   }catch(e){showToast(e instanceof Error?e.message:'更新回溯事项失败','error');}
   finally{updatingFeedbackId.value='';}
 }
+async function syncFeedbackToTapd(item:FeedbackItem){
+  if(!projectId.value||tapdSyncingId.value)return;
+  tapdSyncingId.value=item.id;
+  try{
+    const result=await api<{tapd_sync_status:string;queued?:boolean;tapd_bug_id?:string}>(
+      `/api/v1/projects/${projectId.value}/workflow-feedback-items/${item.id}/tapd-sync`,
+      {method:'POST'}
+    );
+    showToast(result.tapd_sync_status==='SYNCED'?'该回溯事项已同步到 TAPD':'已加入 TAPD 同步队列，后台 Worker 将处理','success');
+    await load();
+  }catch(e){showToast(e instanceof Error?e.message:'加入 TAPD 同步队列失败','error');}
+  finally{tapdSyncingId.value='';}
+}
 async function openIntervention(item:InterventionItem){
   const run:RunItem={
     id:item.workflow_run_id,task_id:item.task_id,task_title:item.task_title,
@@ -456,6 +473,14 @@ onMounted(load);
               <p class="text-xs mt-2">{{item.root_cause_note}}</p>
               <p class="text-xs text-light-on-surface-variant mt-1">纠正措施：{{item.corrective_action}}</p>
               <p class="text-[11px] text-light-on-surface-variant mt-2">Run {{item.workflow_run_id}} · 原执行 {{item.execution_id}} · 创建 {{formatTime(item.created_at)}}</p>
+              <div class="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                <span class="rounded bg-light-surface-container px-2 py-1">TAPD：{{({NOT_CONFIGURED:'未配置',PENDING:'待同步',IN_PROGRESS:'同步中',RETRY:'等待重试',SYNCED:'已同步',DEAD:'同步失败'} as Record<string,string>)[item.tapd_sync_status]||item.tapd_sync_status}}</span>
+                <a v-if="item.tapd_bug_url" :href="item.tapd_bug_url" target="_blank" rel="noopener noreferrer" class="text-light-primary underline">打开 TAPD 缺陷 {{item.tapd_bug_id}}</a>
+                <span v-if="item.tapd_attempts" class="text-light-on-surface-variant">尝试 {{item.tapd_attempts}} 次</span>
+                <span v-if="item.tapd_last_error" class="text-light-error">{{item.tapd_last_error}}</span>
+                <button v-if="item.tapd_sync_status!=='SYNCED'" class="h-8 px-3 rounded border border-light-outline-variant text-xs hover:bg-light-surface-container disabled:opacity-50"
+                  :disabled="!!tapdSyncingId" @click="syncFeedbackToTapd(item)">{{tapdSyncingId===item.id?'加入队列中…':item.tapd_sync_status==='DEAD'?'重新同步 TAPD':'同步到 TAPD'}}</button>
+              </div>
             </div>
             <select class="h-9 max-w-full rounded border border-light-outline-variant bg-transparent px-2 text-xs"
               :disabled="!!updatingFeedbackId" :value="item.status+'|'+(item.assigned_to_member_id||'')"
