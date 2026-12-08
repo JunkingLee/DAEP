@@ -63,7 +63,8 @@ def _setup():
     c.execute("CREATE TABLE project_members(project_id TEXT NOT NULL,member_id TEXT NOT NULL,role TEXT NOT NULL)")
     c.execute("""CREATE TABLE workflow_runs(
         id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
-        status TEXT NOT NULL,current_stage_key TEXT NOT NULL,workflow_snapshot_json TEXT NOT NULL
+        status TEXT NOT NULL,current_stage_key TEXT NOT NULL,workflow_snapshot_json TEXT NOT NULL,
+        started_at TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL DEFAULT ''
     )""")
     c.execute("INSERT INTO project_members(project_id,member_id,role) VALUES('project-a','member-a','reviewer')")
     c.execute(
@@ -511,13 +512,6 @@ def test_worker_context_requires_current_lease_and_returns_only_scoped_task_data
 def test_rejected_artifact_retry_creates_new_execution_and_passes_review_feedback_to_worker():
     c = _setup()
     record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
-    c.execute(
-        """CREATE TABLE workflow_runs(
-            id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,
-            task_id TEXT NOT NULL,status TEXT NOT NULL,current_stage_key TEXT NOT NULL,
-            workflow_snapshot_json TEXT NOT NULL,started_at TEXT NOT NULL,updated_at TEXT NOT NULL
-        )"""
-    )
     c.execute(
         """INSERT INTO workflow_runs
            VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]',
