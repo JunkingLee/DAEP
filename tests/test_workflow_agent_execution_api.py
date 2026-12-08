@@ -339,3 +339,66 @@ def test_worker_result_requires_live_lease_and_records_success_and_failure():
         "SUCCEEDED", "FAILED"
     ]
     assert [row["worker_id"] for row in audit] == ["worker-a", "worker-c"]
+
+
+def test_worker_context_requires_current_lease_and_returns_only_scoped_task_data():
+    c = _setup()
+    c.execute(
+        "UPDATE requirements SET title=?,description=?,acceptance_criteria=? WHERE id='req-a'",
+        ("Approved requirement", "Requirement background", json.dumps(["Must pass tests", "No cross-tenant access"])),
+    )
+    c.execute(
+        "UPDATE tasks SET title=?,description=?,status='IN_PROGRESS' WHERE id='task-a'",
+        ("Implement API", "Implement the approved endpoint"),
+    )
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    stamps = iter([
+        "2026-12-07T00:01:00+00:00",
+        "2026-12-07T00:01:01+00:00",
+        "2026-12-07T00:01:02+00:00",
+    ])
+
+    def require_worker(authorization):
+        if authorization != "Bearer worker-secret":
+            raise HTTPException(401, "invalid worker")
+
+    routes = _routes(c, require_worker=require_worker, now=lambda: next(stamps))
+    claim = routes["/internal/v1/workflow-agent-executions/claim"]
+    context_route = routes["/internal/v1/workflow-agent-executions/{execution_id}/context"]
+    lease = claim(
+        {"worker_id": "worker-a", "lease_seconds": 60, "limit": 1},
+        authorization="Bearer worker-secret",
+    )["items"][0]
+
+    context = context_route(
+        record["id"],
+        {"worker_id": "worker-a", "lease_token": lease["lease_token"]},
+        authorization="Bearer worker-secret",
+    )
+    assert context["project"]["id"] == "project-a"
+    assert context["task"] == {
+        "id": "task-a", "title": "Implement API",
+        "description": "Implement the approved endpoint", "status": "IN_PROGRESS",
+    }
+    assert context["requirement"]["title"] == "Approved requirement"
+    assert context["requirement"]["acceptance_criteria"] == [
+        "Must pass tests", "No cross-tenant access"
+    ]
+    assert context["execution"]["profile_key"] == "engineering.default"
+    assert "lease_token" not in json.dumps(context)
+    assert "worker-secret" not in json.dumps(context)
+
+    with pytest.raises(HTTPException) as wrong_lease:
+        context_route(
+            record["id"],
+            {"worker_id": "worker-a", "lease_token": "not-the-current-lease"},
+            authorization="Bearer worker-secret",
+        )
+    assert wrong_lease.value.status_code == 409
+    event = c.execute(
+        """SELECT event_type,payload_json FROM workflow_agent_execution_worker_events
+           WHERE execution_id=? AND event_type='workflow.agent_execution.context_accessed'""",
+        (record["id"],),
+    ).fetchone()
+    assert event["event_type"] == "workflow.agent_execution.context_accessed"
+    assert "Implement the approved endpoint" not in event["payload_json"]
