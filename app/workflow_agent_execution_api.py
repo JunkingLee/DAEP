@@ -150,6 +150,25 @@ def register_workflow_agent_execution_routes(
     def _stamp():
         return now() if now else datetime.now(timezone.utc).isoformat()
 
+    def _worker_audit(c, worker_id, tenant_id, project_id, actor_id, event_type, stamp, details=None):
+        c.execute("""INSERT INTO workflow_worker_events
+            (id,worker_id,tenant_id,project_id,actor_member_id,event_type,details_json,created_at)
+            VALUES(?,?,?,?,?,?,?,?)""",
+            ("wke_" + uuid.uuid4().hex, worker_id, tenant_id, project_id, actor_id,
+             event_type, json.dumps(details or {}, ensure_ascii=False), stamp))
+
+    def _worker_health(status, last_seen_at, stamp):
+        if status in ("REVOKED", "MAINTENANCE", "DRAINING", "OFFLINE"): return status
+        if not last_seen_at: return "UNKNOWN"
+        try:
+            seen = datetime.fromisoformat(str(last_seen_at).replace("Z", "+00:00"))
+            current = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+            if seen.tzinfo is None: seen = seen.replace(tzinfo=timezone.utc)
+            if current.tzinfo is None: current = current.replace(tzinfo=timezone.utc)
+            threshold = max(30, min(int(os.getenv("DAEP_WORKER_HEARTBEAT_STALE_SECONDS", "180")), 86400))
+            return "HEALTHY" if current - seen < timedelta(seconds=threshold) else "STALE"
+        except (TypeError, ValueError): return "UNKNOWN"
+
     @app.post("/api/v1/projects/{project_id}/workflow-workers")
     def create_workflow_worker(project_id: str, payload: dict = Body(default={}), authorization: str = Header(None)):
         current = _member_actor(authorization)
@@ -184,13 +203,20 @@ def register_workflow_agent_execution_routes(
                 created_at,updated_at,last_seen_at FROM workflow_workers
                 WHERE tenant_id=? AND project_id=? ORDER BY created_at DESC,id""",
                 (current.get("tenant_id", "tenant-default"), project_id)).fetchall()
+        stamp = _stamp()
         items = []
         for row in rows:
             item = dict(row)
             try: item["capabilities"] = json.loads(item.pop("capabilities_json") or "[]")
             except (TypeError, ValueError): item["capabilities"] = []
+            item["health"] = _worker_health(item["status"], item.get("last_seen_at"), stamp)
             items.append(item)
-        return {"items": items, "count": len(items)}
+        try:
+            stale_seconds = max(30, min(int(os.getenv("DAEP_WORKER_HEARTBEAT_STALE_SECONDS", "180")), 86400))
+        except ValueError:
+            stale_seconds = 180
+        return {"items": items, "count": len(items), "as_of": stamp,
+                "heartbeat_stale_seconds": stale_seconds}
 
     @app.post("/api/v1/workflow-workers/{worker_id}/drain")
     def drain_workflow_worker(worker_id: str, payload: dict = Body(default={}), authorization: str = Header(None)):
@@ -224,6 +250,69 @@ def register_workflow_agent_execution_routes(
             if row["status"] == "REVOKED": raise HTTPException(409, "Revoked Worker requires re-registration")
             c.execute("UPDATE workflow_workers SET status='ACTIVE',updated_at=? WHERE id=?", (stamp, worker_id))
         return {"worker_id": worker_id, "status": "ACTIVE"}
+
+    @app.post("/api/v1/workflow-workers/{worker_id}/rotate-token")
+    def rotate_workflow_worker_token(worker_id: str, authorization: str = Header(None)):
+        current = _member_actor(authorization)
+        stamp = _stamp()
+        raw_token = "daep_wk_" + uuid.uuid4().hex + uuid.uuid4().hex
+        token_hash = __import__("hashlib").sha256(raw_token.encode()).hexdigest()
+        with conn() as c:
+            row = c.execute("SELECT * FROM workflow_workers WHERE id=? AND tenant_id=?",
+                (worker_id, current.get("tenant_id", "tenant-default"))).fetchone()
+            if not row: raise HTTPException(404, "Worker not found")
+            _worker_admin_context(c, row["project_id"], current)
+            if row["status"] == "REVOKED": raise HTTPException(409, "Revoked Worker must be re-registered")
+            active = c.execute("""SELECT COUNT(*) AS n FROM workflow_agent_executions
+                WHERE worker_id=? AND status='PLANNED' AND worker_outcome IS NULL AND lease_expires_at>?""",
+                (worker_id, stamp)).fetchone()["n"]
+            if int(active): raise HTTPException(409, "Drain the Worker and wait for all active leases to finish before rotating its token")
+            c.execute("UPDATE workflow_workers SET token_hash=?,status='OFFLINE',updated_at=? WHERE id=?",
+                      (token_hash, stamp, worker_id))
+            _worker_audit(c, worker_id, row["tenant_id"], row["project_id"], current["id"], "TOKEN_ROTATED", stamp)
+        return {"worker_id": worker_id, "status": "OFFLINE", "token": raw_token, "token_once": True,
+                "message": "Old token is invalid immediately. Install the new token, then resume the Worker."}
+
+    @app.post("/api/v1/workflow-workers/{worker_id}/revoke")
+    def revoke_workflow_worker(worker_id: str, payload: dict = Body(default={}), authorization: str = Header(None)):
+        current = _member_actor(authorization)
+        reason = str(payload.get("reason") or "").strip()
+        if not reason or len(reason) > 500: raise HTTPException(422, "reason is required and must be at most 500 characters")
+        stamp = _stamp()
+        with conn() as c:
+            row = c.execute("SELECT * FROM workflow_workers WHERE id=? AND tenant_id=?",
+                (worker_id, current.get("tenant_id", "tenant-default"))).fetchone()
+            if not row: raise HTTPException(404, "Worker not found")
+            _worker_admin_context(c, row["project_id"], current)
+            if row["status"] == "REVOKED": raise HTTPException(409, "Worker is already revoked")
+            c.execute("UPDATE workflow_workers SET status='REVOKED',updated_at=? WHERE id=?", (stamp, worker_id))
+            _worker_audit(c, worker_id, row["tenant_id"], row["project_id"], current["id"], "REVOKED", stamp, {"reason": reason})
+        return {"worker_id": worker_id, "status": "REVOKED", "active_leases_preserved": True,
+                "warning": "凭证已立即失效；不会自动终止外部 Runtime，现有租约须按租约规则处理。"}
+
+    @app.post("/api/v1/workflow-workers/{worker_id}/maintenance")
+    def set_workflow_worker_maintenance(worker_id: str, payload: dict = Body(default={}), authorization: str = Header(None)):
+        current = _member_actor(authorization)
+        enabled = payload.get("enabled")
+        reason = str(payload.get("reason") or "").strip()
+        if not isinstance(enabled, bool) or (enabled and (not reason or len(reason) > 500)):
+            raise HTTPException(422, "enabled must be boolean; enabling maintenance requires a reason")
+        stamp = _stamp()
+        with conn() as c:
+            row = c.execute("SELECT * FROM workflow_workers WHERE id=? AND tenant_id=?",
+                (worker_id, current.get("tenant_id", "tenant-default"))).fetchone()
+            if not row: raise HTTPException(404, "Worker not found")
+            _worker_admin_context(c, row["project_id"], current)
+            if row["status"] == "REVOKED": raise HTTPException(409, "Worker credential has been revoked")
+            if enabled and row["status"] not in ("ACTIVE", "MAINTENANCE"):
+                raise HTTPException(409, "Drain or resume the Worker before changing maintenance state")
+            if not enabled and row["status"] != "MAINTENANCE":
+                raise HTTPException(409, "Worker is not in maintenance")
+            status = "MAINTENANCE" if enabled else "ACTIVE"
+            c.execute("UPDATE workflow_workers SET status=?,updated_at=? WHERE id=?", (status, stamp, worker_id))
+            _worker_audit(c, worker_id, row["tenant_id"], row["project_id"], current["id"],
+                "MAINTENANCE_ENABLED" if enabled else "MAINTENANCE_DISABLED", stamp, {"reason": reason} if reason else {})
+        return {"worker_id": worker_id, "status": status, "new_claims_allowed": not enabled}
 
     @app.post("/internal/v1/workflow-workers/heartbeat")
     def heartbeat_workflow_worker(authorization: str = Header(None)):
