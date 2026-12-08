@@ -17,6 +17,28 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
     """Create the SQLite schema. PostgreSQL is managed by Alembic migrations."""
     with conn() as c:
         c.execute("""
+            CREATE TABLE IF NOT EXISTS workflow_workers (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','DRAINING','OFFLINE','MAINTENANCE','REVOKED')),
+                token_hash TEXT UNIQUE NOT NULL,
+                capabilities_json TEXT NOT NULL DEFAULT '[]',
+                max_concurrency INTEGER NOT NULL DEFAULT 5,
+                created_by_member_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_seen_at TEXT,
+                FOREIGN KEY(project_id) REFERENCES projects(id),
+                FOREIGN KEY(created_by_member_id) REFERENCES members(id)
+            )
+        """)
+        c.execute("""
+            CREATE INDEX IF NOT EXISTS idx_workflow_workers_scope_status
+            ON workflow_workers(tenant_id, project_id, status, created_at DESC)
+        """)
+        c.execute("""
             CREATE TABLE IF NOT EXISTS workflow_agent_executions (
                 id TEXT PRIMARY KEY,
                 tenant_id TEXT NOT NULL,
