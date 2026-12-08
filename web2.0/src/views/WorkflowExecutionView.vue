@@ -23,9 +23,20 @@ interface RunDetail extends RunItem {
   workflow_snapshot:Array<Record<string,unknown>>;
   events:RunEvent[]; events_total:number; events_has_more:boolean; events_before_sequence:number|null;
 }
+interface InterventionItem {
+  execution_id:string; task_id:string; task_title:string; requirement_id:string; requirement_title:string;
+  workflow_run_id:string; current_stage_key:string; stage_key:string; execution_status:string;
+  categories:string[]; attempt_count:number; max_retries:number; failure_code:string|null;
+  failure_message:string|null; worker_summary:string; retry_of_execution_id:string|null;
+  available_at:string|null; created_at:string; updated_at:string; run_updated_at:string;
+  rejected_artifacts:Array<{id:string;title:string;review_comment:string|null;artifact_key:string}>;
+}
 const loading=ref(false);
 const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,stage_distribution:[] as Array<{stage_key:string;count:number}>});
 const runs=ref<RunItem[]>([]);
+const interventions=ref<InterventionItem[]>([]);
+const interventionsTotal=ref(0);
+const interventionCategoryFilter=ref('');
 const runsTotal=ref(0);
 const runsHasMore=ref(false);
 const loadingMoreRuns=ref(false);
@@ -46,6 +57,7 @@ const stageFilter=ref('');
 const error=ref('');
 const projectId=computed(()=>appState.selectedProjectId);
 const stages=computed(()=>appState.workflow?.stages||[]);
+const canReviewInterventions=computed(()=>isManager.value||isReviewer.value);
 
 const stageName=(key:string)=>stages.value.find(s=>s.key===key)?.name||key;
 const retryStateLabel=(execution:AgentExecution)=>{
@@ -85,11 +97,18 @@ async function load(){
     const qs=new URLSearchParams({limit:'50',offset:'0'});
     if(statusFilter.value)qs.set('status',statusFilter.value);
     if(stageFilter.value)qs.set('stage_key',stageFilter.value);
-    const [s,l]=await Promise.all([
+    const interventionQs=new URLSearchParams({limit:'100',offset:'0'});
+    if(interventionCategoryFilter.value)interventionQs.set('category',interventionCategoryFilter.value);
+    if(stageFilter.value)interventionQs.set('stage_key',stageFilter.value);
+    const [s,l,q]=await Promise.all([
       api<typeof summary.value & {project_id:string}>(`/api/v1/projects/${projectId.value}/workflow-runs/summary`),
-      api<{items:RunItem[];total:number;has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`)
+      api<{items:RunItem[];total:number;has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`),
+      canReviewInterventions.value
+        ? api<{items:InterventionItem[];total:number}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/interventions?${interventionQs.toString()}`)
+        : Promise.resolve({items:[],total:0})
     ]);
     summary.value=s;runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
+    interventions.value=q.items||[];interventionsTotal.value=q.total||0;
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];}
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
   finally{loading.value=false;}
@@ -188,6 +207,15 @@ async function retryAgentExecution(execution:AgentExecution){
   }catch(e){showToast(e instanceof Error?e.message:'创建 Agent 返工执行失败','error');}
   finally{retryingExecutionId.value='';}
 }
+async function openIntervention(item:InterventionItem){
+  const run:RunItem={
+    id:item.workflow_run_id,task_id:item.task_id,task_title:item.task_title,
+    requirement_id:item.requirement_id,requirement_title:item.requirement_title,
+    status:'ACTIVE',current_stage_key:item.current_stage_key,
+    started_at:item.created_at,updated_at:item.run_updated_at,completed_at:null
+  };
+  await openRun(run);
+}
 async function openRun(run:RunItem){
   const runId=run.id;
   loadingExecutions.value=true;
@@ -203,7 +231,7 @@ async function openRun(run:RunItem){
   }catch(e){showToast(e instanceof Error?e.message:'加载执行轨迹失败','error');}
   finally{loadingExecutions.value=false;}
 }
-watch([projectId,statusFilter,stageFilter],()=>{selected.value=null;selectedExecutions.value=[];orchestrationDecision.value=null;terminationReason.value='';void load();});
+watch([projectId,statusFilter,stageFilter,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];orchestrationDecision.value=null;terminationReason.value='';void load();});
 onMounted(load);
 </script>
 
@@ -216,6 +244,44 @@ onMounted(load);
       <button class="h-9 px-3 rounded border border-light-outline-variant text-sm" :disabled="loading" @click="load">刷新数据</button>
     </header>
     <div v-if="error" role="alert" class="rounded-lg border border-light-error/30 bg-light-error-container/30 p-3 text-sm text-light-error">{{error}}</div>
+    <section v-if="canReviewInterventions" class="rounded-xl border border-light-error/30 bg-light-surface-container-lowest overflow-hidden">
+      <div class="p-4 border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-3">
+        <div><h2 class="font-semibold text-sm">异常处理工作台</h2><p class="text-xs text-light-on-surface-variant mt-1">只汇总当前有效 Run 中尚未被新执行替代的异常，需要负责人逐项检查和决定。</p></div>
+        <div class="flex items-center gap-2"><span class="text-xs text-light-error font-medium tabular-nums">{{interventionsTotal}} 项待介入</span>
+          <select v-model="interventionCategoryFilter" class="h-9 rounded border border-light-outline-variant bg-transparent px-2 text-xs">
+            <option value="">全部异常</option><option value="RETRY_BUDGET_EXHAUSTED">自动重试耗尽</option><option value="REJECTED_ARTIFACTS">交付物被驳回</option>
+          </select>
+        </div>
+      </div>
+      <div v-if="!interventions.length" class="p-5 text-sm text-light-on-surface-variant">当前没有需要人工介入的 Agent 执行。</div>
+      <div v-else class="divide-y divide-light-outline-variant/70">
+        <article v-for="item in interventions" :key="item.execution_id" class="p-4 flex flex-col gap-3">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0">
+              <p class="font-medium text-sm">{{item.task_title}}</p>
+              <p class="text-xs text-light-on-surface-variant mt-1">{{item.requirement_title}} · {{stageName(item.stage_key)}} · Run {{item.workflow_run_id}}</p>
+              <p class="text-[11px] text-light-on-surface-variant mt-1">Execution {{item.execution_id}} · 尝试 {{item.attempt_count}} / {{item.max_retries}} 次重试额度</p>
+            </div>
+            <div class="flex flex-wrap gap-1">
+              <span v-for="category in item.categories" :key="category" class="text-[10px] px-2 py-1 rounded-full bg-light-error-container/70 text-light-error">{{category==='RETRY_BUDGET_EXHAUSTED'?'自动重试耗尽':'交付物被驳回'}}</span>
+            </div>
+          </div>
+          <div v-if="item.failure_code||item.failure_message||item.worker_summary" class="rounded-lg bg-light-surface-container-low p-3 text-xs">
+            <p v-if="item.failure_code" class="font-medium">{{item.failure_code}}</p>
+            <p v-if="item.failure_message" class="mt-1">{{item.failure_message}}</p>
+            <p v-if="item.worker_summary" class="mt-1 text-light-on-surface-variant">{{item.worker_summary}}</p>
+          </div>
+          <div v-if="item.rejected_artifacts.length" class="space-y-1">
+            <p class="text-xs font-medium">被驳回交付物</p>
+            <p v-for="artifact in item.rejected_artifacts" :key="artifact.id" class="text-xs text-light-on-surface-variant">{{artifact.title}}：{{artifact.review_comment||'未填写审核意见'}}</p>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-[11px] text-light-on-surface-variant">最近更新 {{formatTime(item.updated_at)}}</span>
+            <button class="h-8 px-3 rounded border border-light-outline-variant text-xs hover:bg-light-surface-container-low" @click="openIntervention(item)">查看执行详情并处理</button>
+          </div>
+        </article>
+      </div>
+    </section>
     <div class="grid grid-cols-2 xl:grid-cols-5 gap-3">
       <article class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4"><p class="text-xs text-light-on-surface-variant">执行中</p><p class="text-2xl font-semibold mt-2 tabular-nums">{{summary.active}}</p></article>
       <article class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4"><p class="text-xs text-light-on-surface-variant">已完成</p><p class="text-2xl font-semibold mt-2 tabular-nums">{{summary.completed}}</p></article>
