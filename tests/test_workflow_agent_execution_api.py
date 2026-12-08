@@ -1215,3 +1215,50 @@ def test_feedback_item_tapd_sync_requires_configuration(monkeypatch):
             "project-a","feedback-b",authorization="Bearer member"
         )
     assert missing.value.status_code == 503
+
+
+def test_feedback_item_tapd_sync_retries_transient_failures(monkeypatch):
+    from app.tapd_integration import TapdApiError
+
+    monkeypatch.setenv("DAEP_TAPD_API_USER", "api-user")
+    monkeypatch.setenv("DAEP_TAPD_API_PASSWORD", "api-password")
+    monkeypatch.setenv("DAEP_TAPD_WORKSPACE_ID", "123456")
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_sdlc_feedback_items
+           (id,tenant_id,project_id,requirement_id,task_id,workflow_run_id,execution_id,
+            feedback_stage_key,root_cause_category,root_cause_note,corrective_action,
+            status,created_by_member_id,created_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,'OPEN',?,?,?)""",
+        ("feedback-retry","tenant-a","project-a","req-a","task-a","run-a",record["id"],
+         "TEST","TESTING","note","action","member-a","2026-12-08T00:00:00+00:00",
+         "2026-12-08T00:00:00+00:00"),
+    )
+
+    class FailingTapdClient:
+        def __init__(self, config):
+            pass
+        def create_feedback_bug(self, item):
+            raise TapdApiError("temporary upstream outage", retryable=True)
+
+    routes = _routes(c, require_worker=lambda _authorization: True,
+                     tapd_client_factory=FailingTapdClient,
+                     now=lambda: "2026-12-08T02:00:00+00:00")
+    routes["/api/v1/projects/{project_id}/workflow-feedback-items/{item_id}/tapd-sync"](
+        "project-a","feedback-retry",authorization="Bearer member"
+    )
+    result = routes["/internal/v1/workflow-feedback-items/tapd/dispatch"](
+        {"limit":10},authorization="Bearer worker"
+    )
+    assert result["processed"][0]["status"] == "RETRY"
+    row = c.execute(
+        "SELECT tapd_sync_status,tapd_attempts,tapd_next_attempt_at FROM workflow_sdlc_feedback_items WHERE id='feedback-retry'"
+    ).fetchone()
+    assert row["tapd_sync_status"] == "RETRY"
+    assert row["tapd_attempts"] == 1
+    assert row["tapd_next_attempt_at"] == "2026-12-08T02:00:30+00:00"
+    second = routes["/internal/v1/workflow-feedback-items/tapd/dispatch"](
+        {"limit":10},authorization="Bearer worker"
+    )
+    assert second["count"] == 0
