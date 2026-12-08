@@ -175,7 +175,7 @@ def register_workflow_agent_execution_routes(
                 "max_concurrency": max_concurrency, "capabilities": sorted(set(capabilities)),
                 "created_at": stamp, "token": raw_token, "token_once": True}
 
-    @app.get("/api/v1/projects/{project_id}/workflow-workers")
+    @app.get("/api/v1/projects/{project_id}/workflow-workers/list")
     def list_workflow_workers(project_id: str, authorization: str = Header(None)):
         current = _member_actor(authorization)
         with conn() as c:
@@ -229,7 +229,7 @@ def register_workflow_agent_execution_routes(
     def heartbeat_workflow_worker(authorization: str = Header(None)):
         if require_worker is None: raise HTTPException(503, "Worker execution protocol is not configured")
         identity = require_worker(authorization)
-        if not identity: raise HTTPException(401, "A registered Worker credential is required")
+        if not isinstance(identity, dict): raise HTTPException(401, "A registered Worker credential is required")
         stamp = _stamp()
         with conn() as c:
             row = c.execute("SELECT id,tenant_id,status FROM workflow_workers WHERE id=?", (identity["worker_id"],)).fetchone()
@@ -358,6 +358,8 @@ def register_workflow_agent_execution_routes(
         if require_worker is None:
             raise HTTPException(503, "Worker execution protocol is not configured")
         identity = require_worker(authorization)
+        if not isinstance(identity, dict):
+            identity = None
         worker_id = identity["worker_id"] if identity else str(payload.get("worker_id") or "").strip()
         limit = payload.get("limit", 10)
         lease_seconds = payload.get("lease_seconds", 60)
@@ -396,6 +398,8 @@ def register_workflow_agent_execution_routes(
         if require_worker is None:
             raise HTTPException(503, "Worker execution protocol is not configured")
         identity = require_worker(authorization)
+        if not isinstance(identity, dict):
+            identity = None
         worker_id = identity["worker_id"] if identity else str(payload.get("worker_id") or "").strip()
         lease_token = str(payload.get("lease_token") or "").strip()
         lease_seconds = payload.get("lease_seconds", 60)
