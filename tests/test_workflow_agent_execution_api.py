@@ -61,6 +61,10 @@ def _setup():
         """INSERT INTO projects(id,tenant_id,status) VALUES('project-a','tenant-a','ACTIVE')"""
     )
     c.execute("CREATE TABLE project_members(project_id TEXT NOT NULL,member_id TEXT NOT NULL,role TEXT NOT NULL)")
+    c.execute("""CREATE TABLE workflow_runs(
+        id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
+        status TEXT NOT NULL,current_stage_key TEXT NOT NULL,workflow_snapshot_json TEXT NOT NULL
+    )""")
     c.execute("INSERT INTO project_members(project_id,member_id,role) VALUES('project-a','member-a','reviewer')")
     c.execute(
         """INSERT INTO requirements(id,project_id) VALUES('req-a','project-a')"""
@@ -318,6 +322,15 @@ def test_worker_result_requires_live_lease_and_records_success_and_failure():
                   authorization="Bearer worker-secret")
     success_lease = first["items"][0]
     assert success_lease["id"] == success_record["id"]
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json)
+           VALUES(?,?,?,?,?,?,?)""",
+        ("run-a","tenant-a","project-a","task-a","ACTIVE","IMPLEMENT",json.dumps([
+            {"key":"IMPLEMENT","name":"开发","node_config":{"node_type":"AGENT"},"next_keys":["REVIEW"]},
+            {"key":"REVIEW","name":"人工审核","node_config":{"node_type":"MANUAL"},"next_keys":[]},
+        ])),
+    )
 
     success = report(success_record["id"], {
         "worker_id": "worker-a", "lease_token": success_lease["lease_token"],
@@ -331,6 +344,8 @@ def test_worker_result_requires_live_lease_and_records_success_and_failure():
     assert success["worker_outcome"] == "SUCCEEDED"
     assert success["status"] == "PLANNED"  # Worker success is not business acceptance.
     assert success["worker_result"]["summary"] == "Worker completed its assigned operation"
+    assert success["orchestration"]["decision"] == "WAITING_FOR_HUMAN_ACCEPTANCE"
+    assert success["orchestration"]["stage_advanced"] is False
     saved_artifacts = c.execute(
         "SELECT artifact_key,artifact_type,title,uri,commit_sha,metadata_json FROM workflow_agent_execution_artifacts WHERE execution_id=?",
         (success_record["id"],),
