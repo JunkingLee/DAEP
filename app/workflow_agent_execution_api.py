@@ -1372,6 +1372,85 @@ def register_workflow_agent_execution_routes(
                 list_execution_artifacts(c, tenant_id=project["tenant_id"], execution_id=execution_id),
             )
 
+    @app.post("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/cancel")
+    def cancel_workflow_agent_execution(
+        project_id: str,
+        execution_id: str,
+        payload: dict = Body(default={}),
+        authorization: str = Header(None),
+    ):
+        """Cancel one not-yet-reported execution and revoke its Worker lease."""
+        current = _member_actor(authorization)
+        reason = str(payload.get("reason") or "").strip()
+        if not reason:
+            raise HTTPException(422, "A human cancellation reason is required")
+        if len(reason) > 1000:
+            raise HTTPException(422, "reason must be at most 1000 characters")
+        stamp = _stamp()
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            is_platform_admin = (
+                current.get("role") == "admin"
+                and current.get("tenant_id") == "tenant-default"
+            )
+            if not is_platform_admin:
+                membership = c.execute(
+                    "SELECT role FROM project_members WHERE project_id=? AND member_id=?",
+                    (project_id, current["id"]),
+                ).fetchone()
+                if not membership or membership["role"] not in ("owner", "manager", "reviewer"):
+                    raise HTTPException(403, "Reviewer role required")
+            execution = c.execute(
+                """SELECT e.id,e.task_id,e.workflow_run_id,e.status,e.worker_outcome,e.worker_id,
+                          wr.status AS run_status
+                   FROM workflow_agent_executions e
+                   JOIN workflow_runs wr ON wr.id=e.workflow_run_id
+                     AND wr.tenant_id=e.tenant_id AND wr.project_id=e.project_id
+                     AND wr.task_id=e.task_id
+                   WHERE e.tenant_id=? AND e.project_id=? AND e.id=?""",
+                (project["tenant_id"], project_id, execution_id),
+            ).fetchone()
+            if not execution:
+                raise HTTPException(404, "Workflow Agent execution not found")
+            if execution["run_status"] != "ACTIVE":
+                raise HTTPException(409, "Workflow Run is not active")
+            if execution["status"] != "PLANNED" or execution["worker_outcome"] is not None:
+                raise HTTPException(409, "Only a planned execution without a reported Worker outcome can be cancelled")
+            updated = c.execute(
+                """UPDATE workflow_agent_executions
+                   SET status='CANCELLED',worker_id=NULL,lease_token=NULL,lease_expires_at=NULL,
+                       failure_code='CANCELLED_BY_MEMBER',failure_message=?,
+                       worker_finished_at=?,updated_at=?
+                   WHERE tenant_id=? AND project_id=? AND id=?
+                     AND status='PLANNED' AND worker_outcome IS NULL""",
+                (reason, stamp, stamp, project["tenant_id"], project_id, execution_id),
+            )
+            if updated.rowcount != 1:
+                raise HTTPException(409, "Execution state changed; refresh before cancelling")
+            event_id = "wfaevt_" + uuid.uuid4().hex
+            c.execute(
+                """INSERT INTO workflow_agent_execution_events
+                   (id,execution_id,tenant_id,event_type,actor_member_id,payload_json,created_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                (
+                    event_id, execution_id, project["tenant_id"],
+                    "workflow.agent_execution.cancelled", current["id"],
+                    json.dumps({
+                        "reason": reason,
+                        "previous_worker_id": execution["worker_id"],
+                        "lease_revoked": True,
+                    }, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                    stamp,
+                ),
+            )
+            return {
+                "execution_id": execution_id,
+                "status": "CANCELLED",
+                "lease_revoked": True,
+                "event_id": event_id,
+                "cancelled_at": stamp,
+            }
+
     @app.post("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/retry")
     def retry_workflow_agent_execution(
         project_id: str,
