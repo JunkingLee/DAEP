@@ -373,6 +373,59 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
     result["worker_result"] = json.loads(result.pop("worker_result_json") or "{}")
     return result
 
+def task_execution_acceptance_blockers(c, *, tenant_id: str, project_id: str,
+                                       task_id: str) -> list[dict[str, Any]]:
+    """Return current-Run Agent executions that are not fully human-accepted.
+
+    Historical executions from closed Runs do not block a reopened Task. Tasks
+    without an active tracked Run or without Agent executions keep legacy behavior.
+    """
+    run = c.execute(
+        """SELECT id FROM workflow_runs
+           WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
+           ORDER BY started_at DESC,id DESC LIMIT 1""",
+        (tenant_id, project_id, task_id),
+    ).fetchone()
+    if not run:
+        return []
+    executions = c.execute(
+        """SELECT id,stage_key,status,worker_outcome
+           FROM workflow_agent_executions
+           WHERE tenant_id=? AND project_id=? AND task_id=? AND workflow_run_id=?
+           ORDER BY created_at,id""",
+        (tenant_id, project_id, task_id, run["id"]),
+    ).fetchall()
+    blockers = []
+    for execution in executions:
+        artifacts = c.execute(
+            """SELECT id,artifact_key,review_status
+               FROM workflow_agent_execution_artifacts
+               WHERE tenant_id=? AND execution_id=? ORDER BY created_at,id""",
+            (tenant_id, execution["id"]),
+        ).fetchall()
+        reasons = []
+        if execution["worker_outcome"] != "SUCCEEDED":
+            reasons.append("WORKER_NOT_SUCCEEDED")
+        if not artifacts:
+            reasons.append("NO_ARTIFACTS")
+        pending = [item["id"] for item in artifacts if item["review_status"] == "PENDING"]
+        rejected = [item["id"] for item in artifacts if item["review_status"] == "REJECTED"]
+        if pending:
+            reasons.append("ARTIFACTS_PENDING_REVIEW")
+        if rejected:
+            reasons.append("ARTIFACTS_REJECTED")
+        if reasons:
+            blockers.append({
+                "execution_id": execution["id"],
+                "stage_key": execution["stage_key"],
+                "worker_outcome": execution["worker_outcome"],
+                "reasons": reasons,
+                "pending_artifact_ids": pending,
+                "rejected_artifact_ids": rejected,
+            })
+    return blockers
+
+
 def list_execution_artifacts(c, *, tenant_id: str, execution_id: str) -> list[dict[str, Any]]:
     rows = c.execute(
         """SELECT id,artifact_key,artifact_type,title,uri,commit_sha,metadata_json,
