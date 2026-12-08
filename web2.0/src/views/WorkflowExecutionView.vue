@@ -27,6 +27,13 @@ interface AgentExecutionEvent {
   event_type:string; actor_member_id:string|null; actor_type:'MEMBER'|'WORKER';
   worker_id?:string|null; payload:Record<string,unknown>; created_at:string;
 }
+interface FeedbackItem {
+  id:string; requirement_id:string; requirement_title:string; task_id:string; task_title:string;
+  workflow_run_id:string; execution_id:string; feedback_stage_key:string;
+  root_cause_category:string; root_cause_note:string; corrective_action:string;
+  status:'OPEN'|'IN_PROGRESS'|'DONE'; assigned_to_member_id:string|null; assignee_name:string|null;
+  created_at:string; updated_at:string;
+}
 interface InterventionItem {
   execution_id:string; task_id:string; task_title:string; requirement_id:string; requirement_title:string;
   workflow_run_id:string; current_stage_key:string; stage_key:string; execution_status:string;
@@ -45,6 +52,8 @@ const loading=ref(false);
 const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,stage_distribution:[] as Array<{stage_key:string;count:number}>});
 const runs=ref<RunItem[]>([]);
 const interventions=ref<InterventionItem[]>([]);
+const feedbackItems=ref<FeedbackItem[]>([]);
+const updatingFeedbackId=ref('');
 const interventionsTotal=ref(0);
 const slaMetrics=ref({
   open_count:0,assigned_count:0,unassigned_count:0,
@@ -120,7 +129,7 @@ async function load(){
     const interventionQs=new URLSearchParams({limit:'100',offset:'0'});
     if(interventionCategoryFilter.value)interventionQs.set('category',interventionCategoryFilter.value);
     if(stageFilter.value)interventionQs.set('stage_key',stageFilter.value);
-    const [s,l,q,assignees,metrics]=await Promise.all([
+    const [s,l,q,assignees,metrics,feedback]=await Promise.all([
       api<typeof summary.value & {project_id:string}>(`/api/v1/projects/${projectId.value}/workflow-runs/summary`),
       api<{items:RunItem[];total:number;has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`),
       canReviewInterventions.value
@@ -131,10 +140,13 @@ async function load(){
         : Promise.resolve({items:[]}),
       canReviewInterventions.value
         ? api<typeof slaMetrics.value>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/intervention-metrics`)
-        : Promise.resolve(slaMetrics.value)
+        : Promise.resolve(slaMetrics.value),
+      canReviewInterventions.value
+        ? api<{items:FeedbackItem[]}>(`/api/v1/projects/${projectId.value}/workflow-feedback-items`)
+        : Promise.resolve({items:[]})
     ]);
     summary.value=s;runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
-    interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;
+    interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];}
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
   finally{loading.value=false;}
@@ -292,6 +304,20 @@ async function updateInterventionLifecycle(item:InterventionItem,status:'IN_PROG
   }catch(e){showToast(e instanceof Error?e.message:'更新异常处理状态失败','error');}
   finally{assigningExecutionId.value='';}
 }
+async function updateFeedbackItem(item:FeedbackItem,event:Event){
+  if(!projectId.value||updatingFeedbackId.value)return;
+  const target=event.target as HTMLSelectElement;
+  const [status,assigned]=target.value.split('|');
+  updatingFeedbackId.value=item.id;
+  try{
+    await api(`/api/v1/projects/${projectId.value}/workflow-feedback-items/${item.id}`,{
+      method:'PATCH',body:JSON.stringify({status,assigned_to_member_id:assigned||null})
+    });
+    showToast('SDLC 回溯事项已更新','success');
+    await load();
+  }catch(e){showToast(e instanceof Error?e.message:'更新回溯事项失败','error');}
+  finally{updatingFeedbackId.value='';}
+}
 async function openIntervention(item:InterventionItem){
   const run:RunItem={
     id:item.workflow_run_id,task_id:item.task_id,task_title:item.task_title,
@@ -411,6 +437,34 @@ onMounted(load);
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-[11px] text-light-on-surface-variant">最近更新 {{formatTime(item.updated_at)}}</span>
             <button class="h-8 px-3 rounded border border-light-outline-variant text-xs hover:bg-light-surface-container-low" @click="openIntervention(item)">查看执行详情并处理</button>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section v-if="canReviewInterventions" class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest overflow-hidden">
+      <div class="p-4 border-b border-light-outline-variant flex items-center justify-between gap-3">
+        <div><h2 class="font-semibold text-sm">SDLC 回溯事项</h2><p class="text-xs text-light-on-surface-variant mt-1">由异常根因和反馈阶段生成，关联原需求、Task、Workflow Run 与原始执行记录；需要人工分派和关闭。</p></div>
+        <span class="text-xs text-light-on-surface-variant tabular-nums">{{feedbackItems.filter(x=>x.status!=='DONE').length}} 项待处理</span>
+      </div>
+      <div v-if="!feedbackItems.length" class="p-5 text-sm text-light-on-surface-variant">暂无回溯事项。解决异常时填写反馈阶段后，系统会自动建立一条人工跟进事项。</div>
+      <div v-else class="divide-y divide-light-outline-variant">
+        <article v-for="item in feedbackItems" :key="item.id" class="p-4">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0">
+              <p class="text-sm font-semibold">{{stageName(item.feedback_stage_key)}} · {{item.root_cause_category}}</p>
+              <p class="text-xs text-light-on-surface-variant mt-1">{{item.requirement_title}} / {{item.task_title}}</p>
+              <p class="text-xs mt-2">{{item.root_cause_note}}</p>
+              <p class="text-xs text-light-on-surface-variant mt-1">纠正措施：{{item.corrective_action}}</p>
+              <p class="text-[11px] text-light-on-surface-variant mt-2">Run {{item.workflow_run_id}} · 原执行 {{item.execution_id}} · 创建 {{formatTime(item.created_at)}}</p>
+            </div>
+            <select class="h-9 max-w-full rounded border border-light-outline-variant bg-transparent px-2 text-xs"
+              :disabled="!!updatingFeedbackId" :value="item.status+'|'+(item.assigned_to_member_id||'')"
+              @change="updateFeedbackItem(item,$event)">
+              <option v-for="status in [{value:'OPEN',label:'待处理'},{value:'IN_PROGRESS',label:'处理中'},{value:'DONE',label:'已完成'}]"
+                :key="status.value" :value="status.value+'|'+(item.assigned_to_member_id||'')">{{status.label}} · {{item.assignee_name||'未指派'}}</option>
+              <option v-for="person in interventionAssignees" :key="person.id" :value="item.status+'|'+person.id">指派给 {{person.name}}</option>
+              <option :value="item.status+'|'">取消指派</option>
+            </select>
           </div>
         </article>
       </div>
