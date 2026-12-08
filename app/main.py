@@ -4998,16 +4998,33 @@ def task_artifacts(tid:str,authorization:str=Header(None)):
             require_task_access(c,tid,a)
         return [dict(x) for x in c.execute('SELECT * FROM artifacts WHERE task_id=? ORDER BY created_at',(tid,))]
 def require_worker(authorization):
+    if not authorization or not authorization.startswith('Bearer '):
+        raise HTTPException(401,'Worker bearer token required')
+    supplied=authorization[7:]
+    supplied_digest=hashlib.sha256(supplied.encode()).digest()
+    # Prefer a per-instance credential. Its identity comes from the token hash,
+    # never from the request body's worker_id field.
+    lookup_reset=_service_ctx.set(True)
+    try:
+        with conn() as c:
+            registered=c.execute("""SELECT id AS worker_id,tenant_id,project_id,status,max_concurrency
+                FROM workflow_workers WHERE token_hash=?""",(supplied_digest.hex(),)).fetchone()
+    finally:
+        _service_ctx.reset(lookup_reset)
+    if registered:
+        _service_ctx.set(True)
+        if registered['status']=='REVOKED':
+            raise HTTPException(401,'Worker credential has been revoked')
+        return dict(registered)
     expected=os.getenv('DAEP_WORKER_TOKEN','')
     if len(expected)<32: raise HTTPException(503,'Dedicated DAEP_WORKER_TOKEN is not configured')
-    if secrets.compare_digest(hashlib.sha256(expected.encode()).digest(),hashlib.sha256(ADMIN_TOKEN.encode()).digest()): raise HTTPException(503,'Worker credential must be different from DAEP_ADMIN_TOKEN')
-    if not authorization or not authorization.startswith('Bearer '): raise HTTPException(401,'Worker bearer token required')
-    supplied=authorization[7:]
     expected_digest=hashlib.sha256(expected.encode()).digest()
-    supplied_digest=hashlib.sha256(supplied.encode()).digest()
-    if not secrets.compare_digest(supplied_digest,expected_digest): raise HTTPException(401,'Invalid worker credential')
-    # A Worker secret must never alias a Member or Agent credential, even if
-    # an operator accidentally copies a valid application token into the env.
+    if secrets.compare_digest(expected_digest,hashlib.sha256(ADMIN_TOKEN.encode()).digest()):
+        raise HTTPException(503,'Worker credential must be different from DAEP_ADMIN_TOKEN')
+    if not secrets.compare_digest(supplied_digest,expected_digest):
+        raise HTTPException(401,'Invalid worker credential')
+    # Legacy shared credentials remain temporarily supported for existing
+    # deployments; migrate Workers to per-instance credentials.
     service_reset=_service_ctx.set(True)
     try:
         with conn() as c:
@@ -5018,6 +5035,8 @@ def require_worker(authorization):
     finally:
         _service_ctx.reset(service_reset)
     _service_ctx.set(True)
+    return None
+
 def require_project_access(c, project_id, a, write=False):
     project=c.execute('SELECT tenant_id,status FROM projects WHERE id=?',(project_id,)).fetchone()
     if not project: raise HTTPException(404,'Project not found')
