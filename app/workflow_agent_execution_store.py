@@ -161,6 +161,22 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
             CREATE INDEX IF NOT EXISTS idx_workflow_sdlc_feedback_project
             ON workflow_sdlc_feedback_items(tenant_id, project_id, status, created_at DESC)
         """)
+        feedback_columns = {row["name"] for row in c.execute("PRAGMA table_info(workflow_sdlc_feedback_items)").fetchall()}
+        for name, definition in (
+            ("tapd_sync_status", "TEXT NOT NULL DEFAULT 'NOT_CONFIGURED'"),
+            ("tapd_bug_id", "TEXT"),
+            ("tapd_bug_url", "TEXT"),
+            ("tapd_attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("tapd_next_attempt_at", "TEXT"),
+            ("tapd_last_error", "TEXT"),
+            ("tapd_synced_at", "TEXT"),
+        ):
+            if name not in feedback_columns:
+                c.execute(f"ALTER TABLE workflow_sdlc_feedback_items ADD COLUMN {name} {definition}")
+        c.execute("""
+            CREATE INDEX IF NOT EXISTS idx_workflow_sdlc_feedback_tapd_dispatch
+            ON workflow_sdlc_feedback_items(tapd_sync_status, tapd_next_attempt_at, created_at)
+        """)
 
 
 def _event(c, execution_id: str, tenant_id: str, event_type: str,
