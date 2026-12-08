@@ -621,6 +621,8 @@ def register_workflow_agent_execution_routes(
                            e.assigned_to_member_id,e.assigned_by_member_id,e.assigned_at,
                            e.intervention_status,e.intervention_acknowledged_at,
                            e.intervention_resolved_at,e.intervention_resolution_note,
+                           e.intervention_root_cause_category,e.intervention_root_cause_note,
+                           e.intervention_corrective_action,e.intervention_feedback_stage_key,
                            assignee.name AS assignee_name,
                            t.title AS task_title,r.id AS requirement_id,r.title AS requirement_title,
                            wr.current_stage_key,wr.updated_at AS run_updated_at
@@ -717,6 +719,10 @@ def register_workflow_agent_execution_routes(
                     "intervention_acknowledged_at": row["intervention_acknowledged_at"],
                     "intervention_resolved_at": row["intervention_resolved_at"],
                     "intervention_resolution_note": row["intervention_resolution_note"],
+                    "intervention_root_cause_category": row["intervention_root_cause_category"],
+                    "intervention_root_cause_note": row["intervention_root_cause_note"],
+                    "intervention_corrective_action": row["intervention_corrective_action"],
+                    "intervention_feedback_stage_key": row["intervention_feedback_stage_key"],
                     "rejected_artifacts": [dict(item) for item in artifacts],
                 })
             total = len(items)
