@@ -1137,8 +1137,6 @@ def test_resolved_intervention_creates_human_managed_sdlc_feedback_item():
 
 
 def test_feedback_item_tapd_sync_is_queued_and_dispatched_idempotently(monkeypatch):
-    from app.tapd_integration import TapdConfig
-
     monkeypatch.setenv("DAEP_TAPD_API_USER", "api-user")
     monkeypatch.setenv("DAEP_TAPD_API_PASSWORD", "api-password")
     monkeypatch.setenv("DAEP_TAPD_WORKSPACE_ID", "123456")
@@ -1161,7 +1159,7 @@ def test_feedback_item_tapd_sync_is_queued_and_dispatched_idempotently(monkeypat
             assert config.workspace_id == "123456"
         def create_feedback_bug(self, item):
             assert item["id"] == "feedback-a"
-            assert "[DAEP回溯]" in item["requirement_title"] or item["requirement_title"] == "Requirement"
+            assert item["requirement_title"] == "Requirement"
             return "tapd-bug-9001"
 
     def require_worker(_authorization):
