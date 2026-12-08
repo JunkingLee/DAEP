@@ -629,6 +629,72 @@ def register_workflow_agent_execution_routes(
                    ORDER BY e.dispatch_priority DESC,e.dispatch_paused_at,e.id LIMIT ?""",
                 (tenant_id, project_id, limit),
             ).fetchall()
+            alert_rows = c.execute(
+                """SELECT id,task_id,workflow_run_id,worker_id,lease_expires_at,
+                          heartbeat_at,worker_started_at,timeout_seconds,created_at,
+                          dispatch_paused_at,available_at
+                   FROM workflow_agent_executions
+                   WHERE tenant_id=? AND project_id=? AND status='PLANNED'
+                     AND worker_outcome IS NULL
+                     AND ((worker_id IS NOT NULL AND lease_expires_at IS NOT NULL)
+                       OR (worker_id IS NULL AND dispatch_paused_at IS NULL
+                           AND (available_at IS NULL OR available_at<=?)))
+                   ORDER BY created_at,id LIMIT 500""",
+                (tenant_id, project_id, stamp),
+            ).fetchall()
+            def _parse_queue_time(value):
+                if not value:
+                    return None
+                try:
+                    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+                except (TypeError, ValueError):
+                    return None
+            now_dt = _parse_queue_time(stamp)
+            def _threshold(name, default, minimum=30, maximum=86400):
+                try:
+                    value = int(os.getenv(name, str(default)))
+                except ValueError:
+                    value = default
+                return max(minimum, min(value, maximum))
+            heartbeat_stale_seconds = _threshold("DAEP_WORKER_HEARTBEAT_STALE_SECONDS", 180)
+            queue_alert_seconds = _threshold("DAEP_WORKFLOW_QUEUE_ALERT_SECONDS", 900)
+            alerts = []
+            for item in alert_rows:
+                started = _parse_queue_time(item["worker_started_at"])
+                heartbeat = _parse_queue_time(item["heartbeat_at"])
+                lease_expiry = _parse_queue_time(item["lease_expires_at"])
+                created = _parse_queue_time(item["created_at"])
+                common = {
+                    "execution_id": item["id"], "task_id": item["task_id"],
+                    "workflow_run_id": item["workflow_run_id"],
+                    "worker_id": item["worker_id"], "detected_at": stamp,
+                }
+                if item["worker_id"] and lease_expiry and lease_expiry <= now_dt:
+                    alerts.append({**common, "type": "LEASE_EXPIRED", "severity": "HIGH",
+                                   "deadline_at": item["lease_expires_at"],
+                                   "message": "Worker 租约已过期，执行尚未回报结果"})
+                if item["worker_id"] and started and now_dt >= started + timedelta(seconds=int(item["timeout_seconds"] or 0)):
+                    deadline = started + timedelta(seconds=int(item["timeout_seconds"] or 0))
+                    alerts.append({**common, "type": "EXECUTION_TIMEOUT", "severity": "HIGH",
+                                   "deadline_at": deadline.isoformat(),
+                                   "message": "执行已超过配置的超时时间，需检查 Worker 与运行时"})
+                if item["worker_id"] and lease_expiry and lease_expiry > now_dt and heartbeat and now_dt >= heartbeat + timedelta(seconds=heartbeat_stale_seconds):
+                    deadline = heartbeat + timedelta(seconds=heartbeat_stale_seconds)
+                    alerts.append({**common, "type": "HEARTBEAT_STALE", "severity": "MEDIUM",
+                                   "deadline_at": deadline.isoformat(),
+                                   "message": "Worker 心跳超过阈值未更新；心跳异常不等同于进程已退出"})
+                if not item["worker_id"] and not item["dispatch_paused_at"] and created and now_dt >= created + timedelta(seconds=queue_alert_seconds):
+                    deadline = created + timedelta(seconds=queue_alert_seconds)
+                    alerts.append({**common, "type": "QUEUE_WAIT_LONG", "severity": "MEDIUM",
+                                   "deadline_at": deadline.isoformat(),
+                                   "message": "执行在可领取队列中等待时间过长"})
+            alert_order = {"HIGH": 0, "MEDIUM": 1}
+            alerts.sort(key=lambda item: (alert_order.get(item["severity"], 9), item["deadline_at"]))
+            alert_counts = {
+                key: sum(1 for item in alerts if item["type"] == key)
+                for key in ("LEASE_EXPIRED", "EXECUTION_TIMEOUT", "HEARTBEAT_STALE", "QUEUE_WAIT_LONG")
+            }
             worker_rows = c.execute(
                 """SELECT worker_id,COUNT(*) AS active_executions,
                           MAX(heartbeat_at) AS last_heartbeat,
@@ -667,6 +733,9 @@ def register_workflow_agent_execution_routes(
                     "total": count("total"),
                     "active_workers": len(worker_rows),
                 },
+                "worker_max_concurrency": _threshold("DAEP_WORKER_MAX_CONCURRENCY", 5, 1, 100),
+                "alert_summary": {**alert_counts, "total": len(alerts)},
+                "alerts": alerts[:100],
                 "workers": [dict(row) for row in worker_rows],
                 "queued_items": [dict(row) for row in queued_rows],
                 "paused_items": [dict(row) for row in paused_rows],
