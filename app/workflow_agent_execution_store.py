@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import datetime, timedelta
 from typing import Any
 
 _TERMINAL = frozenset({"DRY_RUN", "FAILED", "CANCELLED"})
@@ -54,6 +55,7 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
             ("worker_finished_at", "TEXT"),
             ("retry_of_execution_id", "TEXT"),
             ("superseded_by_execution_id", "TEXT"),
+            ("available_at", "TEXT"),
         ):
             if name not in columns:
                 c.execute(f"ALTER TABLE workflow_agent_executions ADD COLUMN {name} {definition}")
@@ -250,16 +252,17 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
     rows = c.execute(
         """SELECT id,tenant_id FROM workflow_agent_executions
            WHERE status='PLANNED' AND worker_outcome IS NULL AND attempt_count<=max_retries
+             AND (available_at IS NULL OR available_at<=?)
              AND (lease_expires_at IS NULL OR lease_expires_at<=?)
            ORDER BY created_at,id LIMIT ?""",
-        (timestamp, limit),
+        (timestamp, timestamp, limit),
     ).fetchall()
     claimed = []
     for candidate in rows:
         token = uuid.uuid4().hex
         updated = c.execute(
             """UPDATE workflow_agent_executions
-               SET worker_id=?,lease_token=?,lease_expires_at=?,heartbeat_at=?,
+               SET worker_id=?,lease_token=?,lease_expires_at=?,heartbeat_at=?,available_at=NULL,
                    attempt_count=attempt_count+1,updated_at=?
                WHERE id=? AND tenant_id=? AND status='PLANNED'
                  AND worker_outcome IS NULL
@@ -365,6 +368,70 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
         {"outcome": outcome, "summary": summary, "finished_at": timestamp},
         timestamp,
     )
+    retry_execution = None
+    if outcome == "FAILED":
+        source = c.execute(
+            """SELECT * FROM workflow_agent_executions
+               WHERE tenant_id=? AND id=?""",
+            (tenant_id, execution_id),
+        ).fetchone()
+        if source and int(source["attempt_count"] or 0) <= int(source["max_retries"] or 0):
+            retry_id = "wfaexec_" + uuid.uuid4().hex
+            retry_key = "failure-retry:" + execution_id
+            available_at = (
+                datetime.fromisoformat(timestamp)
+                + timedelta(seconds=int(source["retry_delay_seconds"] or 0))
+            ).isoformat()
+            inserted = c.execute(
+                """INSERT OR IGNORE INTO workflow_agent_executions
+                   (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
+                    initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
+                    retry_delay_seconds,result_json,attempt_count,retry_of_execution_id,
+                    available_at,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?,?,?,?)""",
+                (retry_id,tenant_id,source["project_id"],source["task_id"],
+                 source["workflow_run_id"],source["stage_key"],source["profile_key"],
+                 source["initiated_by_member_id"],retry_key,source["timeout_seconds"],
+                 source["max_retries"],source["retry_delay_seconds"],source["attempt_count"],
+                 execution_id,available_at,timestamp,timestamp),
+            )
+            retry_row = c.execute(
+                """SELECT * FROM workflow_agent_executions
+                   WHERE tenant_id=? AND idempotency_key=?""",
+                (tenant_id,retry_key),
+            ).fetchone()
+            if retry_row:
+                c.execute(
+                    """UPDATE workflow_agent_executions
+                       SET superseded_by_execution_id=?,updated_at=?
+                       WHERE tenant_id=? AND id=? AND superseded_by_execution_id IS NULL""",
+                    (retry_row["id"],timestamp,tenant_id,execution_id),
+                )
+                retry_execution = {
+                    "id": retry_row["id"],
+                    "available_at": retry_row["available_at"],
+                    "created": inserted.rowcount == 1,
+                }
+                if inserted.rowcount == 1:
+                    _event(
+                        c,retry_row["id"],tenant_id,
+                        "workflow.agent_execution.failure_retry_scheduled",
+                        source["initiated_by_member_id"],
+                        {"retry_of_execution_id":execution_id,
+                         "attempt_count":source["attempt_count"],
+                         "max_retries":source["max_retries"],
+                         "available_at":available_at},
+                        timestamp,
+                    )
+                    _worker_event(
+                        c,execution_id,tenant_id,worker_id,
+                        "workflow.agent_execution.retry_scheduled",
+                        {"retry_execution_id":retry_row["id"],
+                         "available_at":available_at,
+                         "attempt_count":source["attempt_count"],
+                         "max_retries":source["max_retries"]},
+                        timestamp,
+                    )
     row = c.execute(
         """SELECT id,tenant_id,status,worker_outcome,worker_result_json,
                   worker_finished_at,worker_id,attempt_count,updated_at
@@ -373,6 +440,7 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
     ).fetchone()
     result = dict(row)
     result["worker_result"] = json.loads(result.pop("worker_result_json") or "{}")
+    result["retry_execution"] = retry_execution
     return result
 
 def create_retry_execution(c, *, tenant_id: str, project_id: str,
