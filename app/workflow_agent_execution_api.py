@@ -16,6 +16,8 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import Body, Header, HTTPException
 
+from app.workflow_agent_execution_store import list_execution_artifacts
+
 
 def _public_execution(row: dict, artifacts: Optional[list] = None) -> dict:
     """Return the stable, non-sensitive execution projection."""
@@ -382,8 +384,7 @@ def register_workflow_agent_execution_routes(
                 "items": [
                     _public_execution(
                         dict(row),
-                        __import__("app.workflow_agent_execution_store", fromlist=["list_execution_artifacts"])
-                        .list_execution_artifacts(c, tenant_id=project["tenant_id"], execution_id=row["id"]),
+                        list_execution_artifacts(c, tenant_id=project["tenant_id"], execution_id=row["id"]),
                     )
                     for row in rows
                 ],
@@ -414,7 +415,6 @@ def register_workflow_agent_execution_routes(
             ).fetchone()
             if not row:
                 raise HTTPException(404, "Workflow Agent execution not found")
-            from app.workflow_agent_execution_store import list_execution_artifacts
             return _public_execution(
                 dict(row),
                 list_execution_artifacts(c, tenant_id=project["tenant_id"], execution_id=execution_id),
