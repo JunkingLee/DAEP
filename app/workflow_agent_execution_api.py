@@ -130,6 +130,7 @@ def register_workflow_agent_execution_routes(
     require_task_access,
     require_worker=None,
     now=None,
+    enqueue_notification=None,
 ):
     """Register tenant/project-authorized, read-only execution observability."""
 
@@ -158,6 +159,87 @@ def register_workflow_agent_execution_routes(
         ):
             raise HTTPException(404, "Project not found")
         return project
+
+    @app.post("/internal/v1/workflow-agent-executions/interventions/reminders/dispatch")
+    def dispatch_workflow_agent_intervention_reminders(authorization: str = Header(None)):
+        """Queue idempotent 24h/72h reminders for active human interventions."""
+        if require_worker is None:
+            raise HTTPException(503, "Worker execution protocol is not configured")
+        require_worker(authorization)
+        if enqueue_notification is None:
+            raise HTTPException(503, "Notification delivery is not configured")
+        stamp = _stamp()
+        now_dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=timezone.utc)
+        queued = 0
+        examined = 0
+        with conn() as c:
+            rows = c.execute(
+                """SELECT e.id,e.tenant_id,e.project_id,e.task_id,e.workflow_run_id,
+                          e.worker_finished_at,e.updated_at,e.created_at,
+                          t.title AS task_title,r.title AS requirement_title
+                   FROM workflow_agent_executions e
+                   JOIN workflow_runs wr ON wr.id=e.workflow_run_id
+                     AND wr.tenant_id=e.tenant_id AND wr.project_id=e.project_id
+                     AND wr.task_id=e.task_id AND wr.status='ACTIVE'
+                   JOIN tasks t ON t.id=e.task_id
+                   JOIN requirements r ON r.id=t.requirement_id AND r.project_id=e.project_id
+                   WHERE e.superseded_by_execution_id IS NULL
+                     AND ((e.worker_outcome='FAILED' AND e.attempt_count>e.max_retries)
+                       OR EXISTS (SELECT 1 FROM workflow_agent_execution_artifacts a
+                                  WHERE a.tenant_id=e.tenant_id AND a.execution_id=e.id
+                                    AND a.review_status='REJECTED'))
+                     AND wr.id=(SELECT ar.id FROM workflow_runs ar
+                       WHERE ar.tenant_id=e.tenant_id AND ar.project_id=e.project_id
+                         AND ar.task_id=e.task_id AND ar.status='ACTIVE'
+                       ORDER BY ar.started_at DESC,ar.id DESC LIMIT 1)
+                   ORDER BY e.updated_at,e.id"""
+            ).fetchall()
+            for row in rows:
+                artifact = c.execute(
+                    """SELECT MIN(reviewed_at) AS reviewed_at
+                       FROM workflow_agent_execution_artifacts
+                       WHERE tenant_id=? AND execution_id=? AND review_status='REJECTED'""",
+                    (row["tenant_id"], row["id"]),
+                ).fetchone()
+                since = artifact["reviewed_at"] if artifact and artifact["reviewed_at"] else None
+                since = since or row["worker_finished_at"] or row["updated_at"] or row["created_at"]
+                try:
+                    since_dt = datetime.fromisoformat(str(since).replace("Z", "+00:00"))
+                    if since_dt.tzinfo is None:
+                        since_dt = since_dt.replace(tzinfo=timezone.utc)
+                    age_seconds = max(0, int((now_dt - since_dt).total_seconds()))
+                except (TypeError, ValueError):
+                    continue
+                examined += 1
+                thresholds = [hours for hours in (24, 72) if age_seconds >= hours * 3600]
+                if not thresholds:
+                    continue
+                recipients = c.execute(
+                    """SELECT pm.member_id FROM project_members pm
+                       JOIN members m ON m.id=pm.member_id AND m.tenant_id=?
+                       WHERE pm.project_id=? AND pm.role IN ('owner','manager','reviewer')
+                       ORDER BY CASE pm.role WHEN 'owner' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END,
+                                pm.member_id""",
+                    (row["tenant_id"], row["project_id"]),
+                ).fetchall()
+                for hours in thresholds:
+                    level = "超过 72 小时" if hours == 72 else "超过 24 小时"
+                    title = "Workflow 异常仍待人工处理"
+                    content = (f"任务「{row['task_title']}」关联需求「{row['requirement_title']}」"
+                               f"存在 Agent 执行异常，已{level}。请负责人检查异常并决定后续处理。")
+                    for recipient in recipients:
+                        message_id = enqueue_notification(
+                            c, recipient["member_id"], row["tenant_id"], row["task_id"],
+                            row["project_id"], "WORKFLOW_AGENT_INTERVENTION_REMINDER",
+                            title, content, "HIGH" if hours == 72 else "NORMAL",
+                            idempotency_key=(f"workflow-agent-intervention:{row['id']}:"
+                                             f"{hours}h:{recipient['member_id']}"),
+                        )
+                        if message_id:
+                            queued += 1
+        return {"examined": examined, "dispatched": queued, "thresholds_hours": [24, 72]}
 
     @app.post("/internal/v1/workflow-agent-executions/claim")
     def claim_workflow_agent_executions(payload: dict = Body(default={}), authorization: str = Header(None)):
