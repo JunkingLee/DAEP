@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import Body, Header, HTTPException
 
 from app.workflow_agent_execution_store import list_execution_artifacts
+from app.tapd_integration import TapdApiError, TapdClient, TapdConfig
 
 
 def _completion_orchestration_decision(c, *, tenant_id: str, project_id: str,
@@ -131,6 +132,7 @@ def register_workflow_agent_execution_routes(
     require_worker=None,
     now=None,
     enqueue_notification=None,
+    tapd_client_factory=TapdClient,
 ):
     """Register tenant/project-authorized, read-only execution observability."""
 
@@ -1068,6 +1070,147 @@ def register_workflow_agent_execution_routes(
             )
             return {"id": item_id, "status": status, "assigned_to_member_id": assigned_to,
                     "updated_at": stamp, "workflow_advanced": False, "execution_created": False}
+
+    @app.post("/api/v1/projects/{project_id}/workflow-feedback-items/{item_id}/tapd-sync")
+    def queue_workflow_feedback_tapd_sync(project_id: str, item_id: str,
+                                           authorization: str = Header(None)):
+        current = _member_actor(authorization)
+        config = TapdConfig.from_env()
+        if config is None:
+            raise HTTPException(503, "TAPD is not configured; set DAEP_TAPD_API_USER, DAEP_TAPD_API_PASSWORD and DAEP_TAPD_WORKSPACE_ID")
+        stamp = _stamp()
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            membership = c.execute(
+                "SELECT role FROM project_members WHERE project_id=? AND member_id=?",
+                (project_id, current["id"]),
+            ).fetchone()
+            is_platform_admin = current.get("role") == "admin" and current.get("tenant_id") == "tenant-default"
+            if not is_platform_admin and (not membership or membership["role"] not in ("owner", "manager", "reviewer")):
+                raise HTTPException(403, "Reviewer role required")
+            item = c.execute(
+                """SELECT id,execution_id,tapd_sync_status,tapd_bug_id FROM workflow_sdlc_feedback_items
+                   WHERE id=? AND tenant_id=? AND project_id=?""",
+                (item_id, project["tenant_id"], project_id),
+            ).fetchone()
+            if not item:
+                raise HTTPException(404, "SDLC feedback item not found")
+            if item["tapd_sync_status"] == "SYNCED":
+                return {"id": item_id, "tapd_sync_status": "SYNCED", "tapd_bug_id": item["tapd_bug_id"]}
+            c.execute(
+                """UPDATE workflow_sdlc_feedback_items
+                   SET tapd_sync_status='PENDING',tapd_next_attempt_at=?,tapd_last_error=NULL,
+                       tapd_attempts=CASE WHEN tapd_sync_status='DEAD' THEN 0 ELSE tapd_attempts END,
+                       updated_at=?
+                   WHERE id=? AND tenant_id=? AND project_id=?""",
+                (stamp, stamp, item_id, project["tenant_id"], project_id),
+            )
+            c.execute(
+                """INSERT INTO workflow_agent_execution_events
+                   (id,execution_id,tenant_id,event_type,actor_member_id,payload_json,created_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                ("wfaevt_" + uuid.uuid4().hex, item["execution_id"], project["tenant_id"],
+                 "workflow.agent_execution.tapd_sync_queued", current["id"],
+                 json.dumps({"feedback_item_id": item_id}, sort_keys=True, separators=(",", ":")), stamp),
+            )
+            return {"id": item_id, "tapd_sync_status": "PENDING", "queued": True}
+
+    @app.post("/internal/v1/workflow-feedback-items/tapd/dispatch")
+    def dispatch_workflow_feedback_tapd_sync(body: dict = Body(default={}),
+                                             authorization: str = Header(None)):
+        if require_worker is None:
+            raise HTTPException(503, "Worker execution protocol is not configured")
+        require_worker(authorization)
+        config = TapdConfig.from_env()
+        if config is None:
+            raise HTTPException(503, "TAPD integration is not configured")
+        limit = max(1, min(int(body.get("limit", 20)), 100))
+        stamp = _stamp()
+        with conn() as c:
+            candidates = c.execute(
+                """SELECT id,tenant_id,project_id FROM workflow_sdlc_feedback_items
+                   WHERE tapd_sync_status IN ('PENDING','RETRY')
+                     AND (tapd_next_attempt_at IS NULL OR tapd_next_attempt_at<=?)
+                   ORDER BY created_at,id LIMIT ?""",
+                (stamp, limit),
+            ).fetchall()
+        processed = []
+        for candidate in candidates:
+            claimed_at = _stamp()
+            with conn() as c:
+                claimed = c.execute(
+                    """UPDATE workflow_sdlc_feedback_items
+                       SET tapd_sync_status='IN_PROGRESS',tapd_attempts=tapd_attempts+1,
+                           updated_at=?
+                       WHERE id=? AND tenant_id=? AND project_id=?
+                         AND tapd_sync_status IN ('PENDING','RETRY')
+                         AND (tapd_next_attempt_at IS NULL OR tapd_next_attempt_at<=?)""",
+                    (claimed_at, candidate["id"], candidate["tenant_id"], candidate["project_id"], claimed_at),
+                )
+                if not claimed.rowcount:
+                    continue
+                item = c.execute(
+                    """SELECT f.*,r.title AS requirement_title
+                       FROM workflow_sdlc_feedback_items f
+                       JOIN requirements r ON r.id=f.requirement_id AND r.project_id=f.project_id
+                       WHERE f.id=? AND f.tenant_id=?""",
+                    (candidate["id"], candidate["tenant_id"]),
+                ).fetchone()
+                item = dict(item) if item else None
+            if not item:
+                continue
+            try:
+                bug_id = tapd_client_factory(config).create_feedback_bug(item)
+                finished_at = _stamp()
+                bug_url = f"https://www.tapd.cn/{config.workspace_id}/bug/detail/{bug_id}"
+                with conn() as c:
+                    c.execute(
+                        """UPDATE workflow_sdlc_feedback_items
+                           SET tapd_sync_status='SYNCED',tapd_bug_id=?,tapd_bug_url=?,
+                               tapd_synced_at=?,tapd_next_attempt_at=NULL,tapd_last_error=NULL,
+                               updated_at=? WHERE id=? AND tenant_id=?""",
+                        (bug_id, bug_url, finished_at, finished_at, item["id"], item["tenant_id"]),
+                    )
+                    c.execute(
+                        """INSERT INTO workflow_agent_execution_events
+                           (id,execution_id,tenant_id,event_type,actor_member_id,payload_json,created_at)
+                           VALUES(?,?,?,?,?,?,?)""",
+                        ("wfaevt_" + uuid.uuid4().hex, item["execution_id"], item["tenant_id"],
+                         "workflow.agent_execution.tapd_sync_succeeded", "tapd-worker",
+                         json.dumps({"feedback_item_id": item["id"], "tapd_bug_id": bug_id},
+                                    sort_keys=True, separators=(",", ":")), finished_at),
+                    )
+                processed.append({"id": item["id"], "status": "SYNCED", "tapd_bug_id": bug_id})
+            except Exception as exc:
+                error = str(exc)[:1000] or "TAPD synchronization failed"
+                retryable = isinstance(exc, TapdApiError) and exc.retryable
+                attempts = int(item.get("tapd_attempts") or 0) + 1
+                terminal = not retryable or attempts >= 8
+                delay = min(3600, 30 * (2 ** min(max(0, attempts - 1), 7)))
+                retry_at = (datetime.fromisoformat(_stamp().replace("Z", "+00:00")) +
+                            timedelta(seconds=delay)).isoformat()
+                failed_at = _stamp()
+                with conn() as c:
+                    c.execute(
+                        """UPDATE workflow_sdlc_feedback_items
+                           SET tapd_sync_status=?,tapd_last_error=?,tapd_next_attempt_at=?,updated_at=?
+                           WHERE id=? AND tenant_id=?""",
+                        ("DEAD" if terminal else "RETRY", error, None if terminal else retry_at,
+                         failed_at, item["id"], item["tenant_id"]),
+                    )
+                    c.execute(
+                        """INSERT INTO workflow_agent_execution_events
+                           (id,execution_id,tenant_id,event_type,actor_member_id,payload_json,created_at)
+                           VALUES(?,?,?,?,?,?,?)""",
+                        ("wfaevt_" + uuid.uuid4().hex, item["execution_id"], item["tenant_id"],
+                         "workflow.agent_execution.tapd_sync_failed", "tapd-worker",
+                         json.dumps({"feedback_item_id": item["id"], "retryable": retryable,
+                                     "terminal": terminal, "error": error},
+                                    sort_keys=True, separators=(",", ":")), failed_at),
+                    )
+                processed.append({"id": item["id"], "status": "DEAD" if terminal else "RETRY",
+                                  "retry_after_seconds": None if terminal else delay})
+        return {"processed": processed, "count": len(processed)}
 
     @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/intervention-metrics")
     def get_workflow_intervention_metrics(project_id: str, authorization: str = Header(None)):
