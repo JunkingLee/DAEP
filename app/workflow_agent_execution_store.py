@@ -308,19 +308,6 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
     ).fetchone()
     if not owner:
         return None
-    for artifact in artifacts:
-        c.execute(
-            """INSERT INTO workflow_agent_execution_artifacts
-               (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,
-                title,uri,commit_sha,metadata_json,created_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (f"wfaart_{uuid.uuid4().hex}", tenant_id, execution_id,
-             owner["project_id"], owner["task_id"], artifact["artifact_key"],
-             artifact["artifact_type"], artifact["title"], artifact["uri"],
-             artifact.get("commit_sha"),
-             json.dumps(artifact.get("metadata") or {}, sort_keys=True, separators=(",", ":")),
-             timestamp),
-        )
     safe_result = {"summary": summary, "artifact_count": len(artifacts)}
     encoded = json.dumps(safe_result, sort_keys=True, separators=(",", ":"))
     failure_code = "WORKER_REPORTED_FAILURE" if outcome == "FAILED" else None
@@ -340,6 +327,19 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
     )
     if updated.rowcount != 1:
         return None
+    for artifact in artifacts:
+        c.execute(
+            """INSERT INTO workflow_agent_execution_artifacts
+               (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,
+                title,uri,commit_sha,metadata_json,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (f"wfaart_{uuid.uuid4().hex}", tenant_id, execution_id,
+             owner["project_id"], owner["task_id"], artifact["artifact_key"],
+             artifact["artifact_type"], artifact["title"], artifact["uri"],
+             artifact.get("commit_sha"),
+             json.dumps(artifact.get("metadata") or {}, sort_keys=True, separators=(",", ":")),
+             timestamp),
+        )
     _worker_event(
         c, execution_id, tenant_id, worker_id,
         "workflow.agent_execution.result_reported",
