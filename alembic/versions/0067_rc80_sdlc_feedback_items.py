@@ -42,12 +42,10 @@ def upgrade():
     op.execute("ALTER TABLE public.workflow_sdlc_feedback_items ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE public.workflow_sdlc_feedback_items FORCE ROW LEVEL SECURITY")
     op.execute("""
-        CREATE POLICY workflow_sdlc_feedback_tenant_policy
+        CREATE POLICY daep_workflow_sdlc_feedback_items_tenant
         ON public.workflow_sdlc_feedback_items
-        USING (tenant_id = current_setting('app.tenant_id', true)
-               OR current_setting('app.platform_admin', true) = 'true')
-        WITH CHECK (tenant_id = current_setting('app.tenant_id', true)
-                    OR current_setting('app.platform_admin', true) = 'true')
+        USING (daep_tenant_visible(tenant_id))
+        WITH CHECK (daep_tenant_visible(tenant_id))
     """)
     op.execute("REVOKE daep_schema_owner FROM CURRENT_USER")
 
