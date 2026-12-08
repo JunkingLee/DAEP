@@ -160,3 +160,70 @@ def test_workflow_run_termination_requires_project_manager_and_records_audit_eve
         assert exc.status_code == 422
     else:
         raise AssertionError("termination reason is mandatory")
+
+
+def test_workflow_orchestration_api_reports_agent_acceptance_and_next_node():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
+        CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL);
+        CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL);
+        INSERT INTO projects VALUES('p1','tenant-a');
+        INSERT INTO requirements VALUES('req1','p1','Requirement');
+        INSERT INTO tasks VALUES('task1','req1','Task');
+        CREATE TABLE workflow_agent_executions(
+            id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,workflow_run_id TEXT NOT NULL,stage_key TEXT NOT NULL,
+            worker_outcome TEXT,superseded_by_execution_id TEXT,created_at TEXT NOT NULL
+        );
+        CREATE TABLE workflow_agent_execution_artifacts(
+            id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,execution_id TEXT NOT NULL,
+            review_status TEXT NOT NULL,created_at TEXT NOT NULL
+        );
+    """)
+    ensure_workflow_run_schema(lambda: db)
+    snapshot = [
+        {"key":"IMPLEMENT","name":"开发","node_config":{"node_type":"AGENT","agent_profile_key":"engineering.default"},"next_keys":["REVIEW"]},
+        {"key":"REVIEW","name":"人工验收","node_config":{"node_type":"MANUAL"},"next_keys":["DONE"]},
+        {"key":"DONE","name":"完成","node_config":{"node_type":"SYSTEM"},"next_keys":[]},
+    ]
+    db.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+         started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)""",
+        ("run1","tenant-a","p1","task1","ACTIVE","IMPLEMENT",json.dumps(snapshot),
+         "2026-12-07T00:00:00Z","2026-12-07T01:00:00Z"))
+    db.execute("""INSERT INTO workflow_agent_executions
+        VALUES(?,?,?,?,?,?,?,?,?)""",
+        ("exec1","tenant-a","p1","task1","run1","IMPLEMENT","SUCCEEDED",None,"2026-12-07T01:00:00Z"))
+    db.execute("""INSERT INTO workflow_agent_execution_artifacts
+        VALUES(?,?,?,?,?)""",
+        ("artifact1","tenant-a","exec1","APPROVED","2026-12-07T01:01:00Z"))
+
+    app = FakeApp()
+    current = {"actor_type":"MEMBER","tenant_id":"tenant-a","role":"member"}
+
+    def actor(_authorization):
+        return dict(current)
+
+    def require_project_access(_c, project_id, _actor):
+        if project_id != "p1":
+            raise HTTPException(404, "Project not found")
+
+    register_workflow_run_routes(app, lambda: db, actor, require_project_access,
+                                 lambda: "2026-12-07T02:00:00Z")
+    route = app.routes[("GET","/api/v1/projects/{project_id}/workflow-runs/{run_id}/orchestration")]
+    result = route("p1","run1",authorization="member")
+    assert result["decision"] == "READY_FOR_NEXT_STAGE"
+    assert result["current_node_type"] == "AGENT"
+    assert result["next_stage_key"] == "REVIEW"
+    assert result["next_node_type"] == "MANUAL"
+    assert result["action"] == "WAIT_FOR_HUMAN_STAGE"
+
+    current["tenant_id"] = "tenant-b"
+    try:
+        route("p1","run1",authorization="other-tenant")
+    except HTTPException as exc:
+        assert exc.status_code == 404
+    else:
+        raise AssertionError("cross-tenant orchestration decisions must be hidden")
