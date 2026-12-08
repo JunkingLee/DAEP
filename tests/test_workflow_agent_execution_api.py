@@ -1430,11 +1430,18 @@ def test_dispatch_controls_pause_resume_priority_and_reject_claimed_execution():
         c, replace(_plan(), idempotency_key="priority-second"),
         "2026-12-08T00:00:01+00:00",
     )
-    fixed_stamp = "2026-12-08T00:01:00+00:00"
+    stamps = iter([
+        "2026-12-08T00:01:00+00:00",
+        "2026-12-08T00:01:01+00:00",
+        "2026-12-08T00:01:02+00:00",
+        "2026-12-08T00:01:03+00:00",
+        "2026-12-08T00:01:04+00:00",
+        "2026-12-08T00:01:05+00:00",
+    ])
     def require_worker(authorization):
         if authorization != "Bearer worker-secret":
             raise HTTPException(401, "invalid worker")
-    routes = _routes(c, require_worker=require_worker, now=lambda: fixed_stamp)
+    routes = _routes(c, require_worker=require_worker, now=lambda: next(stamps))
     control = routes["/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/dispatch-control"]
     paused = control("project-a", first["id"], {"action": "PAUSE", "reason": "等待人工确认资源"},
                      authorization="Bearer member")
