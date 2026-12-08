@@ -360,8 +360,8 @@ def register_workflow_agent_execution_routes(
             claim_execution_leases, lock_worker_claim_capacity,
         )
         try:
-            max_concurrency = int(os.getenv("DAEP_WORKER_MAX_CONCURRENCY", "5"))
-        except ValueError:
+            max_concurrency = int(identity.get("max_concurrency")) if identity else int(os.getenv("DAEP_WORKER_MAX_CONCURRENCY", "5"))
+        except (TypeError, ValueError):
             max_concurrency = 5
         max_concurrency = max(1, min(max_concurrency, 100))
         if identity and identity.get("status") != "ACTIVE":
@@ -374,7 +374,8 @@ def register_workflow_agent_execution_routes(
             available_capacity = max(0, max_concurrency - active_for_worker)
             items = claim_execution_leases(c, worker_id=worker_id,
                 limit=min(limit, available_capacity), lease_seconds=lease_seconds,
-                timestamp=stamp, lease_expires_at=_lease_expiry(stamp, lease_seconds))
+                timestamp=stamp, lease_expires_at=_lease_expiry(stamp, lease_seconds),
+                project_id=identity.get("project_id") if identity else None)
         return {"items": items, "count": len(items), "worker_id": worker_id,
                 "max_concurrency": max_concurrency,
                 "active_executions": active_for_worker + len(items)}
@@ -400,7 +401,7 @@ def register_workflow_agent_execution_routes(
                    WHERE id=? AND worker_id=? AND lease_token=? AND worker_outcome IS NULL""",
                 (execution_id, worker_id, lease_token),
             ).fetchone()
-            if not owner:
+            if not owner or (identity and (owner["tenant_id"] != identity["tenant_id"] or owner["project_id"] != identity["project_id"])):
                 raise HTTPException(409, "Execution lease is missing, expired, or owned by another Worker")
             result = heartbeat_execution_lease(c, tenant_id=owner["tenant_id"], execution_id=execution_id,
                 worker_id=worker_id, lease_token=lease_token, timestamp=stamp,
@@ -478,7 +479,7 @@ def register_workflow_agent_execution_routes(
                    WHERE id=? AND worker_id=? AND lease_token=? AND worker_outcome IS NULL""",
                 (execution_id, worker_id, lease_token),
             ).fetchone()
-            if not owner:
+            if not owner or (identity and (owner["tenant_id"] != identity["tenant_id"] or owner["project_id"] != identity["project_id"])):
                 raise HTTPException(409, "Execution lease is missing, expired, or owned by another Worker")
             result = report_execution_result(
                 c, tenant_id=owner["tenant_id"], execution_id=execution_id,
