@@ -98,6 +98,66 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now):
             data["events_before_sequence"] = data["events"][0]["sequence_no"] if data["events"] else None
             return data
 
+    @app.get("/api/v1/projects/{project_id}/workflow-runs/{run_id}/orchestration")
+    def get_workflow_orchestration_decision(
+        project_id: str,
+        run_id: str,
+        authorization: str = Header(None),
+    ):
+        """Explain the next safe Workflow action without executing it."""
+        with conn() as c:
+            _, tenant_id = project_context(c, project_id, authorization)
+            run = c.execute(
+                """SELECT id,task_id,status,current_stage_key,workflow_snapshot_json
+                   FROM workflow_runs
+                   WHERE tenant_id=? AND project_id=? AND id=?""",
+                (tenant_id, project_id, run_id),
+            ).fetchone()
+            if not run:
+                raise HTTPException(404, "Workflow Run not found")
+            try:
+                snapshot = json.loads(run["workflow_snapshot_json"] or "[]")
+            except (TypeError, ValueError):
+                snapshot = []
+            execution_rows = c.execute(
+                """SELECT id,stage_key,worker_outcome,superseded_by_execution_id
+                   FROM workflow_agent_executions
+                   WHERE tenant_id=? AND project_id=? AND task_id=? AND workflow_run_id=?
+                     AND superseded_by_execution_id IS NULL
+                   ORDER BY created_at,id""",
+                (tenant_id, project_id, run["task_id"], run_id),
+            ).fetchall()
+            executions = []
+            for execution in execution_rows:
+                artifacts = c.execute(
+                    """SELECT id,review_status FROM workflow_agent_execution_artifacts
+                       WHERE tenant_id=? AND execution_id=? ORDER BY created_at,id""",
+                    (tenant_id, execution["id"]),
+                ).fetchall()
+                executions.append({
+                    **dict(execution),
+                    "artifacts": [dict(item) for item in artifacts],
+                })
+            from app.workflow_orchestrator import evaluate_workflow_orchestration
+            decision = evaluate_workflow_orchestration(
+                workflow_snapshot=snapshot,
+                current_stage_key=run["current_stage_key"],
+                executions=executions,
+            )
+            if run["status"] != "ACTIVE":
+                decision = {
+                    **decision,
+                    "decision": "RUN_NOT_ACTIVE",
+                    "action": "NO_AUTOMATIC_ACTION",
+                    "blockers": [{"reason": "WORKFLOW_RUN_IS_" + run["status"]}],
+                }
+            return {
+                "workflow_run_id": run_id,
+                "task_id": run["task_id"],
+                "run_status": run["status"],
+                **decision,
+            }
+
     @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/terminate")
     def terminate_workflow_run(project_id: str, run_id: str, body: dict,
                                authorization: str = Header(None)):
