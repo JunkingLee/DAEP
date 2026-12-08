@@ -5101,6 +5101,10 @@ register_workflow_agent_execution_routes(
     app, conn, actor, require_project_access, require_task_access, require_worker, now,
 )
 from app.workflow_run_api import register_workflow_run_routes
-register_workflow_run_routes(app, conn, actor, require_project_access, now)
+register_workflow_run_routes(
+    app, conn, actor, require_project_access, now,
+    advance_task=lambda c, tid, target, member_id, comment: transition_task_workflow(
+        c, tid, target, member_id, comment),
+)
 from app.requirement_analysis_api import register_requirement_analysis_routes
 register_requirement_analysis_routes(app, conn, actor, require_project_access, event, now)
