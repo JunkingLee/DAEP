@@ -67,6 +67,10 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
             ("intervention_root_cause_note", "TEXT"),
             ("intervention_corrective_action", "TEXT"),
             ("intervention_feedback_stage_key", "TEXT"),
+            ("dispatch_priority", "INTEGER NOT NULL DEFAULT 0"),
+            ("dispatch_paused_at", "TEXT"),
+            ("dispatch_paused_by", "TEXT"),
+            ("dispatch_pause_reason", "TEXT"),
         ):
             if name not in columns:
                 c.execute(f"ALTER TABLE workflow_agent_executions ADD COLUMN {name} {definition}")
@@ -297,7 +301,8 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
            WHERE status='PLANNED' AND worker_outcome IS NULL AND attempt_count<=max_retries
              AND (available_at IS NULL OR available_at<=?)
              AND (lease_expires_at IS NULL OR lease_expires_at<=?)
-           ORDER BY created_at,id LIMIT ?""",
+             AND dispatch_paused_at IS NULL
+           ORDER BY dispatch_priority DESC,created_at,id LIMIT ?""",
         (timestamp, timestamp, limit),
     ).fetchall()
     claimed = []
@@ -309,7 +314,8 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
                    attempt_count=attempt_count+1,updated_at=?
                WHERE id=? AND tenant_id=? AND status='PLANNED'
                  AND worker_outcome IS NULL
-                 AND (lease_expires_at IS NULL OR lease_expires_at<=?)""",
+                 AND (lease_expires_at IS NULL OR lease_expires_at<=?)
+                 AND dispatch_paused_at IS NULL""",
             (worker_id, token, lease_expires_at, timestamp, timestamp,
              candidate["id"], candidate["tenant_id"], timestamp),
         )
@@ -684,3 +690,71 @@ def create_or_get_orchestrated_execution(
                 "stage_key":stage_key,"profile_key":profile_key,"status":"PLANNED",
                 "idempotency_key":idempotency_key},timestamp)
     return dict(row),created
+
+def update_execution_dispatch_control(
+    c, *, tenant_id: str, project_id: str, execution_id: str,
+    actor_member_id: str, action: str, timestamp: str,
+    reason: str | None = None, priority: int | None = None,
+) -> dict[str, Any] | None:
+    """Pause/resume an unclaimed execution or adjust its dispatch priority."""
+    row = c.execute(
+        """SELECT * FROM workflow_agent_executions
+           WHERE tenant_id=? AND project_id=? AND id=?""",
+        (tenant_id, project_id, execution_id),
+    ).fetchone()
+    if not row:
+        return None
+    if row["status"] != "PLANNED" or row["worker_outcome"] is not None:
+        raise ValueError("Only pending PLANNED executions can be dispatch-controlled")
+    if row["worker_id"] is not None or row["lease_token"] is not None or row["lease_expires_at"] is not None:
+        raise ValueError("Execution has been claimed by a Worker and cannot be dispatch-controlled")
+    if action == "PAUSE":
+        if row["dispatch_paused_at"] is not None:
+            raise ValueError("Execution is already dispatch-paused")
+        changed = c.execute(
+            """UPDATE workflow_agent_executions
+               SET dispatch_paused_at=?,dispatch_paused_by=?,dispatch_pause_reason=?,updated_at=?
+               WHERE tenant_id=? AND project_id=? AND id=? AND status='PLANNED'
+                 AND worker_outcome IS NULL AND worker_id IS NULL
+                 AND lease_token IS NULL AND lease_expires_at IS NULL
+                 AND dispatch_paused_at IS NULL""",
+            (timestamp, actor_member_id, reason, timestamp, tenant_id, project_id, execution_id),
+        )
+        event_type, payload = "workflow.agent_execution.dispatch_paused", {"reason": reason}
+    elif action == "RESUME":
+        if row["dispatch_paused_at"] is None:
+            raise ValueError("Execution is not dispatch-paused")
+        changed = c.execute(
+            """UPDATE workflow_agent_executions
+               SET dispatch_paused_at=NULL,dispatch_paused_by=NULL,
+                   dispatch_pause_reason=NULL,updated_at=?
+               WHERE tenant_id=? AND project_id=? AND id=? AND status='PLANNED'
+                 AND worker_outcome IS NULL AND worker_id IS NULL
+                 AND lease_token IS NULL AND lease_expires_at IS NULL
+                 AND dispatch_paused_at IS NOT NULL""",
+            (timestamp, tenant_id, project_id, execution_id),
+        )
+        event_type, payload = "workflow.agent_execution.dispatch_resumed", {}
+    elif action == "SET_PRIORITY":
+        if not isinstance(priority, int) or isinstance(priority, bool) or not -100 <= priority <= 100:
+            raise ValueError("Priority must be an integer between -100 and 100")
+        changed = c.execute(
+            """UPDATE workflow_agent_executions SET dispatch_priority=?,updated_at=?
+               WHERE tenant_id=? AND project_id=? AND id=? AND status='PLANNED'
+                 AND worker_outcome IS NULL AND worker_id IS NULL
+                 AND lease_token IS NULL AND lease_expires_at IS NULL""",
+            (priority, timestamp, tenant_id, project_id, execution_id),
+        )
+        event_type, payload = "workflow.agent_execution.dispatch_priority_changed", {"priority": priority}
+    else:
+        raise ValueError("Unsupported dispatch action")
+    if changed.rowcount != 1:
+        raise ValueError("Execution dispatch state changed; refresh and retry")
+    _event(c, execution_id, tenant_id, event_type, actor_member_id, payload, timestamp)
+    updated = c.execute(
+        """SELECT id,dispatch_priority,dispatch_paused_at,dispatch_paused_by,
+                  dispatch_pause_reason,updated_at
+           FROM workflow_agent_executions WHERE tenant_id=? AND project_id=? AND id=?""",
+        (tenant_id, project_id, execution_id),
+    ).fetchone()
+    return dict(updated)
