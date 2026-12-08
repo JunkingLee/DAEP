@@ -206,9 +206,13 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 current_stage_key=run["current_stage_key"],
                 executions=executions,
             )
-            if decision["decision"] != "READY_FOR_NEXT_STAGE" or not decision.get("next_stage_key"):
+            human_manual_action = (
+                decision.get("decision") == "WAITING_FOR_HUMAN"
+                and decision.get("current_node_type") == "MANUAL"
+            )
+            if (decision["decision"] != "READY_FOR_NEXT_STAGE" and not human_manual_action) or not decision.get("next_stage_key"):
                 raise HTTPException(409, detail={
-                    "message": "Workflow Orchestrator has not approved a stage transition",
+                    "message": "Workflow Orchestrator has not approved an automatic transition; a MANUAL stage requires an explicit human action",
                     "decision": decision,
                 })
             next_type = decision.get("next_node_type")
