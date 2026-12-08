@@ -29,6 +29,12 @@ class FakeApp:
             return fn
         return decorator
 
+    def patch(self, path, **_kwargs):
+        def decorator(fn):
+            self.routes[path] = fn
+            return fn
+        return decorator
+
 
 def _setup():
     c = sqlite3.connect(":memory:")
