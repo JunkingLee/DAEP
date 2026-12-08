@@ -196,6 +196,8 @@ def test_workflow_orchestration_api_reports_agent_acceptance_and_next_node():
         ("run1","tenant-a","p1","task1","ACTIVE","IMPLEMENT",json.dumps(snapshot),
          "2026-12-07T00:00:00Z","2026-12-07T01:00:00Z"))
     db.execute("""INSERT INTO workflow_agent_executions
+        (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,worker_outcome,
+         superseded_by_execution_id,created_at)
         VALUES(?,?,?,?,?,?,?,?,?)""",
         ("exec1","tenant-a","p1","task1","run1","IMPLEMENT","SUCCEEDED",None,"2026-12-07T01:00:00Z"))
     db.execute("""INSERT INTO workflow_agent_execution_artifacts
