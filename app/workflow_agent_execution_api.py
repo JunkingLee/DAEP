@@ -831,6 +831,96 @@ def register_workflow_agent_execution_routes(
                 "assignee_name": assignee_name, "assigned_by_member_id": current["id"],
                 "assigned_at": stamp, "processing_status": "ASSIGNED" if assigned_to else "UNASSIGNED"}
 
+    @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/intervention-metrics")
+    def get_workflow_intervention_metrics(project_id: str, authorization: str = Header(None)):
+        """Return live SLA metrics for the current actionable intervention queue."""
+        current = _member_actor(authorization)
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            is_platform_admin = current.get("role") == "admin" and current.get("tenant_id") == "tenant-default"
+            if not is_platform_admin:
+                membership = c.execute(
+                    "SELECT role FROM project_members WHERE project_id=? AND member_id=?",
+                    (project_id, current["id"]),
+                ).fetchone()
+                if not membership or membership["role"] not in ("owner", "manager", "reviewer"):
+                    raise HTTPException(403, "Reviewer role required")
+
+            items = []
+            offset = 0
+            while True:
+                page = list_workflow_agent_execution_interventions(
+                    project_id, category=None, task_id=None, stage_key=None,
+                    limit=100, offset=offset, authorization=authorization,
+                )
+                items.extend(page["items"])
+                if not page["has_more"]:
+                    break
+                offset += len(page["items"])
+
+            now = datetime.now(timezone.utc)
+            response_hours = []
+            response_overdue = 0
+            resolution_overdue = 0
+            unassigned = 0
+            assignee_stats = {}
+            for item in items:
+                age = int(item.get("age_hours") or 0)
+                if age >= 72:
+                    resolution_overdue += 1
+                assigned_to = item.get("assigned_to_member_id")
+                if not assigned_to:
+                    unassigned += 1
+                    if age >= 24:
+                        response_overdue += 1
+                    continue
+
+                first_response = c.execute(
+                    """SELECT MIN(created_at) AS created_at
+                       FROM workflow_agent_execution_events
+                       WHERE tenant_id=? AND execution_id=?
+                         AND event_type='workflow.agent_execution.intervention_assigned'""",
+                    (project["tenant_id"], item["execution_id"]),
+                ).fetchone()["created_at"] or item.get("assigned_at")
+                try:
+                    started = datetime.fromisoformat(str(item["intervention_since"]).replace("Z", "+00:00"))
+                    responded = datetime.fromisoformat(str(first_response).replace("Z", "+00:00"))
+                    if started.tzinfo is None:
+                        started = started.replace(tzinfo=timezone.utc)
+                    if responded.tzinfo is None:
+                        responded = responded.replace(tzinfo=timezone.utc)
+                    elapsed = max(0.0, (responded - started).total_seconds() / 3600)
+                    response_hours.append(elapsed)
+                    if elapsed > 24:
+                        response_overdue += 1
+                except (TypeError, ValueError):
+                    elapsed = None
+
+                assignee_name = item.get("assignee_name") or assigned_to
+                stats = assignee_stats.setdefault(assigned_to, {
+                    "member_id": assigned_to, "member_name": assignee_name,
+                    "open_count": 0, "overdue_72h_count": 0,
+                })
+                stats["open_count"] += 1
+                if age >= 72:
+                    stats["overdue_72h_count"] += 1
+
+            total = len(items)
+            return {
+                "project_id": project_id,
+                "generated_at": now.isoformat(),
+                "thresholds": {"first_response_hours": 24, "resolution_hours": 72},
+                "open_count": total,
+                "assigned_count": total - unassigned,
+                "unassigned_count": unassigned,
+                "first_response_overdue_count": response_overdue,
+                "overdue_72h_count": resolution_overdue,
+                "first_response_overdue_rate": round(response_overdue / total * 100, 1) if total else 0.0,
+                "overdue_72h_rate": round(resolution_overdue / total * 100, 1) if total else 0.0,
+                "average_first_response_hours": round(sum(response_hours) / len(response_hours), 1) if response_hours else None,
+                "assignees": sorted(assignee_stats.values(), key=lambda value: (-value["overdue_72h_count"], -value["open_count"], value["member_name"])),
+            }
+
     @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}")
     def get_workflow_agent_execution(
         project_id: str,
