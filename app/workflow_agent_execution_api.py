@@ -1,12 +1,13 @@
 """Member observability and authenticated Worker lease APIs for Agent executions.
 
-Worker routes claim, renew, and report metadata outcomes for leases; they do not invoke
-Agents or expose prompts, credentials, artifact contents, or raw failure messages.
+Worker routes claim, renew, and report outcomes for leases. A live lease owner may read
+only its linked project/task/requirement context; credentials and artifact contents remain private.
 """
 
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Optional
 
 from datetime import datetime, timedelta, timezone
@@ -240,7 +241,7 @@ def register_workflow_agent_execution_routes(
                    (id,execution_id,tenant_id,worker_id,event_type,payload_json,created_at)
                    VALUES(?,?,?,?,?,?,?)""",
                 (
-                    "wfaw_evt_" + __import__("uuid").uuid4().hex,
+                    "wfaw_evt_" + uuid.uuid4().hex,
                     execution_id, row["tenant_id"], worker_id,
                     "workflow.agent_execution.context_accessed",
                     json.dumps({"project_id": row["project_id"], "task_id": row["task_id"],
