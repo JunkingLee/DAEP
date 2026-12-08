@@ -145,6 +145,22 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
             CREATE INDEX IF NOT EXISTS idx_workflow_agent_execution_events_run
             ON workflow_agent_execution_events(tenant_id, execution_id, created_at)
         """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS workflow_sdlc_feedback_items (
+                id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, project_id TEXT NOT NULL,
+                requirement_id TEXT NOT NULL, task_id TEXT NOT NULL, workflow_run_id TEXT NOT NULL,
+                execution_id TEXT NOT NULL UNIQUE, feedback_stage_key TEXT NOT NULL,
+                root_cause_category TEXT NOT NULL, root_cause_note TEXT NOT NULL,
+                corrective_action TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN','IN_PROGRESS','DONE')),
+                assigned_to_member_id TEXT, created_by_member_id TEXT NOT NULL,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
+            )
+        """)
+        c.execute("""
+            CREATE INDEX IF NOT EXISTS idx_workflow_sdlc_feedback_project
+            ON workflow_sdlc_feedback_items(tenant_id, project_id, status, created_at DESC)
+        """)
 
 
 def _event(c, execution_id: str, tenant_id: str, event_type: str,
