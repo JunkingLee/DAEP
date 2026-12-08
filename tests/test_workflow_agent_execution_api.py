@@ -236,6 +236,62 @@ def test_execution_queue_overview_separates_queued_leased_delayed_and_expired_it
     assert "secret" not in json.dumps(result)
 
 
+
+def test_execution_queue_reports_read_only_runtime_and_waiting_alerts(monkeypatch):
+    from dataclasses import replace
+
+    c = _setup()
+    records = []
+    for index in range(4):
+        task_id = "task-a" if index == 0 else f"alert-task-{index}"
+        if index:
+            c.execute("INSERT INTO tasks(id,requirement_id,title) VALUES(?,?,?)",
+                      (task_id, "req-a", f"Alert Task {index}"))
+        plan = replace(_plan(), task_id=task_id, idempotency_key=f"alert-case-{index}")
+        record, _ = create_or_get_execution(c, plan, "2026-12-08T00:00:00+00:00")
+        records.append(record)
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET worker_id='worker-timeout',lease_expires_at='2026-12-08T00:10:00+00:00',
+               heartbeat_at='2026-12-08T00:04:50+00:00',
+               worker_started_at='2026-12-08T00:00:00+00:00',timeout_seconds=60
+           WHERE id=?""", (records[0]["id"],)
+    )
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET worker_id='worker-expired',lease_expires_at='2026-12-08T00:04:00+00:00',
+               heartbeat_at='2026-12-08T00:04:30+00:00',
+               worker_started_at='2026-12-08T00:04:00+00:00',timeout_seconds=600
+           WHERE id=?""", (records[1]["id"],)
+    )
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET worker_id='worker-stale',lease_expires_at='2026-12-08T00:10:00+00:00',
+               heartbeat_at='2026-12-08T00:00:00+00:00',
+               worker_started_at='2026-12-08T00:04:00+00:00',timeout_seconds=600
+           WHERE id=?""", (records[2]["id"],)
+    )
+    c.execute(
+        "UPDATE workflow_agent_executions SET created_at='2026-12-08T00:00:00+00:00' WHERE id=?",
+        (records[3]["id"],)
+    )
+    c.commit()
+    monkeypatch.setenv("DAEP_WORKER_HEARTBEAT_STALE_SECONDS", "180")
+    monkeypatch.setenv("DAEP_WORKFLOW_QUEUE_ALERT_SECONDS", "60")
+    routes = _routes(c, now=lambda: "2026-12-08T00:05:00+00:00")
+    result = routes["/api/v1/projects/{project_id}/workflow-agent-executions/queue"](
+        "project-a", limit=10, authorization="Bearer member"
+    )
+    assert result["alert_summary"] == {
+        "LEASE_EXPIRED": 1, "EXECUTION_TIMEOUT": 1,
+        "HEARTBEAT_STALE": 1, "QUEUE_WAIT_LONG": 1, "total": 4,
+    }
+    assert {item["type"] for item in result["alerts"]} == {
+        "LEASE_EXPIRED", "EXECUTION_TIMEOUT", "HEARTBEAT_STALE", "QUEUE_WAIT_LONG",
+    }
+    assert all("lease_token" not in item for item in result["alerts"])
+    assert result["worker_max_concurrency"] == 5
+
 def test_execution_queue_overview_validates_limit_and_project_scope():
     c = _setup()
     routes = _routes(c)
