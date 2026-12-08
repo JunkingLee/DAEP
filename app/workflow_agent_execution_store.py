@@ -461,7 +461,9 @@ def create_retry_execution(c, *, tenant_id: str, project_id: str,
            ORDER BY created_at,id""",
         (tenant_id, execution_id),
     ).fetchall()
-    if not rejected:
+    # Failed Worker attempts may be retried by an authorized human without artifacts.
+    is_worker_failure = source["worker_outcome"] == "FAILED"
+    if not rejected and not is_worker_failure:
         return None
     active_run = c.execute(
         """SELECT id FROM workflow_runs
