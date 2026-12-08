@@ -60,6 +60,28 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
             ON workflow_agent_executions(status, lease_expires_at, created_at)
         """)
         c.execute("""
+            CREATE TABLE IF NOT EXISTS workflow_agent_execution_artifacts (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                execution_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                artifact_key TEXT NOT NULL,
+                artifact_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                uri TEXT NOT NULL,
+                commit_sha TEXT,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                UNIQUE(tenant_id, execution_id, artifact_key),
+                FOREIGN KEY(execution_id) REFERENCES workflow_agent_executions(id)
+            )
+        """)
+        c.execute("""
+            CREATE INDEX IF NOT EXISTS idx_workflow_agent_execution_artifacts_task
+            ON workflow_agent_execution_artifacts(tenant_id, task_id, created_at DESC)
+        """)
+        c.execute("""
             CREATE TABLE IF NOT EXISTS workflow_agent_execution_worker_events (
                 id TEXT PRIMARY KEY,
                 execution_id TEXT NOT NULL,
@@ -272,11 +294,34 @@ def heartbeat_execution_lease(c, *, tenant_id: str, execution_id: str,
 
 def report_execution_result(c, *, tenant_id: str, execution_id: str,
                             worker_id: str, lease_token: str, outcome: str,
-                            summary: str, timestamp: str) -> dict[str, Any] | None:
-    """Accept one terminal Worker report only from the current, unexpired lease."""
+                            summary: str, timestamp: str,
+                            artifacts: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    """Accept one terminal Worker report and its artifacts under the same live lease."""
     if outcome not in ("SUCCEEDED", "FAILED"):
         raise ValueError("unsupported Worker outcome")
-    safe_result = {"summary": summary}
+    artifacts = artifacts or []
+    owner = c.execute(
+        """SELECT project_id,task_id FROM workflow_agent_executions
+           WHERE tenant_id=? AND id=? AND status='PLANNED' AND worker_outcome IS NULL
+             AND worker_id=? AND lease_token=? AND lease_expires_at>?""",
+        (tenant_id, execution_id, worker_id, lease_token, timestamp),
+    ).fetchone()
+    if not owner:
+        return None
+    for artifact in artifacts:
+        c.execute(
+            """INSERT INTO workflow_agent_execution_artifacts
+               (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,
+                title,uri,commit_sha,metadata_json,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (f"wfaart_{uuid.uuid4().hex}", tenant_id, execution_id,
+             owner["project_id"], owner["task_id"], artifact["artifact_key"],
+             artifact["artifact_type"], artifact["title"], artifact["uri"],
+             artifact.get("commit_sha"),
+             json.dumps(artifact.get("metadata") or {}, sort_keys=True, separators=(",", ":")),
+             timestamp),
+        )
+    safe_result = {"summary": summary, "artifact_count": len(artifacts)}
     encoded = json.dumps(safe_result, sort_keys=True, separators=(",", ":"))
     failure_code = "WORKER_REPORTED_FAILURE" if outcome == "FAILED" else None
     updated = c.execute(
@@ -310,6 +355,21 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
     result = dict(row)
     result["worker_result"] = json.loads(result.pop("worker_result_json") or "{}")
     return result
+
+def list_execution_artifacts(c, *, tenant_id: str, execution_id: str) -> list[dict[str, Any]]:
+    rows = c.execute(
+        """SELECT id,artifact_key,artifact_type,title,uri,commit_sha,metadata_json,created_at
+           FROM workflow_agent_execution_artifacts
+           WHERE tenant_id=? AND execution_id=? ORDER BY created_at,id""",
+        (tenant_id, execution_id),
+    ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["metadata"] = json.loads(item.pop("metadata_json") or "{}")
+        items.append(item)
+    return items
+
 
 def get_execution(c, *, tenant_id: str, execution_id: str) -> dict[str, Any] | None:
     row = c.execute(
