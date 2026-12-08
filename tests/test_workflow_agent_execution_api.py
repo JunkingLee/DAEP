@@ -490,3 +490,85 @@ def test_worker_context_requires_current_lease_and_returns_only_scoped_task_data
     ).fetchone()
     assert event["event_type"] == "workflow.agent_execution.context_accessed"
     assert "Implement the approved endpoint" not in event["payload_json"]
+
+
+def test_rejected_artifact_retry_creates_new_execution_and_passes_review_feedback_to_worker():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """CREATE TABLE workflow_runs(
+            id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,status TEXT NOT NULL,current_stage_key TEXT NOT NULL,
+            workflow_snapshot_json TEXT NOT NULL,started_at TEXT NOT NULL,updated_at TEXT NOT NULL
+        )"""
+    )
+    c.execute(
+        """INSERT INTO workflow_runs
+           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]',
+                  '2026-12-07T00:00:00+00:00','2026-12-07T00:00:00+00:00')"""
+    )
+    c.execute(
+        """UPDATE workflow_agent_executions SET worker_outcome='SUCCEEDED',
+           worker_result_json='{"summary":"first attempt"}' WHERE id=?""",
+        (record["id"],),
+    )
+    c.execute(
+        """INSERT INTO workflow_agent_execution_artifacts
+           (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,title,uri,
+            review_status,review_comment,reviewed_by_member_id,reviewed_at,created_at)
+           VALUES('artifact-rejected','tenant-a',?,'project-a','task-a','commit-main','git_commit',
+                  'First implementation','https://git.example/commit/abc','REJECTED',
+                  '缺少异常处理和对应测试','member-a','2026-12-07T00:01:00+00:00',
+                  '2026-12-07T00:00:30+00:00')""",
+        (record["id"],),
+    )
+    stamps = iter([
+        "2026-12-07T00:02:00+00:00",
+        "2026-12-07T00:02:01+00:00",
+        "2026-12-07T00:02:02+00:00",
+    ])
+
+    def require_worker(authorization):
+        if authorization != "Bearer worker-secret":
+            raise HTTPException(401, "invalid worker")
+
+    routes = _routes(c, require_worker=require_worker, now=lambda: next(stamps))
+    retry = routes["/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/retry"](
+        "project-a", record["id"], {"reason": "补齐缺失的异常处理和测试"},
+        authorization="Bearer member",
+    )
+    new_execution = retry["execution"]
+    assert new_execution["status"] == "PLANNED"
+    assert new_execution["retry_of_execution_id"] == record["id"]
+    assert new_execution["superseded_by_execution_id"] is None
+
+    old = c.execute(
+        "SELECT superseded_by_execution_id FROM workflow_agent_executions WHERE id=?",
+        (record["id"],),
+    ).fetchone()
+    assert old["superseded_by_execution_id"] == new_execution["id"]
+
+    blockers = __import__(
+        "app.workflow_agent_execution_store", fromlist=["task_execution_acceptance_blockers"]
+    ).task_execution_acceptance_blockers(
+        c, tenant_id="tenant-a", project_id="project-a", task_id="task-a"
+    )
+    assert len(blockers) == 1
+    assert blockers[0]["execution_id"] == new_execution["id"]
+    assert "WORKER_NOT_SUCCEEDED" in blockers[0]["reasons"]
+
+    claimed = routes["/internal/v1/workflow-agent-executions/claim"](
+        {"worker_id": "worker-retry", "limit": 1, "lease_seconds": 60},
+        authorization="Bearer worker-secret",
+    )
+    lease = claimed["items"][0]
+    assert lease["id"] == new_execution["id"]
+    context = routes["/internal/v1/workflow-agent-executions/{execution_id}/context"](
+        new_execution["id"],
+        {"worker_id": "worker-retry", "lease_token": lease["lease_token"]},
+        authorization="Bearer worker-secret",
+    )
+    assert context["execution"]["retry_of_execution_id"] == record["id"]
+    assert context["execution"]["retry_feedback"][0]["artifact_key"] == "commit-main"
+    assert context["execution"]["retry_feedback"][0]["review_comment"] == "缺少异常处理和对应测试"
+    assert "lease_token" not in json.dumps(context)
