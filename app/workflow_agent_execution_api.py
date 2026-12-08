@@ -53,6 +53,8 @@ def _public_execution(row: dict, artifacts: Optional[list] = None) -> dict:
         "worker_outcome": row.get("worker_outcome"),
         "worker_result": json.loads(row.get("worker_result_json") or "{}"),
         "worker_finished_at": row.get("worker_finished_at"),
+        "retry_of_execution_id": row.get("retry_of_execution_id"),
+        "superseded_by_execution_id": row.get("superseded_by_execution_id"),
         "artifacts": artifacts or [],
     }
 
@@ -255,7 +257,7 @@ def register_workflow_agent_execution_routes(
         with conn() as c:
             row = c.execute(
                 """SELECT e.tenant_id,e.project_id,e.task_id,e.workflow_run_id,
-                          e.stage_key,e.profile_key,e.worker_id,e.lease_token,
+                          e.stage_key,e.profile_key,e.retry_of_execution_id,e.worker_id,e.lease_token,
                           e.lease_expires_at,e.worker_outcome,
                           p.name AS project_name,t.title AS task_title,
                           t.description AS task_description,t.status AS task_status,
@@ -283,6 +285,29 @@ def register_workflow_agent_execution_routes(
                 for item in criteria[:100]
                 if isinstance(item, (str, int, float)) and str(item).strip()
             ]
+            retry_feedback = []
+            if row["retry_of_execution_id"]:
+                rejected_rows = c.execute(
+                    """SELECT artifact_key,artifact_type,title,uri,commit_sha,metadata_json,
+                              review_comment,reviewed_at
+                       FROM workflow_agent_execution_artifacts
+                       WHERE tenant_id=? AND execution_id=? AND review_status='REJECTED'
+                       ORDER BY created_at,id""",
+                    (row["tenant_id"], row["retry_of_execution_id"]),
+                ).fetchall()
+                retry_feedback = [
+                    {
+                        "artifact_key": item["artifact_key"],
+                        "artifact_type": item["artifact_type"],
+                        "title": item["title"],
+                        "uri": item["uri"],
+                        "commit_sha": item["commit_sha"],
+                        "metadata": json.loads(item["metadata_json"] or "{}"),
+                        "review_comment": item["review_comment"] or "",
+                        "reviewed_at": item["reviewed_at"],
+                    }
+                    for item in rejected_rows
+                ]
             c.execute(
                 """INSERT INTO workflow_agent_execution_worker_events
                    (id,execution_id,tenant_id,worker_id,event_type,payload_json,created_at)
@@ -292,7 +317,7 @@ def register_workflow_agent_execution_routes(
                     execution_id, row["tenant_id"], worker_id,
                     "workflow.agent_execution.context_accessed",
                     json.dumps({"project_id": row["project_id"], "task_id": row["task_id"],
-                                "fields": ["project", "task", "requirement", "acceptance_criteria"]},
+                                "fields": ["project", "task", "requirement", "acceptance_criteria", "retry_feedback"]},
                                sort_keys=True, separators=(",", ":")),
                     stamp,
                 ),
@@ -312,6 +337,8 @@ def register_workflow_agent_execution_routes(
                 "execution": {
                     "id": execution_id, "workflow_run_id": row["workflow_run_id"],
                     "stage_key": row["stage_key"], "profile_key": row["profile_key"],
+                    "retry_of_execution_id": row["retry_of_execution_id"],
+                    "retry_feedback": retry_feedback,
                 },
             }
 
@@ -371,7 +398,7 @@ def register_workflow_agent_execution_routes(
                            profile_key,initiated_by_member_id,idempotency_key,status,
                            timeout_seconds,max_retries,retry_delay_seconds,result_json,worker_id,lease_expires_at,heartbeat_at,attempt_count,
                            worker_outcome,worker_result_json,worker_finished_at,
-                           created_at,updated_at
+                           retry_of_execution_id,superseded_by_execution_id,created_at,updated_at
                     FROM workflow_agent_executions
                     WHERE {where}
                     ORDER BY created_at DESC,id DESC
@@ -419,6 +446,46 @@ def register_workflow_agent_execution_routes(
                 dict(row),
                 list_execution_artifacts(c, tenant_id=project["tenant_id"], execution_id=execution_id),
             )
+
+    @app.post("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/retry")
+    def retry_workflow_agent_execution(
+        project_id: str,
+        execution_id: str,
+        payload: dict = Body(default={}),
+        authorization: str = Header(None),
+    ):
+        """Create a new Agent execution after rejected deliverables; never mutate old artifacts."""
+        current = _member_actor(authorization)
+        reason = str(payload.get("reason") or "").strip()
+        if len(reason) > 2000:
+            raise HTTPException(422, "reason must be at most 2000 characters")
+        stamp = _stamp()
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            is_platform_admin = (
+                current.get("role") == "admin"
+                and current.get("tenant_id") == "tenant-default"
+            )
+            if not is_platform_admin:
+                membership = c.execute(
+                    "SELECT role FROM project_members WHERE project_id=? AND member_id=?",
+                    (project_id, current["id"]),
+                ).fetchone()
+                if not membership or membership["role"] not in ("owner", "manager", "reviewer"):
+                    raise HTTPException(403, "Reviewer role required")
+            from app.workflow_agent_execution_store import create_retry_execution
+            result = create_retry_execution(
+                c, tenant_id=project["tenant_id"], project_id=project_id,
+                execution_id=execution_id, actor_member_id=current["id"],
+                reason=reason or "根据交付物审核意见返工", timestamp=stamp,
+            )
+            if result is None:
+                raise HTTPException(409, "Execution has no active rejected artifacts or has already been superseded")
+            return {
+                "execution": _public_execution(result, []),
+                "retry_of_execution_id": execution_id,
+                "status": "PLANNED",
+            }
 
     @app.post("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/artifacts/{artifact_id}/review")
     def review_workflow_agent_execution_artifact(
