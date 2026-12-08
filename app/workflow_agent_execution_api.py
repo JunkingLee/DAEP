@@ -19,6 +19,53 @@ from fastapi import Body, Header, HTTPException
 from app.workflow_agent_execution_store import list_execution_artifacts
 
 
+def _completion_orchestration_decision(c, *, tenant_id: str, project_id: str,
+                                       task_id: str, workflow_run_id: str) -> Optional[dict]:
+    """Re-evaluate the owning Workflow after a Worker result; never advances it."""
+    run = c.execute(
+        """SELECT id,status,current_stage_key,workflow_snapshot_json
+           FROM workflow_runs
+           WHERE tenant_id=? AND project_id=? AND task_id=? AND id=?""",
+        (tenant_id, project_id, task_id, workflow_run_id),
+    ).fetchone()
+    if not run:
+        return None
+    try:
+        snapshot = json.loads(run["workflow_snapshot_json"] or "[]")
+    except (TypeError, ValueError):
+        snapshot = []
+    rows = c.execute(
+        """SELECT id,stage_key,worker_outcome,superseded_by_execution_id
+           FROM workflow_agent_executions
+           WHERE tenant_id=? AND project_id=? AND task_id=? AND workflow_run_id=?
+             AND superseded_by_execution_id IS NULL
+           ORDER BY created_at,id""",
+        (tenant_id, project_id, task_id, workflow_run_id),
+    ).fetchall()
+    executions = []
+    for row in rows:
+        artifacts = c.execute(
+            """SELECT id,review_status FROM workflow_agent_execution_artifacts
+               WHERE tenant_id=? AND execution_id=? ORDER BY created_at,id""",
+            (tenant_id, row["id"]),
+        ).fetchall()
+        executions.append({**dict(row), "artifacts": [dict(item) for item in artifacts]})
+    from app.workflow_orchestrator import evaluate_workflow_orchestration
+    decision = evaluate_workflow_orchestration(
+        workflow_snapshot=snapshot,
+        current_stage_key=run["current_stage_key"],
+        executions=executions,
+    )
+    if run["status"] != "ACTIVE":
+        decision = {
+            **decision,
+            "decision": "RUN_NOT_ACTIVE",
+            "action": "NO_AUTOMATIC_ACTION",
+            "blockers": [{"reason": "WORKFLOW_RUN_IS_" + run["status"]}],
+        }
+    return {"workflow_run_id": workflow_run_id, "run_status": run["status"],
+            **decision, "stage_advanced": False}
+
 def _public_execution(row: dict, artifacts: Optional[list] = None) -> dict:
     """Return the stable, non-sensitive execution projection."""
     try:
@@ -150,7 +197,8 @@ def register_workflow_agent_execution_routes(
         stamp = _stamp()
         with conn() as c:
             owner = c.execute(
-                """SELECT tenant_id FROM workflow_agent_executions
+                """SELECT tenant_id,project_id,task_id,workflow_run_id
+                   FROM workflow_agent_executions
                    WHERE id=? AND worker_id=? AND lease_token=? AND worker_outcome IS NULL""",
                 (execution_id, worker_id, lease_token),
             ).fetchone()
@@ -240,6 +288,10 @@ def register_workflow_agent_execution_routes(
             )
             if result is None:
                 raise HTTPException(409, "Execution lease is missing, expired, or owned by another Worker")
+            result["orchestration"] = _completion_orchestration_decision(
+                c, tenant_id=owner["tenant_id"], project_id=owner["project_id"],
+                task_id=owner["task_id"], workflow_run_id=owner["workflow_run_id"],
+            )
         return result
 
     @app.post("/internal/v1/workflow-agent-executions/{execution_id}/context")
