@@ -1184,7 +1184,7 @@ def register_workflow_agent_execution_routes(
             except Exception as exc:
                 error = str(exc)[:1000] or "TAPD synchronization failed"
                 retryable = isinstance(exc, TapdApiError) and exc.retryable
-                attempts = int(item.get("tapd_attempts") or 0) + 1
+                attempts = int(item.get("tapd_attempts") or 0)
                 terminal = not retryable or attempts >= 8
                 delay = min(3600, 30 * (2 ** min(max(0, attempts - 1), 7)))
                 retry_at = (datetime.fromisoformat(_stamp().replace("Z", "+00:00")) +
