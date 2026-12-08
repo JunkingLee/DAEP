@@ -625,6 +625,11 @@ def test_manager_can_manually_retry_failed_execution_after_retry_budget_exhausti
     c = _setup()
     record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
     c.execute(
+        """INSERT INTO workflow_runs
+           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]',
+                  '2026-12-07T00:00:00+00:00','2026-12-07T00:00:00+00:00')"""
+    )
+    c.execute(
         """UPDATE workflow_agent_executions
            SET status='FAILED',worker_outcome='FAILED',attempt_count=3
            WHERE id=?""",
