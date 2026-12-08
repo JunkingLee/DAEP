@@ -80,3 +80,21 @@ Example response:
 ```json
 {"outcome":"SUCCEEDED","summary":"Implementation completed; awaiting review."}
 ```
+
+
+### Lease-scoped execution context
+
+Before invoking the Agent Runtime, the Worker retrieves
+`POST /internal/v1/workflow-agent-executions/{execution_id}/context` using its
+Worker bearer credential and the current `worker_id` / `lease_token`. DAEP checks
+that the lease is still live and owned by that Worker, then returns only the linked
+project name, Task title/description/status, Requirement title/description/acceptance
+criteria, and Workflow execution identifiers. Access is recorded as
+`workflow.agent_execution.context_accessed`; the audit event contains field names and
+scope IDs, not the Task or Requirement text.
+
+The context endpoint rejects missing, expired, replaced, or differently owned leases.
+The Worker passes the returned context to the Runtime as the `context` property of
+the `daep.agent-execution.v1` request. It never forwards the DAEP lease token to the
+Agent Runtime. The context is a read-only snapshot: artifact write APIs and business
+acceptance remain separate future steps.
