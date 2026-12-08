@@ -544,6 +544,14 @@ def register_workflow_agent_execution_routes(
                     JOIN tasks t ON t.id=e.task_id
                     JOIN requirements r ON r.id=t.requirement_id AND r.project_id=e.project_id
                     WHERE {where}
+                      AND wr.id=(
+                        SELECT active_run.id FROM workflow_runs active_run
+                        WHERE active_run.tenant_id=e.tenant_id
+                          AND active_run.project_id=e.project_id
+                          AND active_run.task_id=e.task_id
+                          AND active_run.status='ACTIVE'
+                        ORDER BY active_run.started_at DESC,active_run.id DESC LIMIT 1
+                      )
                     ORDER BY e.updated_at DESC,e.id DESC""",
                 tuple(args),
             ).fetchall()
