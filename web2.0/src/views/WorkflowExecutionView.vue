@@ -374,6 +374,14 @@ async function openIntervention(item:InterventionItem){
   };
   await openRun(run);
 }
+async function openQueueRun(runId:string){
+  const existing=runs.value.find(run=>run.id===runId);
+  if(existing){await openRun(existing);return;}
+  try{
+    const detail=await api<RunDetail>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}`);
+    await openRun(detail);
+  }catch(e){showToast(e instanceof Error?e.message:'无法打开队列关联的 Workflow Run','error');}
+}
 async function openRun(run:RunItem){
   const runId=run.id;
   loadingExecutions.value=true;
@@ -439,7 +447,7 @@ onMounted(load);
         <p class="text-xs font-medium mb-2">当前可领取队列（最早创建优先，最多展示 10 条）</p>
         <div v-if="!executionQueue.queued_items.length" class="text-xs text-light-on-surface-variant">当前没有到期且可领取的执行。</div>
         <div v-else class="space-y-2">
-          <button v-for="item in executionQueue.queued_items" :key="item.id" class="w-full rounded-lg border border-light-outline-variant p-3 text-left hover:bg-light-surface-container-low" @click="runs.find(run=>run.id===item.workflow_run_id)&&openRun(runs.find(run=>run.id===item.workflow_run_id)!)">
+          <button v-for="item in executionQueue.queued_items" :key="item.id" class="w-full rounded-lg border border-light-outline-variant p-3 text-left hover:bg-light-surface-container-low" @click="openQueueRun(item.workflow_run_id)">
             <div class="flex flex-wrap items-center justify-between gap-2"><span class="text-xs font-medium">{{item.task_title||item.task_id}} · {{stageName(item.stage_key)}}</span><span class="text-[10px] text-light-on-surface-variant">尝试 {{item.attempt_count}} / {{item.max_retries+1}}</span></div>
             <p class="text-[11px] text-light-on-surface-variant mt-1">{{item.profile_key}} · Run {{item.workflow_run_id}} · 创建 {{formatTime(item.created_at)}}</p>
           </button>
