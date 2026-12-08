@@ -7,7 +7,9 @@ only its linked project/task/requirement context; credentials and artifact conte
 from __future__ import annotations
 
 import json
+import re
 import uuid
+from urllib.parse import urlparse
 from typing import Optional
 
 from datetime import datetime, timedelta, timezone
@@ -15,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import Body, Header, HTTPException
 
 
-def _public_execution(row: dict) -> dict:
+def _public_execution(row: dict, artifacts: Optional[list] = None) -> dict:
     """Return the stable, non-sensitive execution projection."""
     try:
         result = json.loads(row.get("result_json") or "{}")
@@ -49,6 +51,7 @@ def _public_execution(row: dict) -> dict:
         "worker_outcome": row.get("worker_outcome"),
         "worker_result": json.loads(row.get("worker_result_json") or "{}"),
         "worker_finished_at": row.get("worker_finished_at"),
+        "artifacts": artifacts or [],
     }
 
 
@@ -167,12 +170,54 @@ def register_workflow_agent_execution_routes(
         lease_token = str(payload.get("lease_token") or "").strip()
         outcome = str(payload.get("outcome") or "").strip().upper()
         summary = str(payload.get("summary") or "").strip()
+        artifacts = payload.get("artifacts", [])
         if not worker_id or len(worker_id) > 128 or not lease_token or len(lease_token) > 128:
             raise HTTPException(422, "worker_id and lease_token are required")
         if outcome not in ("SUCCEEDED", "FAILED"):
             raise HTTPException(422, "outcome must be SUCCEEDED or FAILED")
         if not summary or len(summary) > 2000:
             raise HTTPException(422, "summary is required and must be at most 2000 characters")
+        if not isinstance(artifacts, list) or len(artifacts) > 20:
+            raise HTTPException(422, "artifacts must be a list containing at most 20 items")
+        validated_artifacts = []
+        seen_keys = set()
+        for item in artifacts:
+            if not isinstance(item, dict):
+                raise HTTPException(422, "each artifact must be an object")
+            artifact_key = str(item.get("artifact_key") or "").strip()
+            artifact_type = str(item.get("artifact_type") or "").strip().lower()
+            title = str(item.get("title") or "").strip()
+            uri = str(item.get("uri") or "").strip()
+            commit_sha = item.get("commit_sha")
+            metadata = item.get("metadata", {})
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}", artifact_key):
+                raise HTTPException(422, "artifact_key must be 1-100 safe identifier characters")
+            if artifact_key in seen_keys:
+                raise HTTPException(422, "artifact_key values must be unique within an execution result")
+            seen_keys.add(artifact_key)
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,79}", artifact_type):
+                raise HTTPException(422, "artifact_type must be a 1-80 character lowercase identifier")
+            if not title or len(title) > 200 or not uri or len(uri) > 2048:
+                raise HTTPException(422, "artifact title and URI are required and must be within limits")
+            parsed_uri = urlparse(uri)
+            if parsed_uri.scheme not in ("https", "http", "git", "ssh") or not parsed_uri.netloc or parsed_uri.username or parsed_uri.password:
+                raise HTTPException(422, "artifact URI must be an HTTP(S), Git, or SSH URI without embedded credentials")
+            if commit_sha is not None and not re.fullmatch(r"[0-9a-fA-F]{7,40}", str(commit_sha)):
+                raise HTTPException(422, "commit_sha must be a 7-40 character hexadecimal SHA")
+            if not isinstance(metadata, dict):
+                raise HTTPException(422, "artifact metadata must be an object")
+            try:
+                metadata_size = len(json.dumps(metadata, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            except (TypeError, ValueError):
+                raise HTTPException(422, "artifact metadata must contain JSON-compatible values")
+            if metadata_size > 8192:
+                raise HTTPException(422, "artifact metadata must not exceed 8192 bytes")
+            validated_artifacts.append({
+                "artifact_key": artifact_key, "artifact_type": artifact_type,
+                "title": title, "uri": uri,
+                "commit_sha": str(commit_sha) if commit_sha is not None else None,
+                "metadata": metadata,
+            })
         from app.workflow_agent_execution_store import report_execution_result
         stamp = _stamp()
         with conn() as c:
@@ -186,7 +231,7 @@ def register_workflow_agent_execution_routes(
             result = report_execution_result(
                 c, tenant_id=owner["tenant_id"], execution_id=execution_id,
                 worker_id=worker_id, lease_token=lease_token, outcome=outcome,
-                summary=summary, timestamp=stamp,
+                summary=summary, timestamp=stamp, artifacts=validated_artifacts,
             )
             if result is None:
                 raise HTTPException(409, "Execution lease is missing, expired, or owned by another Worker")
@@ -334,7 +379,14 @@ def register_workflow_agent_execution_routes(
 
             return {
                 "project_id": project_id,
-                "items": [_public_execution(dict(row)) for row in rows],
+                "items": [
+                    _public_execution(
+                        dict(row),
+                        __import__("app.workflow_agent_execution_store", fromlist=["list_execution_artifacts"])
+                        .list_execution_artifacts(c, tenant_id=project["tenant_id"], execution_id=row["id"]),
+                    )
+                    for row in rows
+                ],
                 "total": total,
                 "limit": limit,
                 "offset": offset,
@@ -362,7 +414,11 @@ def register_workflow_agent_execution_routes(
             ).fetchone()
             if not row:
                 raise HTTPException(404, "Workflow Agent execution not found")
-            return _public_execution(dict(row))
+            from app.workflow_agent_execution_store import list_execution_artifacts
+            return _public_execution(
+                dict(row),
+                list_execution_artifacts(c, tenant_id=project["tenant_id"], execution_id=execution_id),
+            )
 
     @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/events")
     def get_workflow_agent_execution_events(
