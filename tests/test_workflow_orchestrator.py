@@ -64,6 +64,41 @@ def test_agent_stage_requires_rework_for_rejected_artifacts():
     assert result["action"] == "CREATE_REWORK_EXECUTION"
 
 
+def test_agent_stage_requires_human_intervention_when_retry_budget_is_exhausted():
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=_snapshot(),
+        current_stage_key="IMPLEMENT",
+        executions=[{
+            "id": "exec-exhausted", "stage_key": "IMPLEMENT", "status": "FAILED",
+            "worker_outcome": "FAILED", "attempt_count": 3, "max_retries": 2,
+            "artifacts": [],
+        }],
+    )
+    assert result["decision"] == "MANUAL_INTERVENTION_REQUIRED"
+    assert result["action"] == "HUMAN_REVIEW_AGENT_FAILURE"
+    assert result["blockers"] == [{
+        "execution_id": "exec-exhausted",
+        "reason": "AGENT_RETRY_BUDGET_EXHAUSTED",
+        "attempt_count": 3,
+        "max_retries": 2,
+    }]
+
+
+def test_agent_stage_waits_for_scheduled_retry_window():
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=_snapshot(),
+        current_stage_key="IMPLEMENT",
+        executions=[{
+            "id": "exec-retry", "stage_key": "IMPLEMENT", "status": "PLANNED",
+            "worker_outcome": None, "attempt_count": 1, "max_retries": 2,
+            "available_at": "2026-12-08T14:00:00+08:00", "artifacts": [],
+        }],
+    )
+    assert result["decision"] == "WAITING_FOR_AGENT_RETRY"
+    assert result["action"] == "WAIT_FOR_RETRY_WINDOW"
+    assert result["blockers"][0]["reason"] == "RETRY_DELAY_NOT_ELAPSED"
+
+
 def test_fully_accepted_agent_stage_resolves_single_next_human_stage():
     result = evaluate_workflow_orchestration(
         workflow_snapshot=_snapshot(),
