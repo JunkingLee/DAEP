@@ -211,25 +211,59 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                     "message": "Workflow Orchestrator has not approved a stage transition",
                     "decision": decision,
                 })
-            # Never auto-dispatch an Agent or an unconfigured runtime. This endpoint
-            # only advances into MANUAL or SYSTEM nodes, through the existing task
-            # transition function (including gates, audit and acceptance checks).
-            if decision.get("next_node_type") not in ("MANUAL", "SYSTEM"):
+            next_type = decision.get("next_node_type")
+            if next_type not in ("MANUAL", "SYSTEM", "AGENT"):
                 raise HTTPException(409, detail={
-                    "message": "Next node requires its dedicated runtime or human action",
+                    "message": "Next node requires a configured runtime or explicit human action",
+                    "decision": decision,
+                })
+            next_node = next(
+                (node for node in snapshot if node.get("key") == decision["next_stage_key"]), None
+            )
+            node_config = (next_node or {}).get("node_config") or {}
+            profile_key = str(node_config.get("agent_profile_key") or "").strip()
+            if next_type == "AGENT" and not profile_key:
+                raise HTTPException(409, detail={
+                    "message": "AGENT node has no agent_profile_key; execution was not planned",
                     "decision": decision,
                 })
             result = advance_task(
                 c, run["task_id"], decision["next_stage_key"], current["id"],
                 "Orchestrator 自动推进：" + run["current_stage_key"] + " → " + decision["next_stage_key"],
             )
+            planned_execution = None
+            if next_type == "AGENT":
+                from app.workflow_agent_execution_store import create_or_get_orchestrated_execution
+                try:
+                    planned_execution, created = create_or_get_orchestrated_execution(
+                        c, tenant_id=tenant_id, project_id=project_id, task_id=run["task_id"],
+                        workflow_run_id=run_id, stage_key=decision["next_stage_key"],
+                        profile_key=profile_key, initiated_by_member_id=current["id"],
+                        timeout_seconds=int(node_config.get("timeout_seconds", 1800)),
+                        max_retries=int(node_config.get("max_retries", 1)),
+                        retry_delay_seconds=int(node_config.get("retry_delay_seconds", 30)),
+                        timestamp=now(),
+                    )
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(409, detail={
+                        "message": "AGENT node execution policy is invalid",
+                        "reason": str(exc),
+                    })
+            else:
+                created = False
             return {
                 "workflow_run_id": run_id,
                 "task_id": run["task_id"],
                 "from_stage_key": run["current_stage_key"],
                 "to_stage_key": decision["next_stage_key"],
-                "next_node_type": decision["next_node_type"],
+                "next_node_type": next_type,
                 "transition_event_id": result,
+                "agent_execution": ({
+                    "id": planned_execution["id"],
+                    "profile_key": planned_execution["profile_key"],
+                    "status": planned_execution["status"],
+                    "created": created,
+                } if planned_execution else None),
                 "status": "ADVANCED",
             }
 
