@@ -1262,3 +1262,92 @@ def test_feedback_item_tapd_sync_retries_transient_failures(monkeypatch):
         {"limit":10},authorization="Bearer worker"
     )
     assert second["count"] == 0
+
+
+def test_member_cancels_single_execution_revokes_worker_lease_and_audits_reason():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json)
+           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]')"""
+    )
+    routes = _routes(
+        c,
+        require_worker=lambda authorization: authorization == "Bearer worker-secret",
+        now=lambda: "2026-12-08T03:00:00+00:00",
+    )
+    claimed = routes["/internal/v1/workflow-agent-executions/claim"](
+        {"worker_id": "worker-a", "limit": 1, "lease_seconds": 60},
+        authorization="Bearer worker-secret",
+    )
+    lease = claimed["items"][0]
+    assert lease["id"] == record["id"]
+
+    cancel = routes[
+        "/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/cancel"
+    ]
+    result = cancel(
+        "project-a", record["id"], {"reason": "发现执行参数配置错误，先停止本次执行"},
+        authorization="Bearer member",
+    )
+    assert result["status"] == "CANCELLED"
+    assert result["lease_revoked"] is True
+
+    row = c.execute(
+        """SELECT status,worker_id,lease_token,lease_expires_at,failure_code,failure_message
+           FROM workflow_agent_executions WHERE id=?""",
+        (record["id"],),
+    ).fetchone()
+    assert row["status"] == "CANCELLED"
+    assert row["worker_id"] is None
+    assert row["lease_token"] is None
+    assert row["lease_expires_at"] is None
+    assert row["failure_code"] == "CANCELLED_BY_MEMBER"
+    assert row["failure_message"] == "发现执行参数配置错误，先停止本次执行"
+
+    with pytest.raises(HTTPException) as stale_heartbeat:
+        routes["/internal/v1/workflow-agent-executions/{execution_id}/heartbeat"](
+            record["id"],
+            {"worker_id": "worker-a", "lease_token": lease["lease_token"]},
+            authorization="Bearer worker-secret",
+        )
+    assert stale_heartbeat.value.status_code == 409
+
+    event = c.execute(
+        """SELECT event_type,actor_member_id,payload_json
+           FROM workflow_agent_execution_events
+           WHERE execution_id=? AND event_type='workflow.agent_execution.cancelled'""",
+        (record["id"],),
+    ).fetchone()
+    assert event["event_type"] == "workflow.agent_execution.cancelled"
+    assert event["actor_member_id"] == "member-a"
+    payload = json.loads(event["payload_json"])
+    assert payload["reason"] == "发现执行参数配置错误，先停止本次执行"
+    assert payload["previous_worker_id"] == "worker-a"
+    assert payload["lease_revoked"] is True
+
+
+def test_execution_cancellation_requires_reason_and_reviewer_role():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json)
+           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]')"""
+    )
+    routes = _routes(c)
+    cancel = routes[
+        "/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/cancel"
+    ]
+    with pytest.raises(HTTPException) as missing_reason:
+        cancel("project-a", record["id"], {}, authorization="Bearer member")
+    assert missing_reason.value.status_code == 422
+
+    c.execute("DELETE FROM project_members WHERE project_id='project-a' AND member_id='member-a'")
+    with pytest.raises(HTTPException) as forbidden:
+        cancel(
+            "project-a", record["id"], {"reason": "stop"},
+            authorization="Bearer member",
+        )
+    assert forbidden.value.status_code == 403
