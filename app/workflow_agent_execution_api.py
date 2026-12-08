@@ -985,12 +985,51 @@ def register_workflow_agent_execution_routes(
                 if age >= 72:
                     stats["overdue_72h_count"] += 1
 
+            resolved_rows = c.execute(
+                """SELECT e.intervention_resolved_at,e.worker_finished_at,e.created_at,
+                          MIN(a.reviewed_at) AS rejected_at
+                   FROM workflow_agent_executions e
+                   JOIN workflow_runs wr ON wr.id=e.workflow_run_id
+                     AND wr.tenant_id=e.tenant_id AND wr.project_id=e.project_id
+                     AND wr.task_id=e.task_id AND wr.status='ACTIVE'
+                   LEFT JOIN workflow_agent_execution_artifacts a
+                     ON a.tenant_id=e.tenant_id AND a.execution_id=e.id
+                     AND a.review_status='REJECTED'
+                   WHERE e.tenant_id=? AND e.project_id=?
+                     AND e.intervention_status='RESOLVED'
+                     AND e.superseded_by_execution_id IS NULL
+                     AND ((e.worker_outcome='FAILED' AND e.attempt_count>e.max_retries)
+                       OR a.id IS NOT NULL)
+                     AND wr.id=(SELECT active_run.id FROM workflow_runs active_run
+                       WHERE active_run.tenant_id=e.tenant_id
+                         AND active_run.project_id=e.project_id
+                         AND active_run.task_id=e.task_id AND active_run.status='ACTIVE'
+                       ORDER BY active_run.started_at DESC,active_run.id DESC LIMIT 1)
+                   GROUP BY e.id,e.intervention_resolved_at,e.worker_finished_at,e.created_at""",
+                (project["tenant_id"], project_id),
+            ).fetchall()
+            resolution_hours = []
+            for row in resolved_rows:
+                started_value = row["rejected_at"] or row["worker_finished_at"] or row["created_at"]
+                try:
+                    started = datetime.fromisoformat(str(started_value).replace("Z", "+00:00"))
+                    resolved = datetime.fromisoformat(str(row["intervention_resolved_at"]).replace("Z", "+00:00"))
+                    if started.tzinfo is None:
+                        started = started.replace(tzinfo=timezone.utc)
+                    if resolved.tzinfo is None:
+                        resolved = resolved.replace(tzinfo=timezone.utc)
+                    resolution_hours.append(max(0.0, (resolved - started).total_seconds() / 3600))
+                except (TypeError, ValueError):
+                    continue
+
             total = len(items)
             return {
                 "project_id": project_id,
                 "generated_at": now.isoformat(),
                 "thresholds": {"first_response_hours": 24, "resolution_hours": 72},
                 "open_count": total,
+                "resolved_count": len(resolved_rows),
+                "average_resolution_hours": round(sum(resolution_hours) / len(resolution_hours), 1) if resolution_hours else None,
                 "assigned_count": total - unassigned,
                 "unassigned_count": unassigned,
                 "first_response_overdue_count": response_overdue,
