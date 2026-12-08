@@ -78,6 +78,8 @@ const terminating=ref(false);
 const artifactReviewComment=ref('');
 const reviewingArtifactId=ref('');
 const retryingExecutionId=ref('');
+const cancellingExecutionId=ref('');
+const executionCancellationReason=ref('');
 const interventionReason=ref('');
 const advancingWorkflow=ref(false);
 const selected=ref<RunDetail|null>(null);
@@ -100,6 +102,7 @@ const retryStateLabel=(execution:AgentExecution)=>{
   return '';
 };
 const workerLeaseLabel=(execution:AgentExecution)=>{
+  if(execution.status==='CANCELLED')return '已由成员取消 · Worker 租约已撤销';
   if(execution.worker_outcome==='SUCCEEDED')return 'Worker 已回报成功 · 待业务验收';
   if(execution.worker_outcome==='FAILED')return 'Worker 已回报失败';
   if(!execution.worker_id||!execution.lease_expires_at)return '等待 Worker 领取';
@@ -232,6 +235,22 @@ async function advanceWorkflowRun(){
     await loadRuns();
   }catch(e){showToast(e instanceof Error?e.message:'Workflow 自动推进失败，请刷新后重试','error');}
   finally{advancingWorkflow.value=false;}
+}
+async function cancelAgentExecution(execution:AgentExecution){
+  if(!projectId.value||cancellingExecutionId.value||execution.status!=='PLANNED'||execution.worker_outcome)return;
+  const reason=executionCancellationReason.value.trim();
+  if(!reason){showToast('请填写取消原因','error');return;}
+  cancellingExecutionId.value=execution.id;
+  try{
+    await api(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${execution.id}/cancel`,{
+      method:'POST',body:JSON.stringify({reason})
+    });
+    executionCancellationReason.value='';
+    showToast('已取消该 Agent 执行并撤销 Worker 租约','success');
+    const run=runs.value.find(item=>item.id===selected.value?.id);
+    if(run)await openRun(run);
+  }catch(e){showToast(e instanceof Error?e.message:'取消 Agent 执行失败','error');}
+  finally{cancellingExecutionId.value='';}
 }
 async function retryAgentExecution(execution:AgentExecution){
   if(!projectId.value||retryingExecutionId.value||!execution.id||execution.superseded_by_execution_id)return;
@@ -563,6 +582,16 @@ onMounted(load);
                 </div>
                 <p class="text-[11px] text-light-on-surface-variant mt-2">Execution {{execution.id}} · 创建 {{formatTime(execution.created_at)}} · 更新 {{formatTime(execution.updated_at)}}</p>
                 <p class="text-[11px] text-light-on-surface-variant mt-1">{{workerLeaseLabel(execution)}}<span v-if="execution.worker_id"> · {{execution.worker_id}}</span><span v-if="execution.attempt_count!==undefined"> · 尝试 {{execution.attempt_count}} / {{execution.max_retries||0}} 次重试额度</span><span v-if="execution.heartbeat_at"> · 心跳 {{formatTime(execution.heartbeat_at)}}</span></p>
+                <div v-if="execution.status==='PLANNED'&&!execution.worker_outcome&&(isManager||isReviewer)" class="mt-3 rounded-md border border-light-outline-variant p-3">
+                  <p class="text-xs font-medium">单独取消此 Agent 执行</p>
+                  <p class="text-[11px] text-light-on-surface-variant mt-1">只取消当前 Execution，不终止整个 Workflow Run。取消后会撤销 Worker 租约，旧执行记录仍保留。</p>
+                  <textarea v-model="executionCancellationReason" rows="2" maxlength="1000" placeholder="填写取消原因（必填）" class="mt-2 w-full rounded border border-light-outline-variant bg-transparent p-2 text-xs"></textarea>
+                  <div class="mt-2 flex justify-end">
+                    <button class="h-8 px-3 rounded border border-light-error text-light-error text-xs disabled:opacity-50" :disabled="!!cancellingExecutionId||!executionCancellationReason.trim()" @click="cancelAgentExecution(execution)">
+                      {{cancellingExecutionId===execution.id?'正在取消…':'取消此执行'}}
+                    </button>
+                  </div>
+                </div>
                 <div v-if="retryStateLabel(execution)" class="mt-2 rounded-md border px-2 py-2 text-xs"
                   :class="execution.worker_outcome==='FAILED'&&(execution.attempt_count||0)>(execution.max_retries||0)?'border-light-error/40 bg-light-error-container/30 text-light-error':'border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant'">
                   <p class="font-medium">{{retryStateLabel(execution)}}</p>
