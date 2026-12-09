@@ -353,6 +353,7 @@ def register_workflow_agent_execution_routes(
         worker_id: str | None = None,
         event_type: str | None = None,
         actor_member_id: str | None = None,
+        workflow_run_id: str | None = None,
         since: str | None = None,
         until: str | None = None,
         authorization: str = Header(None),
@@ -364,7 +365,8 @@ def register_workflow_agent_execution_routes(
         if offset < 0:
             raise HTTPException(422, "offset must be non-negative")
         for value, field in ((worker_id, "worker_id"), (event_type, "event_type"),
-                             (actor_member_id, "actor_member_id")):
+                             (actor_member_id, "actor_member_id"),
+                             (workflow_run_id, "workflow_run_id")):
             if value is not None and (not value.strip() or len(value) > 160):
                 raise HTTPException(422, f"{field} is invalid")
         def _parse_bound(value, field):
@@ -446,6 +448,8 @@ def register_workflow_agent_execution_routes(
             if event_type and row.get("event_type") != event_type:
                 continue
             if actor_member_id and row.get("actor_member_id") != actor_member_id:
+                continue
+            if workflow_run_id and row.get("workflow_run_id") != workflow_run_id:
                 continue
             try:
                 created = datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00"))
