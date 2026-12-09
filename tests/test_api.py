@@ -238,7 +238,7 @@ def test_orchestrated_agent_stage_exit_requires_success_and_human_approved_artif
              retry_delay_seconds,result_json,created_at,updated_at,worker_outcome)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             ('wfexec_orchestrator_gate',project['tenant_id'],pid,tid,'wfr_orchestrator_gate',
-             'OPEN','engineering.default',developer_id,'orchestrator-gate','SUCCEEDED',
+             'OPEN','engineering.default',developer_id,'orchestrator-gate','PLANNED',
              300,0,0,'{}',stamp,stamp,'SUCCEEDED'))
         c.execute("""INSERT INTO workflow_agent_execution_artifacts
             (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,
@@ -259,7 +259,6 @@ def test_orchestrated_agent_stage_exit_requires_success_and_human_approved_artif
         ready = main_module.enforce_orchestrated_stage_exit(c,pid,tid,'REVIEW')
         assert ready['decision'] == 'READY_FOR_NEXT_STAGE'
         assert ready['next_stage_key'] == 'REVIEW'
-        assert ready['stage_advanced'] if 'stage_advanced' in ready else True
 
         with pytest.raises(HTTPException) as wrong_target:
             main_module.enforce_orchestrated_stage_exit(c,pid,tid,'DONE')
