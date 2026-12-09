@@ -229,69 +229,83 @@ def register_workflow_agent_execution_routes(
             raise HTTPException(422, "days must be one of 7, 30, or 90")
         if worker_id and (len(worker_id) > 128 or not worker_id.startswith("wkr_")):
             raise HTTPException(422, "worker_id is invalid")
+        stamp = _stamp()
+        try:
+            now_dt = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+            if now_dt.tzinfo is None:
+                now_dt = now_dt.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            now_dt = datetime.now(timezone.utc)
+        cutoff = (now_dt - timedelta(days=days)).isoformat()
         with conn() as c:
             project = _project_context(c, project_id, current)
             clauses = [
                 "tenant_id=?", "project_id=?", "worker_id IS NOT NULL",
                 "worker_outcome IN ('SUCCEEDED','FAILED')",
-                "worker_finished_at IS NOT NULL",
-                "worker_finished_at >= ?",
+                "worker_finished_at IS NOT NULL", "worker_finished_at >= ?",
             ]
-            args = [project["tenant_id"], project_id,
-                    (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()]
+            args = [project["tenant_id"], project_id, cutoff]
             if worker_id:
                 clauses.append("worker_id=?")
                 args.append(worker_id)
-            where = " AND ".join(clauses)
             rows = c.execute(
-                f"""SELECT worker_id,
-                           COUNT(*) AS total,
-                           SUM(CASE WHEN worker_outcome='SUCCEEDED' THEN 1 ELSE 0 END) AS succeeded,
-                           SUM(CASE WHEN worker_outcome='FAILED' THEN 1 ELSE 0 END) AS failed,
-                           AVG(CASE WHEN worker_started_at IS NOT NULL
-                                    AND worker_finished_at >= worker_started_at
-                                    THEN (julianday(worker_finished_at)-julianday(worker_started_at))*86400
-                               END) AS average_duration_seconds,
-                           MIN(worker_finished_at) AS first_finished_at,
-                           MAX(worker_finished_at) AS last_finished_at
-                    FROM workflow_agent_executions
-                    WHERE {where}
-                    GROUP BY worker_id
-                    ORDER BY total DESC,worker_id""",
+                f"""SELECT worker_id,worker_outcome,worker_started_at,worker_finished_at
+                    FROM workflow_agent_executions WHERE {" AND ".join(clauses)}
+                    ORDER BY worker_finished_at,worker_id""",
                 tuple(args),
             ).fetchall()
-            totals = c.execute(
-                f"""SELECT COUNT(*) AS total,
-                           SUM(CASE WHEN worker_outcome='SUCCEEDED' THEN 1 ELSE 0 END) AS succeeded,
-                           SUM(CASE WHEN worker_outcome='FAILED' THEN 1 ELSE 0 END) AS failed,
-                           AVG(CASE WHEN worker_started_at IS NOT NULL
-                                    AND worker_finished_at >= worker_started_at
-                                    THEN (julianday(worker_finished_at)-julianday(worker_started_at))*86400
-                               END) AS average_duration_seconds
-                    FROM workflow_agent_executions WHERE {where}""",
-                tuple(args),
-            ).fetchone()
-        def metric(row):
-            total = int(row["total"] or 0)
-            succeeded = int(row["succeeded"] or 0)
-            failed = int(row["failed"] or 0)
-            average = row["average_duration_seconds"]
+        grouped = {}
+        for row in rows:
+            key = row["worker_id"]
+            bucket = grouped.setdefault(key, {
+                "total": 0, "succeeded": 0, "failed": 0,
+                "durations": [], "finished": [],
+            })
+            bucket["total"] += 1
+            bucket["succeeded" if row["worker_outcome"] == "SUCCEEDED" else "failed"] += 1
+            bucket["finished"].append(row["worker_finished_at"])
+            if row["worker_started_at"]:
+                try:
+                    started = datetime.fromisoformat(str(row["worker_started_at"]).replace("Z", "+00:00"))
+                    finished = datetime.fromisoformat(str(row["worker_finished_at"]).replace("Z", "+00:00"))
+                    if started.tzinfo is None:
+                        started = started.replace(tzinfo=timezone.utc)
+                    if finished.tzinfo is None:
+                        finished = finished.replace(tzinfo=timezone.utc)
+                    elapsed = (finished - started).total_seconds()
+                    if elapsed >= 0:
+                        bucket["durations"].append(elapsed)
+                except (TypeError, ValueError):
+                    pass
+
+        def metric(bucket):
+            total = int(bucket["total"])
+            succeeded = int(bucket["succeeded"])
+            failed = int(bucket["failed"])
+            durations = bucket["durations"]
             return {
                 "total": total, "succeeded": succeeded, "failed": failed,
                 "success_rate": round(succeeded / total * 100, 1) if total else 0.0,
                 "failure_rate": round(failed / total * 100, 1) if total else 0.0,
-                "average_duration_seconds": round(float(average), 1) if average is not None else None,
+                "average_duration_seconds": round(sum(durations) / len(durations), 1) if durations else None,
             }
+
+        totals_bucket = {
+            "total": sum(item["total"] for item in grouped.values()),
+            "succeeded": sum(item["succeeded"] for item in grouped.values()),
+            "failed": sum(item["failed"] for item in grouped.values()),
+            "durations": [value for item in grouped.values() for value in item["durations"]],
+        }
         return {
             "project_id": project_id, "days": days, "worker_id": worker_id,
-            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "generated_at": now_dt.isoformat(),
             "metric_scope": "worker-reported terminal outcomes; each retry attempt is counted separately",
-            "totals": metric(totals),
+            "totals": metric(totals_bucket),
             "workers": [
-                {"worker_id": row["worker_id"], **metric(row),
-                 "first_finished_at": row["first_finished_at"],
-                 "last_finished_at": row["last_finished_at"]}
-                for row in rows
+                {"worker_id": key, **metric(bucket),
+                 "first_finished_at": min(bucket["finished"]) if bucket["finished"] else None,
+                 "last_finished_at": max(bucket["finished"]) if bucket["finished"] else None}
+                for key, bucket in sorted(grouped.items(), key=lambda pair: (-pair[1]["total"], pair[0]))
             ],
             "duration_note": "耗时仅使用 worker_started_at 至 worker_finished_at；缺少任一时间戳的执行不参与平均耗时计算。",
         }
