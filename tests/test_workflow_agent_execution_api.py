@@ -1917,7 +1917,7 @@ def test_unified_worker_audit_query_combines_sources_filters_and_redacts_secrets
     assert {item["event_type"] for item in result["items"]} == {
         "workflow.agent_execution.planned",
         "TOKEN_ROTATED", "workflow.agent_execution.retry_created",
-        "workflow.agent_execution.claimed",
+        "workflow.agent_execution.claimed", "STAGE_TRANSITIONED",
     }
     lifecycle = next(item for item in result["items"] if item["id"] == "life-1")
     worker_event = next(item for item in result["items"] if item["id"] == "worker-1")
