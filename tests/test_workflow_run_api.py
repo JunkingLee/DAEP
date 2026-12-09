@@ -627,6 +627,20 @@ def test_workflow_run_quality_groups_snapshot_profiles_workers_and_human_reviews
     assert workers["worker-b"]["succeeded"] == 1
     assert result["artifact_reviews"]["top_rejection_reasons"][0]["reason"] == "缺少异常场景说明"
     assert all("PLANNED" not in note or "不统计" in note for note in result["metric_notes"])
+    assert len(result["daily_trends"]) == 7
+    trend = next(item for item in result["daily_trends"] if item["date"] == "2026-12-08")
+    assert trend["runs_started"] == 1
+    assert trend["runs_completed"] == 1
+    assert trend["actual_executions"] == 2
+    assert trend["failed_executions"] == 1
+    assert trend["rework_executions"] == 1
+    assert trend["execution_failure_rate"] == 50.0
+    assert trend["artifact_reviews"] == 2
+    assert trend["artifacts_rejected"] == 1
+    assert trend["artifact_rejection_rate"] == 50.0
+    empty_day = next(item for item in result["daily_trends"] if item["date"] == "2026-12-09")
+    assert empty_day["execution_failure_rate"] is None
+    assert empty_day["artifact_rejection_rate"] is None
 
     current["tenant_id"] = "tenant-b"
     try:
