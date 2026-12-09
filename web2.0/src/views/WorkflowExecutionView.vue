@@ -233,6 +233,8 @@ const interventionReason=ref('');
 const advancingWorkflow=ref(false);
 const selected=ref<RunDetail|null>(null);
 const selectedExecutions=ref<AgentExecution[]>([]);
+const taskHistoryExecutions=ref<AgentExecution[]>([]);
+const loadingTaskHistory=ref(false);
 const executionEvents=ref<Record<string,AgentExecutionEvent[]>>({});
 const executionEventMeta=ref<Record<string,{total:number;has_more:boolean;offset:number}>>({});
 const loadingExecutionEvents=ref<Record<string,boolean>>({});
@@ -807,6 +809,24 @@ async function openRun(run:RunItem){
     }
     selected.value=detail;
     selectedExecutions.value=allExecutions;
+    taskHistoryExecutions.value=[];
+    loadingTaskHistory.value=true;
+    try{
+      const firstTaskPage=await api<{items:AgentExecution[];has_more:boolean;total:number}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions?task_id=${encodeURIComponent(run.task_id)}&limit=100&offset=0`);
+      const taskExecutions=[...(firstTaskPage.items||[])];
+      let taskOffset=taskExecutions.length;
+      let taskHasMore=firstTaskPage.has_more;
+      while(taskHasMore){
+        const page=await api<{items:AgentExecution[];has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions?task_id=${encodeURIComponent(run.task_id)}&limit=100&offset=${taskOffset}`);
+        taskExecutions.push(...(page.items||[]));
+        taskOffset+=page.items?.length||0;
+        taskHasMore=!!page.has_more&&!!page.items?.length;
+      }
+      taskHistoryExecutions.value=taskExecutions;
+    }catch(e){
+      taskHistoryExecutions.value=allExecutions;
+      showToast(e instanceof Error?e.message:'加载 Task 全部执行历史失败','error');
+    }finally{loadingTaskHistory.value=false;}
     selectedRunAuditEvents.value=runAudit.items||[];
     selectedRunAuditMeta.value={total:runAudit.total??(runAudit.items||[]).length,has_more:(runAudit.total??(runAudit.items||[]).length)>(runAudit.items||[]).length,offset:(runAudit.items||[]).length};
     executionEvents.value={};
@@ -855,7 +875,7 @@ async function loadMoreExecutionEvents(executionId:string){
   }catch(e){showToast(e instanceof Error?e.message:'加载后续执行事件失败','error');}
   finally{loadingExecutionEvents.value={...loadingExecutionEvents.value,[executionId]:false};}
 }
-watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
+watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];taskHistoryExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
 onMounted(load);
 </script>
 
@@ -1470,6 +1490,31 @@ onMounted(load);
             <div v-if="selectedRunAuditMeta.has_more" class="mt-3 flex justify-center">
               <button class="h-8 px-3 rounded border border-light-outline-variant text-xs" :disabled="loadingMoreRunAudit" @click="loadMoreRunAuditEvents">{{loadingMoreRunAudit?'正在加载…':'加载更多审计事件'}}</button>
             </div>
+          </div>
+          <div class="mt-5 border-t border-light-outline-variant pt-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-sm font-semibold">Task 全生命周期执行追溯</h3>
+              <span class="text-xs text-light-on-surface-variant">{{taskHistoryExecutions.length}} 条历史执行</span>
+            </div>
+            <p class="mt-1 text-xs text-light-on-surface-variant">跨越该 Task 的全部 Workflow Run 汇总执行记录与交付物审核结果。这里用于查看完整历史，不会把旧执行的失败或驳回状态折算成当前执行状态。</p>
+            <p v-if="loadingTaskHistory" class="py-3 text-xs text-light-on-surface-variant">正在汇总该 Task 的全部历史…</p>
+            <div v-else-if="taskHistoryExecutions.length" class="mt-3 space-y-2">
+              <article v-for="(item,index) in taskHistoryExecutions" :key="item.id" class="rounded-lg border border-light-outline-variant p-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <p class="text-xs font-semibold">第 {{taskHistoryExecutions.length-index}} 条 · {{stageName(item.stage_key)}} · {{item.profile_key}}</p>
+                  <span class="rounded-full bg-light-surface-container px-2 py-1 text-[10px]">{{item.worker_outcome==='SUCCEEDED'?'Worker 成功':item.worker_outcome==='FAILED'?'Worker 失败':item.status}}</span>
+                </div>
+                <p class="mt-1 break-all text-[10px] text-light-on-surface-variant">Run：{{item.workflow_run_id}} · Execution：{{item.id}}</p>
+                <p class="mt-1 text-[10px] text-light-on-surface-variant">创建：{{formatTime(item.created_at)}}<span v-if="item.retry_of_execution_id"> · 返工来源：{{item.retry_of_execution_id}}</span></p>
+                <div class="mt-2 flex flex-wrap gap-1">
+                  <span v-for="artifact in (item.artifacts||[])" :key="String(artifact.id)" class="rounded border border-light-outline-variant px-2 py-1 text-[10px]">
+                    {{artifact.title||artifact.artifact_key||artifact.id}} · {{artifact.review_status==='APPROVED'?'已批准':artifact.review_status==='REJECTED'?'已驳回':'待审核'}}
+                  </span>
+                  <span v-if="!(item.artifacts||[]).length" class="text-[10px] text-light-on-surface-variant">暂无 Artifact</span>
+                </div>
+              </article>
+            </div>
+            <p v-else class="py-3 text-xs text-light-on-surface-variant">该 Task 尚无 Agent 执行历史。</p>
           </div>
           <div class="mt-5 border-t border-light-outline-variant pt-4">
             <div class="flex items-center justify-between gap-2"><h3 class="text-sm font-semibold">关联 Agent 执行记录</h3><span class="text-xs text-light-on-surface-variant">{{selectedExecutions.length}} 条</span></div>
