@@ -69,6 +69,12 @@ interface WorkflowQuality {
   workers:Array<{key:string;label:string;reported:number;succeeded:number;failed:number;rework_attempts:number;success_rate:number;failure_rate:number;rework_rate:number;average_duration_seconds:number|null;duration_sample_count:number}>;
   artifact_reviews:{total:number;approved:number;rejected:number;pending:number;reviewed:number;rejection_rate:number;top_rejection_reasons:Array<{reason:string;count:number;stage_key:string}>};
   daily_trends:Array<{date:string;runs_started:number;runs_completed:number;actual_executions:number;failed_executions:number;rework_executions:number;artifact_reviews:number;artifacts_approved:number;artifacts_rejected:number;execution_failure_rate:number|null;artifact_rejection_rate:number|null}>;
+  traceability:{
+    execution_records:Array<{execution_id:string;workflow_run_id:string;task_id:string;task_title:string;stage_key:string;agent_profile:string;worker_id:string|null;status:string;worker_outcome:string|null;worker_started_at:string|null;worker_finished_at:string|null;retry_of_execution_id:string|null;is_actual_report:boolean}>;
+    execution_records_total:number;execution_records_truncated:boolean;
+    artifact_review_records:Array<{artifact_id:string;artifact_key:string;title:string;execution_id:string;workflow_run_id:string;task_id:string;task_title:string;stage_key:string;agent_profile:string;review_status:string;review_comment:string|null;reviewed_at:string|null}>;
+    artifact_review_records_total:number;artifact_review_records_truncated:boolean;
+  };
   metric_notes:string[];
 }
 interface RunDetail extends RunItem {
@@ -125,7 +131,8 @@ const workflowQuality=ref<WorkflowQuality>({
   summary:{total_runs:0,completed_runs:0,active_runs:0,cancelled_runs:0,reported_executions:0,failed_executions:0,rework_executions:0,execution_failure_rate:0,artifact_reviews:0,artifact_rejection_rate:0},
   workflow_structures:[],stage_quality:[],agent_profiles:[],workers:[],
   artifact_reviews:{total:0,approved:0,rejected:0,pending:0,reviewed:0,rejection_rate:0,top_rejection_reasons:[]},
-  metric_notes:[],daily_trends:[]
+  metric_notes:[],daily_trends:[],
+  traceability:{execution_records:[],execution_records_total:0,execution_records_truncated:false,artifact_review_records:[],artifact_review_records_total:0,artifact_review_records_truncated:false}
 });
 
 const recentQualityTrends=computed(()=>workflowQuality.value.daily_trends.slice(-14));
@@ -922,6 +929,43 @@ onMounted(load);
               </div>
             </div>
             <p v-else class="mt-2 text-[11px] text-light-on-surface-variant">当前窗口没有已记录的驳回意见。</p>
+          </div>
+          <div class="mt-4 border-t border-light-outline-variant pt-3">
+            <p class="text-[11px] font-medium">质量指标明细追溯</p>
+            <p class="mt-1 text-[10px] text-light-on-surface-variant">以下记录来自当前统计窗口内的 Workflow Run，可核对具体执行、返工链路及人工审核意见。</p>
+            <details class="mt-2 rounded-md border border-light-outline-variant p-2">
+              <summary class="cursor-pointer text-[11px] font-medium">实际执行记录（{{workflowQuality.traceability.execution_records_total}}）</summary>
+              <div class="mt-2 max-h-72 space-y-2 overflow-auto">
+                <article v-for="item in workflowQuality.traceability.execution_records" :key="item.execution_id" class="rounded bg-light-surface-container-low p-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-[11px] font-medium">{{item.task_title}} · {{item.stage_key}}</span>
+                    <span class="text-[10px] text-light-on-surface-variant">{{item.is_actual_report?'真实终态回报':'尚无真实终态回报'}}</span>
+                  </div>
+                  <p class="mt-1 break-all text-[10px] text-light-on-surface-variant">Execution {{item.execution_id}} · Run {{item.workflow_run_id}}</p>
+                  <p class="text-[10px] text-light-on-surface-variant">状态 {{item.status}} · Worker 回报 {{item.worker_outcome||'—'}} · Worker {{item.worker_id||'未分配'}}</p>
+                  <p class="text-[10px] text-light-on-surface-variant">Profile {{item.agent_profile||'—'}} · 完成 {{item.worker_finished_at?formatTime(item.worker_finished_at):'—'}}</p>
+                  <p v-if="item.retry_of_execution_id" class="text-[10px] text-light-on-surface-variant">返工来源 Execution：{{item.retry_of_execution_id}}</p>
+                </article>
+                <p v-if="!workflowQuality.traceability.execution_records.length" class="text-[10px] text-light-on-surface-variant">当前窗口暂无执行记录。</p>
+              </div>
+              <p v-if="workflowQuality.traceability.execution_records_truncated" class="mt-2 text-[10px] text-light-on-surface-variant">仅展示前 100 条，共 {{workflowQuality.traceability.execution_records_total}} 条。</p>
+            </details>
+            <details class="mt-2 rounded-md border border-light-outline-variant p-2">
+              <summary class="cursor-pointer text-[11px] font-medium">Artifact 人工审核记录（{{workflowQuality.traceability.artifact_review_records_total}}）</summary>
+              <div class="mt-2 max-h-72 space-y-2 overflow-auto">
+                <article v-for="item in workflowQuality.traceability.artifact_review_records" :key="item.artifact_id" class="rounded bg-light-surface-container-low p-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-[11px] font-medium">{{item.title||item.artifact_key}}</span>
+                    <span class="text-[10px] text-light-on-surface-variant">{{item.review_status}}</span>
+                  </div>
+                  <p class="mt-1 break-all text-[10px] text-light-on-surface-variant">Artifact {{item.artifact_id}} · Execution {{item.execution_id}}</p>
+                  <p class="text-[10px] text-light-on-surface-variant">{{item.task_title}} · {{item.stage_key}} · {{item.reviewed_at?formatTime(item.reviewed_at):'尚未审核'}}</p>
+                  <p v-if="item.review_comment" class="mt-1 whitespace-pre-wrap text-[10px] text-light-on-surface-variant">审核意见：{{item.review_comment}}</p>
+                </article>
+                <p v-if="!workflowQuality.traceability.artifact_review_records.length" class="text-[10px] text-light-on-surface-variant">当前窗口暂无 Artifact 记录。</p>
+              </div>
+              <p v-if="workflowQuality.traceability.artifact_review_records_truncated" class="mt-2 text-[10px] text-light-on-surface-variant">仅展示前 100 条，共 {{workflowQuality.traceability.artifact_review_records_total}} 条。</p>
+            </details>
           </div>
           <p v-for="note in workflowQuality.metric_notes" :key="note" class="mt-2 text-[10px] text-light-on-surface-variant">· {{note}}</p>
         </div>
