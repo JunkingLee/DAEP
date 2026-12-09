@@ -88,6 +88,20 @@ const projectExecutionMetrics = computed(()=>{
     })(),
   };
 });
+type IssueTraceSelection={kind:'task'|'profile';key:string;label:string};
+const selectedIssueTrace=ref<IssueTraceSelection|null>(null);
+const selectedIssueExecutions=computed(()=>{
+  const selection=selectedIssueTrace.value;
+  if(!selection)return [];
+  const cutoff=Date.now()-projectQualityRange.value*86400000;
+  return projectExecutions.value.filter(row=>!row.superseded_by_execution_id&&Date.parse(row.created_at)>=cutoff)
+    .filter(row=>selection.kind==='task'?row.task_id===selection.key:row.profile_key===selection.key)
+    .sort((x,y)=>y.created_at.localeCompare(x.created_at));
+});
+function openIssueTrace(title:string,key:string,label:string){
+  if(title.includes('Task'))selectedIssueTrace.value={kind:'task',key,label};
+  else if(title.includes('Agent Profile'))selectedIssueTrace.value={kind:'profile',key,label};
+}
 function formatExecutionDuration(seconds:number|null){
   if(seconds===null||!Number.isFinite(seconds))return '暂无样本';
   const minutes=Math.round(seconds/60);
@@ -356,11 +370,22 @@ async function submitLifecycle() {
             <div v-if="!group.items.length" class="mt-2 text-xs text-light-on-surface-variant">暂无数据</div>
             <div v-else class="mt-2 space-y-2">
               <div v-for="item in group.items" :key="item.key" class="flex items-center justify-between gap-3 text-[11px]">
-                <span class="min-w-0 truncate text-light-on-surface-variant" :title="item.label">{{item.label}}</span>
+                <button v-if="group.title.includes('Task')||group.title.includes('Agent Profile')" type="button" class="min-w-0 truncate text-left text-light-primary hover:underline" :title="'查看 '+item.label+' 的执行追溯'" @click="openIssueTrace(group.title,item.key,item.label)">{{item.label}} <span class="text-[10px] text-light-on-surface-variant">查看追溯</span></button>
+                <span v-else class="min-w-0 truncate text-light-on-surface-variant" :title="item.label">{{item.label}}</span>
                 <span class="shrink-0 tabular-nums">{{item.count}} 次 · 返工 {{item.rework}} · 失败 {{item.failed}}</span>
               </div>
             </div>
           </div>
+        </div>
+        <div v-if="selectedIssueTrace" class="rounded border border-light-primary/30 bg-light-surface-container-low p-4">
+          <div class="flex items-center justify-between gap-2"><div><h3 class="text-sm font-semibold">问题追溯 · {{selectedIssueTrace.label}}</h3><p class="text-[10px] text-light-on-surface-variant">{{selectedIssueTrace.kind==='task'?'Task':'Agent Profile'}} · {{selectedIssueExecutions.length}} 条有效执行</p></div><button type="button" class="text-xs text-light-primary" @click="selectedIssueTrace=null">收起</button></div>
+          <div v-if="!selectedIssueExecutions.length" class="mt-3 text-xs text-light-on-surface-variant">当前时间范围内没有可追溯记录。</div>
+          <div v-else class="mt-3 space-y-3"><article v-for="execution in selectedIssueExecutions" :key="execution.id" class="rounded border border-light-outline-variant bg-light-surface-container-lowest p-3">
+            <div class="flex flex-wrap justify-between gap-2 text-[11px]"><span class="font-mono">{{execution.id}}</span><span class="text-light-on-surface-variant">{{execution.created_at}}</span></div>
+            <div class="mt-2 flex flex-wrap gap-3 text-[11px] text-light-on-surface-variant"><span>阶段：{{execution.stage_key}}</span><span>Worker：{{execution.worker_outcome||'暂无回报'}}</span><span>状态：{{execution.status}}</span><span v-if="execution.retry_of_execution_id">返工来源：{{execution.retry_of_execution_id}}</span></div>
+            <div v-if="execution.artifacts?.length" class="mt-2 space-y-1"><div v-for="artifact in execution.artifacts" :key="artifact.id" class="rounded bg-light-surface-container-low p-2 text-[11px]"><div class="flex justify-between gap-2"><span>{{artifact.title||artifact.id}}</span><span>{{artifact.review_status||'PENDING'}}</span></div><p v-if="artifact.review_comment" class="mt-1 text-light-on-surface-variant break-words">审核意见：{{artifact.review_comment}}</p></div></div>
+            <p v-else class="mt-2 text-[10px] text-light-on-surface-variant">该执行尚无 Artifact 记录。</p>
+          </article></div>
         </div>
         <div v-if="projectExecutionMetrics.rejectionReasons.length" class="rounded border border-light-outline-variant p-3">
           <h3 class="text-xs font-semibold text-light-on-surface">高频 Artifact 驳回意见 · Top 5</h3>
