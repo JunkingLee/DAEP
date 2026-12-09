@@ -1682,6 +1682,61 @@ def test_worker_token_rotation_revocation_maintenance_and_health():
     )
     assert revoked["status"] == "REVOKED"
     assert revoked["active_leases_preserved"] is True
+def test_worker_metrics_count_only_actual_worker_outcomes_and_average_real_duration():
+    from dataclasses import replace
+
+    c = _setup()
+    base = _plan()
+    success_plan = replace(base, idempotency_key="metrics-success")
+    failed_plan = replace(base, idempotency_key="metrics-failed")
+    planned_plan = replace(base, idempotency_key="metrics-planned")
+    success, _ = create_or_get_execution(c, success_plan, "2026-12-08T00:00:00+00:00")
+    failed, _ = create_or_get_execution(c, failed_plan, "2026-12-08T00:00:00+00:00")
+    planned, _ = create_or_get_execution(c, planned_plan, "2026-12-08T00:00:00+00:00")
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET worker_id='wkr_metrics',worker_outcome='SUCCEEDED',
+               worker_started_at='2026-12-08T00:00:00+00:00',
+               worker_finished_at='2026-12-08T00:01:00+00:00'
+           WHERE id=?""",
+        (success["id"],),
+    )
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET worker_id='wkr_metrics',worker_outcome='FAILED',
+               worker_started_at='2026-12-08T00:02:00+00:00',
+               worker_finished_at='2026-12-08T00:02:30+00:00'
+           WHERE id=?""",
+        (failed["id"],),
+    )
+    # A claimed or planned execution is not a completed outcome and must not enter the denominator.
+    c.execute(
+        """UPDATE workflow_agent_executions SET worker_id='wkr_metrics'
+           WHERE id=?""",
+        (planned["id"],),
+    )
+    c.commit()
+
+    metrics = _routes(c)[
+        "/api/v1/projects/{project_id}/workflow-workers/metrics"
+    ]
+    result = metrics("project-a", days=30, authorization="Bearer member")
+    assert result["totals"]["total"] == 2
+    assert result["totals"]["succeeded"] == 1
+    assert result["totals"]["failed"] == 1
+    assert result["totals"]["success_rate"] == 50.0
+    assert result["totals"]["failure_rate"] == 50.0
+    assert result["totals"]["average_duration_seconds"] == 45.0
+    assert result["workers"][0]["worker_id"] == "wkr_metrics"
+    assert result["metric_scope"].startswith("worker-reported terminal outcomes")
+
+    filtered = metrics("project-a", days=7, worker_id="wkr_metrics", authorization="Bearer member")
+    assert filtered["totals"]["total"] == 2
+    with pytest.raises(HTTPException) as invalid_days:
+        metrics("project-a", days=14, authorization="Bearer member")
+    assert invalid_days.value.status_code == 422
+
+
 def test_worker_heartbeat_history_is_sampled_and_project_scoped():
     c = _setup()
     app = FakeApp()
