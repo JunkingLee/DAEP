@@ -1679,9 +1679,8 @@ def test_worker_token_rotation_revocation_maintenance_and_health():
     changed = maintenance(worker_id, {"enabled": True, "reason": "planned patch"},
                           authorization="Bearer member")
     assert changed["status"] == "MAINTENANCE"
-    with pytest.raises(HTTPException) as maintenance_resume:
-        maintenance(worker_id, {"enabled": False}, authorization="Bearer member")
-    assert maintenance_resume.value.status_code == 409
+    resumed_maintenance = maintenance(worker_id, {"enabled": False}, authorization="Bearer member")
+    assert resumed_maintenance["status"] == "ACTIVE"
     app.routes["/api/v1/workflow-workers/{worker_id}/resume"](
         worker_id, authorization="Bearer member"
     )
