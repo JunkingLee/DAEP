@@ -617,6 +617,54 @@ function executionEventDescription(event:AgentExecutionEvent){
   if(typeof p.outcome==='string')parts.push('结果：'+p.outcome);
   return parts.join(' · ');
 }
+function executionTimeline(execution:AgentExecution){
+  type TimelineItem={key:string;time:string;title:string;actor:string;description:string;kind:'execution'|'event'|'artifact'};
+  const items:TimelineItem[]=[{
+    key:'execution-created:'+execution.id,
+    time:execution.created_at,
+    title:'执行记录已创建（PLANNED 不代表 Agent 已运行）',
+    actor:'系统 / Orchestrator',
+    description:'执行计划进入队列；是否实际执行须以 Worker 领取及后续事件为准。',
+    kind:'execution'
+  }];
+  (executionEvents.value[execution.id]||[]).forEach((event,index)=>{
+    items.push({
+      key:'event:'+execution.id+':'+index+':'+event.event_type+':'+event.created_at,
+      time:event.created_at,
+      title:executionEventLabel(event),
+      actor:event.actor_type==='WORKER'?'Worker '+(event.worker_id||'未知'):(event.actor_member_id?'成员 '+event.actor_member_id:'成员 / 系统'),
+      description:executionEventDescription(event),
+      kind:'event'
+    });
+  });
+  (execution.artifacts||[]).forEach((artifact,index)=>{
+    const title=typeof artifact.title==='string'?artifact.title:'未命名交付物';
+    const artifactId=String(artifact.id||index);
+    if(typeof artifact.created_at==='string'){
+      items.push({
+        key:'artifact-created:'+artifactId,
+        time:artifact.created_at,
+        title:'Artifact 已提交：'+title,
+        actor:'Agent / Worker（提交来源以执行记录为准）',
+        description:typeof artifact.artifact_type==='string'?'类型：'+artifact.artifact_type:'',
+        kind:'artifact'
+      });
+    }
+    if(typeof artifact.reviewed_at==='string'){
+      const status=artifact.review_status==='APPROVED'?'人工审核通过':artifact.review_status==='REJECTED'?'人工审核驳回':'审核状态：'+String(artifact.review_status||'未知');
+      items.push({
+        key:'artifact-reviewed:'+artifactId,
+        time:artifact.reviewed_at,
+        title:status+'：'+title,
+        actor:typeof artifact.reviewed_by_member_id==='string'?'成员 '+artifact.reviewed_by_member_id:'审核成员未记录',
+        description:typeof artifact.review_comment==='string'?artifact.review_comment:'',
+        kind:'artifact'
+      });
+    }
+  });
+  return items.sort((a,b)=>new Date(a.time).getTime()-new Date(b.time).getTime());
+}
+
 async function assignIntervention(item:InterventionItem){
   if(!projectId.value||assigningExecutionId.value)return;
   assigningExecutionId.value=item.execution_id;
@@ -1429,24 +1477,23 @@ onMounted(load);
                     </button>
                   </div>
                 </div>
-                <div v-if="executionEvents[execution.id]?.length" class="mt-3 border-t border-light-outline-variant pt-3">
-                  <div class="flex items-center justify-between gap-2 mb-2">
-                    <p class="text-xs font-medium">执行与人工决策记录</p>
-                    <span class="text-[10px] text-light-on-surface-variant">已加载 {{executionEvents[execution.id].length}} / {{executionEventMeta[execution.id]?.total||executionEvents[execution.id].length}} 条</span>
+                <div class="mt-3 border-t border-light-outline-variant pt-3">
+                  <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <p class="text-xs font-medium">执行全链路时间线</p>
+                    <span class="text-[10px] text-light-on-surface-variant">事件已加载 {{executionEvents[execution.id]?.length||0}} / {{executionEventMeta[execution.id]?.total||0}} 条 · Artifact 时间取自交付物记录</span>
                   </div>
-                  <div class="space-y-2">
-                    <div v-for="event in executionEvents[execution.id]" :key="event.event_type+event.created_at" class="flex gap-2 text-[11px]">
-                      <span class="mt-1 w-1.5 h-1.5 shrink-0 rounded-full bg-light-primary"></span>
-                      <div class="min-w-0">
-                        <p class="font-medium">{{executionEventLabel(event)}}</p>
-                        <p class="text-light-on-surface-variant">{{formatTime(event.created_at)}} · {{event.actor_type==='WORKER'?'Worker '+(event.worker_id||''):'成员 '+(event.actor_member_id||'系统')}}</p>
-                        <p v-if="executionEventDescription(event)" class="mt-0.5 text-light-on-surface-variant break-words">{{executionEventDescription(event)}}</p>
-                      </div>
+                  <div class="relative ml-1 space-y-3 border-l border-light-outline-variant pl-4">
+                    <div v-for="item in executionTimeline(execution)" :key="item.key" class="relative min-w-0">
+                      <span class="absolute -left-[21px] top-1 h-2.5 w-2.5 rounded-full border-2 border-light-surface" :class="item.kind==='artifact'?'bg-light-tertiary':item.kind==='execution'?'bg-light-secondary':'bg-light-primary'"></span>
+                      <p class="text-[11px] font-medium">{{item.title}}</p>
+                      <p class="text-[10px] text-light-on-surface-variant">{{formatTime(item.time)}} · {{item.actor}}</p>
+                      <p v-if="item.description" class="mt-0.5 break-words text-[10px] text-light-on-surface-variant">{{item.description}}</p>
                     </div>
                   </div>
-                  <div v-if="executionEventMeta[execution.id]?.has_more" class="mt-2">
+                  <div v-if="executionEventMeta[execution.id]?.has_more" class="mt-3">
                     <button class="h-7 px-2 rounded border border-light-outline-variant text-[11px]" :disabled="!!loadingExecutionEvents[execution.id]" @click="loadMoreExecutionEvents(execution.id)">{{loadingExecutionEvents[execution.id]?'正在加载…':'加载后续执行事件'}}</button>
                   </div>
+                  <p v-if="executionEventMeta[execution.id]?.has_more" class="mt-1 text-[10px] text-light-on-surface-variant">当前时间线包含已加载事件和当前 Execution 的 Artifact 记录；加载更多后，事件节点会补充到时间线并重新排序。</p>
                 </div>
                 <div v-if="execution.artifacts?.length" class="mt-3 border-t border-light-outline-variant pt-3">
                   <p class="text-xs font-medium mb-2">Agent 提交的交付物（{{execution.artifacts.length}}）</p>
