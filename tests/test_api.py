@@ -1359,6 +1359,10 @@ def test_rc16_work_package_result_requires_artifact_and_parent_approval_gate():
     reported=client.post(f'/api/v1/tasks/{child}/work-result',headers=rh,json={
         'outcome':'COMPLETE','summary':'Implementation and tests finished','idempotency_key':'result-1'})
     assert reported.status_code==200 and reported.json()['status']=='REVIEW'
+    with main_module.conn() as c:
+        child_run=c.execute("SELECT current_stage_key FROM workflow_runs WHERE project_id=? AND task_id=?",
+                             (pid,child)).fetchone()
+        assert child_run and child_run['current_stage_key']=='REVIEW'
     replay=client.post(f'/api/v1/tasks/{child}/work-result',headers=rh,json={
         'outcome':'COMPLETE','summary':'Implementation and tests finished','idempotency_key':'result-1'})
     assert replay.status_code==200 and replay.json()['idempotent_replay'] is True
@@ -1371,6 +1375,10 @@ def test_rc16_work_package_result_requires_artifact_and_parent_approval_gate():
     parent_detail=client.get(f'/api/v1/tasks/{parent_id}',headers=ADMIN).json()
     assert parent_detail['status']=='IN_PROGRESS' and parent_detail['progress']==90
     assert client.post(f'/api/v1/tasks/{parent_id}/progress',headers=owner_headers,json={'progress':100,'note':'All work packages approved'}).status_code==200
+    with main_module.conn() as c:
+        parent_run=c.execute("SELECT current_stage_key FROM workflow_runs WHERE project_id=? AND task_id=?",
+                              (pid,parent_id)).fetchone()
+        assert parent_run and parent_run['current_stage_key']=='REVIEW'
     parent_approved=client.post(f'/api/v1/tasks/{parent_id}/review',headers=ADMIN,json={'decision':'APPROVE'})
     assert parent_approved.status_code==200 and parent_approved.json()['status']=='DONE'
     summary=client.get(f'/api/v1/tasks/{parent_id}/work-summary',headers=ADMIN).json()
