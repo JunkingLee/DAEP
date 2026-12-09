@@ -774,10 +774,16 @@ def task_execution_acceptance_blockers(c, *, tenant_id: str, project_id: str,
             reasons.append("NO_ARTIFACTS")
         pending = [item["id"] for item in artifacts if item["review_status"] == "PENDING"]
         rejected = [item["id"] for item in artifacts if item["review_status"] == "REJECTED"]
+        unknown_review = [
+            item["id"] for item in artifacts
+            if item["review_status"] not in ("PENDING", "APPROVED", "REJECTED")
+        ]
         if pending:
             reasons.append("ARTIFACTS_PENDING_REVIEW")
         if rejected:
             reasons.append("ARTIFACTS_REJECTED")
+        if unknown_review:
+            reasons.append("ARTIFACT_REVIEW_STATUS_UNKNOWN")
         if reasons:
             blockers.append({
                 "execution_id": execution["id"],
@@ -786,6 +792,7 @@ def task_execution_acceptance_blockers(c, *, tenant_id: str, project_id: str,
                 "reasons": reasons,
                 "pending_artifact_ids": pending,
                 "rejected_artifact_ids": rejected,
+                "unknown_review_artifact_ids": unknown_review,
             })
     return blockers
 
