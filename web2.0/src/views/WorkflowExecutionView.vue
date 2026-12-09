@@ -1401,7 +1401,7 @@ onMounted(load);
             <p class="mt-2 text-[10px] text-light-on-surface-variant">推进会重新计算决策，并通过现有 Task 阶段门禁、权限检查和审计事务；不会自动启动未接入的 Agent 或脚本运行时。</p>
           </div>
           <div class="mt-5 p-3 rounded-lg bg-light-surface-container-low"><p class="text-xs font-semibold mb-2">Workflow 阶段快照</p><div class="flex flex-wrap gap-2"><span v-for="stage in selected.workflow_snapshot" :key="String(stage.key)" class="text-[11px] px-2 py-1 rounded border border-light-outline-variant">{{stage.name}} <span class="text-light-on-surface-variant">({{stage.key}})</span></span></div></div>
-          <p class="text-[11px] text-light-on-surface-variant mt-3">Agent 节点执行记录独立展示于任务详情；Dry Run 不代表真实 Agent 已执行。</p>
+          <p class="text-[11px] text-light-on-surface-variant mt-3">Agent 节点执行记录独立展示于任务详情；只有配置并成功连接外部 Agent Runtime 后才会执行，Worker 回报成功仍须经过交付物人工审核，不代表业务验收完成。</p>
         </template>
         <div v-else class="h-full min-h-56 flex items-center justify-center text-center text-sm text-light-on-surface-variant">选择左侧执行实例，查看阶段流转和审核轨迹。</div>
       </section>
