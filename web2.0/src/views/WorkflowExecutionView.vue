@@ -35,6 +35,11 @@ interface WorkerInstance {
   id:string; project_id:string; name:string; status:'ACTIVE'|'DRAINING'|'OFFLINE'|'MAINTENANCE'|'REVOKED'; health?:'HEALTHY'|'STALE'|'UNKNOWN'|'ACTIVE'|'DRAINING'|'OFFLINE'|'MAINTENANCE'|'REVOKED';
   capabilities:string[]; max_concurrency:number; created_at:string; updated_at:string; last_seen_at:string|null;
 }
+interface WorkflowAlert {
+  id:string; type:string; severity:'HIGH'|'MEDIUM'|'LOW'; source:string; message:string;
+  detected_at:string; deadline_at:string|null; worker_id:string|null; execution_id:string|null;
+  workflow_run_id:string|null; task_id:string|null; requires_human_review:boolean;
+}
 interface AuditEvent {
   id:string; event_type:string; actor_type:'MEMBER'|'WORKER'; actor_member_id:string|null;
   worker_id:string|null; execution_id:string|null; workflow_run_id:string|null; task_id:string|null;
@@ -82,6 +87,11 @@ const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,st
 const runs=ref<RunItem[]>([]);
 const executionQueue=ref<ExecutionQueue>({as_of:'',worker_max_concurrency:5,alert_summary:{LEASE_EXPIRED:0,EXECUTION_TIMEOUT:0,HEARTBEAT_STALE:0,QUEUE_WAIT_LONG:0,total:0},alerts:[],summary:{queued:0,leased:0,delayed:0,expired:0,paused:0,failed:0,cancelled:0,total:0,active_workers:0},workers:[],queued_items:[],paused_items:[]});
 const workerInstances=ref<WorkerInstance[]>([]);
+const workflowAlerts=ref<WorkflowAlert[]>([]);
+const workflowAlertsTotal=ref(0);
+const workflowAlertType=ref('');
+const workflowAlertSeverity=ref('');
+const workflowAlertsLoading=ref(false);
 const auditEvents=ref<AuditEvent[]>([]);
 const auditTotal=ref(0);
 const auditWorkerFilter=ref('');
@@ -198,11 +208,35 @@ async function load(){
       api<{items:WorkerInstance[]}>(`/api/v1/projects/${projectId.value}/workflow-workers/list`).catch(()=>({items:[]})),
       api<WorkerMetrics>(`/api/v1/projects/${projectId.value}/workflow-workers/metrics?days=${workerMetricsDays.value}`).catch(()=>workerMetrics.value)
     ]);
-    summary.value=s;executionQueue.value=queue;await loadAudit();leaseRecoveries.value=recovery.items||[];runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
+    summary.value=s;executionQueue.value=queue;await Promise.all([loadAudit(),loadWorkflowAlerts()]);leaseRecoveries.value=recovery.items||[];runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
     interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];workerInstances.value=workers.items||[];workerMetrics.value=workerPerf;
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];}
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
   finally{loading.value=false;}
+}
+async function loadWorkflowAlerts(){
+  if(!projectId.value||workflowAlertsLoading.value)return;
+  workflowAlertsLoading.value=true;
+  try{
+    const qs=new URLSearchParams({limit:'100',offset:'0'});
+    if(workflowAlertType.value)qs.set('alert_type',workflowAlertType.value);
+    if(workflowAlertSeverity.value)qs.set('severity',workflowAlertSeverity.value);
+    const result=await api<{items:WorkflowAlert[];total:number}>(`/api/v1/projects/${projectId.value}/workflow-alerts?${qs.toString()}`);
+    workflowAlerts.value=result.items||[];workflowAlertsTotal.value=result.total||0;
+  }catch(e){showToast(e instanceof Error?e.message:'加载运行告警失败','error');}
+  finally{workflowAlertsLoading.value=false;}
+}
+function workflowAlertLabel(type:string){
+  const labels:Record<string,string>={
+    LEASE_EXPIRED:'执行租约过期',EXECUTION_TIMEOUT:'执行超时',
+    HEARTBEAT_STALE:'执行租约心跳滞后',QUEUE_WAIT_LONG:'执行排队过久',
+    LEASE_RECOVERY_REQUIRED:'等待确认旧 Runtime 已停止',
+    WORKER_HEARTBEAT_STALE:'Worker 实例心跳滞后'
+  };
+  return labels[type]||type;
+}
+async function openWorkflowAlert(alert:WorkflowAlert){
+  if(alert.workflow_run_id)await openQueueRun(alert.workflow_run_id);
 }
 async function loadAudit(){
   if(!projectId.value||auditLoading.value)return;
@@ -580,22 +614,44 @@ onMounted(load);
         <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">已取消</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.cancelled}}</p></div>
         <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">持有有效租约的 Worker</p><p class="text-xl font-semibold tabular-nums mt-1">{{executionQueue.summary.active_workers}}</p></div>
       </div>
-      <div v-if="executionQueue.alert_summary.total" class="border-t border-light-outline-variant p-4">
+      <div class="border-t border-light-outline-variant p-4">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <p class="text-xs font-medium">运行告警</p>
-          <span class="text-xs text-light-on-surface-variant">{{executionQueue.alert_summary.total}} 项 · 只读提示，不会自动修改执行状态</span>
+          <div><p class="text-xs font-medium">运行异常告警中心</p><p class="text-[11px] text-light-on-surface-variant mt-1">汇总执行队列、租约恢复和 Worker 实例心跳异常；告警实时推导，不是持久化工单。</p></div>
+          <span class="text-xs text-light-on-surface-variant">{{workflowAlertsTotal}} 项 · 只读跟踪</span>
         </div>
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-          <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">租约过期</p><p class="text-lg font-semibold tabular-nums">{{executionQueue.alert_summary.LEASE_EXPIRED}}</p></div>
-          <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">执行超时</p><p class="text-lg font-semibold tabular-nums">{{executionQueue.alert_summary.EXECUTION_TIMEOUT}}</p></div>
-          <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">心跳滞后</p><p class="text-lg font-semibold tabular-nums">{{executionQueue.alert_summary.HEARTBEAT_STALE}}</p></div>
-          <div class="rounded-lg bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">排队过久</p><p class="text-lg font-semibold tabular-nums">{{executionQueue.alert_summary.QUEUE_WAIT_LONG}}</p></div>
+        <div class="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 mb-3">
+          <select v-model="workflowAlertType" class="h-8 min-w-0 rounded border border-light-outline-variant bg-light-surface px-2 text-[11px]">
+            <option value="">全部告警类型</option>
+            <option value="LEASE_EXPIRED">执行租约过期</option>
+            <option value="EXECUTION_TIMEOUT">执行超时</option>
+            <option value="HEARTBEAT_STALE">执行租约心跳滞后</option>
+            <option value="QUEUE_WAIT_LONG">执行排队过久</option>
+            <option value="LEASE_RECOVERY_REQUIRED">等待确认 Runtime 停止</option>
+            <option value="WORKER_HEARTBEAT_STALE">Worker 实例心跳滞后</option>
+          </select>
+          <select v-model="workflowAlertSeverity" class="h-8 min-w-0 rounded border border-light-outline-variant bg-light-surface px-2 text-[11px]">
+            <option value="">全部优先级</option><option value="HIGH">高优先级</option><option value="MEDIUM">提醒</option><option value="LOW">低优先级</option>
+          </select>
+          <button class="h-8 rounded border border-light-outline-variant px-3 text-[11px] disabled:opacity-50" :disabled="workflowAlertsLoading" @click="loadWorkflowAlerts">{{workflowAlertsLoading?'查询中…':'刷新告警'}}</button>
         </div>
-        <div class="space-y-2">
-          <button v-for="alert in executionQueue.alerts" :key="alert.execution_id+alert.type" class="w-full text-left rounded-lg border border-light-outline-variant p-3 hover:bg-light-surface-container-low" @click="openQueueRun(alert.workflow_run_id)">
-            <div class="flex flex-wrap items-center justify-between gap-2"><span class="text-xs font-medium">{{alert.message}}</span><span class="text-[10px] text-light-on-surface-variant">{{alert.severity==='HIGH'?'高优先级':'提醒'}}</span></div>
-            <p class="text-[11px] text-light-on-surface-variant mt-1">Task {{alert.task_id}} · {{alert.worker_id||'尚未分配 Worker'}} · 截止 {{formatTime(alert.deadline_at)}}</p>
-          </button>
+        <div v-if="!workflowAlerts.length" class="rounded-lg bg-light-surface-container-low p-3 text-xs text-light-on-surface-variant">当前没有匹配的运行告警。</div>
+        <div v-else class="space-y-2">
+          <article v-for="alert in workflowAlerts" :key="alert.id" class="rounded-lg border border-light-outline-variant p-3">
+            <button v-if="alert.workflow_run_id" class="w-full text-left hover:text-light-primary" @click="openWorkflowAlert(alert)">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-medium">{{alert.message}}</span>
+                <span class="text-[10px] text-light-on-surface-variant">{{alert.severity==='HIGH'?'高优先级':alert.severity==='MEDIUM'?'提醒':'低优先级'}}</span>
+              </div>
+              <p class="mt-1 text-[10px] text-light-on-surface-variant">{{workflowAlertLabel(alert.type)}} · {{formatTime(alert.detected_at)}}</p>
+              <p class="mt-1 break-all text-[10px] text-light-on-surface-variant">Worker {{alert.worker_id||'未分配'}} · Task {{alert.task_id||'—'}} · Execution {{alert.execution_id||'—'}} · Run {{alert.workflow_run_id}}</p>
+            </button>
+            <div v-else>
+              <div class="flex flex-wrap items-center justify-between gap-2"><span class="text-xs font-medium">{{alert.message}}</span><span class="text-[10px] text-light-on-surface-variant">{{alert.severity==='HIGH'?'高优先级':'提醒'}}</span></div>
+              <p class="mt-1 text-[10px] text-light-on-surface-variant">{{workflowAlertLabel(alert.type)}} · {{formatTime(alert.detected_at)}}</p>
+              <p class="mt-1 break-all text-[10px] text-light-on-surface-variant">Worker {{alert.worker_id||'—'}} · 尚无关联 Execution</p>
+            </div>
+            <p v-if="alert.type==='LEASE_RECOVERY_REQUIRED'||alert.type==='WORKER_HEARTBEAT_STALE'" class="mt-2 text-[10px] text-light-on-surface-variant">需要人工检查外部 Runtime；心跳或租约状态不能证明进程已停止。</p>
+          </article>
         </div>
       </div>
       <div v-if="leaseRecoveries.length" class="border-t border-light-outline-variant p-4">
