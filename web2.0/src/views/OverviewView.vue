@@ -23,13 +23,15 @@ type ProjectExecution = {
   artifacts:Array<{id:string;title?:string;review_status?:string;review_comment?:string}>;
 };
 const projectExecutions = ref<ProjectExecution[]>([]);
+const projectQualityRange = ref<7|30|90>(30);
 const loadingProjectExecutions = ref(false);
 const projectExecutionError = ref('');
 let projectExecutionRequest = 0;
 const taskTitleById = computed(()=>new Map(appState.tasks.map(task=>[task.id,task.title])));
 const requirementTitleById = computed(()=>new Map(appState.requirements.map(req=>[req.id,req.title])));
 const projectExecutionMetrics = computed(()=>{
-  const rows=projectExecutions.value;
+  const cutoff=Date.now()-projectQualityRange.value*86400000;
+  const rows=projectExecutions.value.filter(row=>{const t=Date.parse(row.created_at);return Number.isFinite(t)&&t>=cutoff;});
   const current=rows.filter(row=>!row.superseded_by_execution_id);
   const artifacts=rows.flatMap(row=>row.artifacts||[]);
   const approved=artifacts.filter(a=>a.review_status==='APPROVED').length;
@@ -48,7 +50,7 @@ const projectExecutionMetrics = computed(()=>{
     const reason=(artifact.review_comment||'').trim()||'未填写驳回原因';
     rejectionMap.set(reason,(rejectionMap.get(reason)||0)+1);
   }
-  const aggregate=(keyOf:(row:ProjectExecution)=>string,labelOf:(key:string)=>string)=>{
+  const aggregate=(keyOf:(row:ProjectExecution)=>string,labelOf:(key:string)=>string,sortByIssues=false)=>{
     const map=new Map<string,{key:string,label:string,count:number,rework:number,failed:number,approved:number,rejected:number,pending:number}>();
     for(const row of current){
       const key=keyOf(row)||'未归类';
@@ -63,7 +65,7 @@ const projectExecutionMetrics = computed(()=>{
       }
       map.set(key,value);
     }
-    return [...map.values()].sort((a,b)=>b.count-a.count).slice(0,6);
+    return [...map.values()].sort((a,b)=>sortByIssues?(b.rework+b.failed-a.rework-a.failed)||b.count-a.count:b.count-a.count).slice(0,6);
   };
   return {
     total:current.length, rework:current.filter(row=>!!row.retry_of_execution_id).length,
@@ -72,10 +74,17 @@ const projectExecutionMetrics = computed(()=>{
     averageDuration:durations.length?durations.reduce((a,b)=>a+b,0)/durations.length:null,
     durationSamples:durations.length,
     byRequirement:aggregate(row=>appState.tasks.find(task=>task.id===row.task_id)?.requirement_id||'未关联需求',key=>requirementTitleById.value.get(key)||key),
-    byTask:aggregate(row=>row.task_id,key=>taskTitleById.value.get(key)||key),
-    byProfile:aggregate(row=>row.profile_key,key=>key),
+    byTask:aggregate(row=>row.task_id,key=>taskTitleById.value.get(key)||key,true),
+    byProfile:aggregate(row=>row.profile_key,key=>key,true),
     byWorkflow:aggregate(row=>row.workflow_run_id,key=>key),
     rejectionReasons:[...rejectionMap.entries()].map(([reason,count])=>({reason,count})).sort((a,b)=>b.count-a.count).slice(0,5),
+    trend:(()=>{
+      const count=projectQualityRange.value===7?7:projectQualityRange.value===30?14:30;
+      const days=new Map<string,{date:string;executions:number;rework:number;failed:number}>();
+      for(let i=count-1;i>=0;i--){const date=new Date(Date.now()-i*86400000).toISOString().slice(0,10);days.set(date,{date,executions:0,rework:0,failed:0});}
+      for(const row of current){const item=days.get(row.created_at.slice(0,10));if(!item)continue;item.executions++;if(row.retry_of_execution_id)item.rework++;if(row.worker_outcome==='FAILED'||row.status==='FAILED')item.failed++;}
+      return [...days.values()];
+    })(),
   };
 });
 function formatExecutionDuration(seconds:number|null){
@@ -334,14 +343,14 @@ async function submitLifecycle() {
       <div v-if="projectExecutionError" class="rounded border border-light-error/30 bg-light-error-container/30 p-3 text-xs text-light-error">{{projectExecutionError}}</div>
       <div v-else-if="!loadingProjectExecutions&&!projectExecutions.length" class="rounded bg-light-surface-container-low p-4 text-sm text-light-on-surface-variant">当前项目暂无 Agent Execution 记录。配置并运行 Workflow 后，这里会展示跨 Run 的交付质量与返工数据。</div>
       <template v-else-if="projectExecutions.length">
-        <div class="grid grid-cols-2 xl:grid-cols-4 gap-3">
+        <div class="flex flex-wrap items-center justify-between gap-3 rounded bg-light-surface-container-low p-3"><div><p class="text-xs font-medium text-light-on-surface">统计时间范围</p><p class="text-[10px] text-light-on-surface-variant mt-1">执行按创建日期归档；趋势展示执行、返工与失败数量。</p></div><div class="flex gap-1 rounded border border-light-outline-variant bg-light-surface-container-lowest p-1"><button v-for="days in [7,30,90] as const" :key="days" type="button" class="px-3 py-1.5 rounded text-xs" :class="projectQualityRange===days?'bg-light-primary text-light-on-primary':'text-light-on-surface-variant'" @click="projectQualityRange=days">{{days}} 天</button></div></div><div class="grid grid-cols-2 xl:grid-cols-4 gap-3">
           <div class="rounded bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">有效执行次数</p><p class="mt-1 text-[23px] font-semibold tabular-nums">{{projectExecutionMetrics.total}}</p><p class="text-[10px] text-light-on-surface-variant">Worker 成功回报 {{projectExecutionMetrics.completed}} · 失败 {{projectExecutionMetrics.failed}}</p></div>
           <div class="rounded bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">返工执行次数</p><p class="mt-1 text-[23px] font-semibold tabular-nums">{{projectExecutionMetrics.rework}}</p><p class="text-[10px] text-light-on-surface-variant">按 retry parent 关联统计</p></div>
           <div class="rounded bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">Artifact 人工审核通过率</p><p class="mt-1 text-[23px] font-semibold tabular-nums">{{projectExecutionMetrics.approvalRate===null?'—':projectExecutionMetrics.approvalRate.toFixed(1)+'%'}}</p><p class="text-[10px] text-light-on-surface-variant">{{projectExecutionMetrics.approved}} 通过 · {{projectExecutionMetrics.rejected}} 驳回 · {{projectExecutionMetrics.pending}} 待审</p></div>
           <div class="rounded bg-light-surface-container-low p-3"><p class="text-[11px] text-light-on-surface-variant">平均执行周期</p><p class="mt-1 text-[23px] font-semibold tabular-nums">{{formatExecutionDuration(projectExecutionMetrics.averageDuration)}}</p><p class="text-[10px] text-light-on-surface-variant">{{projectExecutionMetrics.durationSamples}} 条有创建与完成时间的记录</p></div>
         </div>
-        <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          <div v-for="group in [{title:'按需求',items:projectExecutionMetrics.byRequirement},{title:'按 Task',items:projectExecutionMetrics.byTask},{title:'按 Agent Profile',items:projectExecutionMetrics.byProfile},{title:'按 Workflow Run',items:projectExecutionMetrics.byWorkflow}]" :key="group.title" class="rounded border border-light-outline-variant p-3">
+        <div class="rounded border border-light-outline-variant p-3"><h3 class="text-xs font-semibold text-light-on-surface">交付质量趋势 · 按日（执行 / 返工 / 失败）</h3><div class="mt-3 space-y-2"><div v-for="item in projectExecutionMetrics.trend" :key="item.date" class="grid grid-cols-[56px_1fr_115px] items-center gap-2 text-[10px]"><span class="text-light-on-surface-variant tabular-nums">{{item.date.slice(5)}}</span><div class="h-2 rounded bg-light-surface-container-low overflow-hidden flex"><div class="bg-light-primary" :style="{width:(item.executions/Math.max(1,...projectExecutionMetrics.trend.map(x=>x.executions))*100)+'%'}"></div><div class="bg-amber-500" :style="{width:(item.rework/Math.max(1,...projectExecutionMetrics.trend.map(x=>x.executions))*100)+'%'}"></div><div class="bg-light-error" :style="{width:(item.failed/Math.max(1,...projectExecutionMetrics.trend.map(x=>x.executions))*100)+'%'}"></div></div><span class="text-right text-light-on-surface-variant tabular-nums">{{item.executions}} / {{item.rework}} / {{item.failed}}</span></div></div><p class="mt-2 text-[10px] text-light-on-surface-variant">口径：按 Execution 创建日期；Worker 失败不代表 Artifact 审核驳回。</p></div><div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+          <div v-for="group in [{title:'按需求',items:projectExecutionMetrics.byRequirement},{title:'返工 / 失败较多的 Task',items:projectExecutionMetrics.byTask},{title:'问题较多的 Agent Profile',items:projectExecutionMetrics.byProfile},{title:'按 Workflow Run',items:projectExecutionMetrics.byWorkflow}]" :key="group.title" class="rounded border border-light-outline-variant p-3">
             <h3 class="text-xs font-semibold text-light-on-surface">{{group.title}} · Top 6</h3>
             <div v-if="!group.items.length" class="mt-2 text-xs text-light-on-surface-variant">暂无数据</div>
             <div v-else class="mt-2 space-y-2">
@@ -360,7 +369,7 @@ async function submitLifecycle() {
             </div>
           </div>
         </div>
-        <p class="text-[10px] text-light-on-surface-variant">统计说明：已排除被后续执行取代的 Execution；通过率仅以已审核 Artifact（通过 + 驳回）为分母，待审核单独展示。平均执行周期按记录创建至 Worker 完成回报计算，包含排队时间，不代表纯 Runtime 运行时长。</p>
+        <p class="text-[10px] text-light-on-surface-variant">统计说明：执行指标按所选时间范围内的创建日期过滤，并排除被后续执行取代的记录；Task / Agent Profile 排名按返工数 + 失败数排序。通过率仅以已审核 Artifact（通过 + 驳回）为分母，待审核单独展示。平均执行周期按记录创建至 Worker 完成回报计算，包含排队时间，不代表纯 Runtime 运行时长。</p>
       </template>
     </section>
 
