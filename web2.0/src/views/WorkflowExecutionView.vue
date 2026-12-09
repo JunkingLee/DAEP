@@ -643,7 +643,7 @@ function executionTimeline(execution:AgentExecution){
     description:'执行计划进入队列；是否实际执行须以 Worker 领取及后续事件为准。',
     kind:'execution'
   }];
-  (executionEvents.value[execution.id]||[]).forEach((event,index)=>{
+  (executionEvents.value[execution.id]||[]).forEach(event=>{
     items.push({
       key:'event:'+execution.id+':'+executionEventSignature(event),
       time:event.created_at,
