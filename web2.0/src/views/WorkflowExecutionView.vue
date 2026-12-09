@@ -619,6 +619,9 @@ function executionEventLabel(event:AgentExecutionEvent){
   };
   return labels[event.event_type]||event.event_type;
 }
+function executionEventSignature(event:{event_type:string;actor_type:string;actor_member_id?:string|null;worker_id?:string|null;created_at:string;payload?:Record<string,unknown>}){
+  return [event.event_type,event.created_at,event.actor_type,event.actor_member_id||'',event.worker_id||'',JSON.stringify(event.payload||{})].join('|');
+}
 function executionEventDescription(event:AgentExecutionEvent){
   const p=event.payload||{};
   const parts:string[]=[];
@@ -642,7 +645,7 @@ function executionTimeline(execution:AgentExecution){
   }];
   (executionEvents.value[execution.id]||[]).forEach((event,index)=>{
     items.push({
-      key:'event:'+execution.id+':'+index+':'+event.event_type+':'+event.created_at,
+      key:'event:'+execution.id+':'+executionEventSignature(event),
       time:event.created_at,
       title:executionEventLabel(event),
       actor:event.actor_type==='WORKER'?'Worker '+(event.worker_id||'未知'):(event.actor_member_id?'成员 '+event.actor_member_id:'成员 / 系统'),
@@ -650,10 +653,10 @@ function executionTimeline(execution:AgentExecution){
       kind:'event'
     });
   });
-  const executionEventKeys=new Set((executionEvents.value[execution.id]||[]).map(event=>event.event_type+'|'+event.created_at));
-  selectedRunAuditEvents.value.filter(event=>event.execution_id===execution.id&&!executionEventKeys.has(event.event_type+'|'+event.created_at)).forEach((event,index)=>{
+  const executionEventKeys=new Set((executionEvents.value[execution.id]||[]).map(executionEventSignature));
+  selectedRunAuditEvents.value.filter(event=>event.execution_id===execution.id&&!executionEventKeys.has(executionEventSignature(event))).forEach(event=>{
     items.push({
-      key:'audit:'+execution.id+':'+index+':'+event.event_type+':'+event.created_at,
+      key:'audit:'+execution.id+':'+executionEventSignature(event),
       time:event.created_at,
       title:auditEventLabel(event),
       actor:event.actor_type==='WORKER'?'Worker '+(event.worker_id||'未知'):(event.actor_member_id?'成员 '+event.actor_member_id:'成员 / 系统'),
@@ -686,7 +689,7 @@ function executionTimeline(execution:AgentExecution){
       });
     }
   });
-  return items.sort((a,b)=>new Date(a.time).getTime()-new Date(b.time).getTime());
+  return items.sort((a,b)=>{const delta=new Date(a.time).getTime()-new Date(b.time).getTime();return Number.isNaN(delta)||delta===0?a.key.localeCompare(b.key):delta;});
 }
 
 async function assignIntervention(item:InterventionItem){
@@ -823,8 +826,14 @@ async function loadMoreExecutionEvents(executionId:string){
   loadingExecutionEvents.value={...loadingExecutionEvents.value,[executionId]:true};
   try{
     const page=await api<{items:AgentExecutionEvent[];total:number;has_more:boolean;offset:number}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${executionId}/events?limit=30&offset=${meta.offset}`);
-    executionEvents.value={...executionEvents.value,[executionId]:[...(executionEvents.value[executionId]||[]),...(page.items||[])]};
-    executionEventMeta.value={...executionEventMeta.value,[executionId]:{total:page.total||meta.total,has_more:!!page.has_more,offset:(page.offset||meta.offset)+(page.items||[]).length}};
+    if(!selectedExecutions.value.some(item=>item.id===executionId))return;
+    const existing=executionEvents.value[executionId]||[];
+    const signatures=new Set(existing.map(executionEventSignature));
+    const incoming=(page.items||[]).filter(event=>{const signature=executionEventSignature(event);if(signatures.has(signature))return false;signatures.add(signature);return true;});
+    executionEvents.value={...executionEvents.value,[executionId]:[...existing,...incoming]};
+    const total=page.total??meta.total;
+    const offset=(page.offset??meta.offset)+(page.items||[]).length;
+    executionEventMeta.value={...executionEventMeta.value,[executionId]:{total,has_more:offset<total&&(page.items||[]).length>0,offset}};
   }catch(e){showToast(e instanceof Error?e.message:'加载后续执行事件失败','error');}
   finally{loadingExecutionEvents.value={...loadingExecutionEvents.value,[executionId]:false};}
 }
