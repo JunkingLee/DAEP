@@ -218,6 +218,41 @@ def register_workflow_agent_execution_routes(
         return {"items": items, "count": len(items), "as_of": stamp,
                 "heartbeat_stale_seconds": stale_seconds}
 
+    @app.get("/api/v1/projects/{project_id}/workflow-workers/{worker_id}/heartbeat-history")
+    def list_workflow_worker_heartbeat_history(
+        project_id: str, worker_id: str, limit: int = 100,
+        authorization: str = Header(None),
+    ):
+        current = _member_actor(authorization)
+        if not 1 <= limit <= 500:
+            raise HTTPException(422, "limit must be between 1 and 500")
+        with conn() as c:
+            _project_context(c, project_id, current)
+            worker = c.execute(
+                "SELECT id FROM workflow_workers WHERE id=? AND tenant_id=? AND project_id=?",
+                (worker_id, current.get("tenant_id", "tenant-default"), project_id),
+            ).fetchone()
+            if not worker:
+                raise HTTPException(404, "Worker not found")
+            rows = c.execute(
+                """SELECT observed_at,active_executions,worker_status,drained,runtime_health
+                   FROM workflow_worker_heartbeat_samples
+                   WHERE tenant_id=? AND project_id=? AND worker_id=?
+                   ORDER BY observed_at DESC LIMIT ?""",
+                (current.get("tenant_id", "tenant-default"), project_id, worker_id, limit),
+            ).fetchall()
+        return {
+            "worker_id": worker_id,
+            "items": [
+                {**dict(row), "drained": bool(row["drained"])}
+                for row in rows
+            ],
+            "count": len(rows),
+            "sample_interval_seconds": 60,
+            "retention_days": 30,
+            "runtime_health_note": "UNKNOWN 表示当前未接入 Agent Runtime 进程健康探测；Worker 心跳不代表 Runtime 进程健康。",
+        }
+
     @app.post("/api/v1/workflow-workers/{worker_id}/drain")
     def drain_workflow_worker(worker_id: str, payload: dict = Body(default={}), authorization: str = Header(None)):
         current = _member_actor(authorization)
@@ -321,7 +356,7 @@ def register_workflow_agent_execution_routes(
         if not isinstance(identity, dict): raise HTTPException(401, "A registered Worker credential is required")
         stamp = _stamp()
         with conn() as c:
-            row = c.execute("SELECT id,tenant_id,status FROM workflow_workers WHERE id=?", (identity["worker_id"],)).fetchone()
+            row = c.execute("SELECT id,tenant_id,project_id,status FROM workflow_workers WHERE id=?", (identity["worker_id"],)).fetchone()
             if not row: raise HTTPException(401, "Worker identity is no longer registered")
             active = c.execute("""SELECT COUNT(*) AS n FROM workflow_agent_executions
                 WHERE worker_id=? AND status='PLANNED' AND worker_outcome IS NULL AND lease_expires_at>?""",
@@ -330,8 +365,39 @@ def register_workflow_agent_execution_routes(
             if status == "DRAINING" and int(active) == 0: status = "OFFLINE"
             c.execute("UPDATE workflow_workers SET status=?,last_seen_at=?,updated_at=? WHERE id=?",
                 (status, stamp, stamp, identity["worker_id"]))
+            previous = c.execute(
+                """SELECT observed_at FROM workflow_worker_heartbeat_samples
+                   WHERE worker_id=? ORDER BY observed_at DESC LIMIT 1""",
+                (identity["worker_id"],),
+            ).fetchone()
+            should_sample = not previous
+            if previous:
+                try:
+                    prior_at = datetime.fromisoformat(str(previous["observed_at"]).replace("Z", "+00:00"))
+                    current_at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+                    if prior_at.tzinfo is None: prior_at = prior_at.replace(tzinfo=timezone.utc)
+                    if current_at.tzinfo is None: current_at = current_at.replace(tzinfo=timezone.utc)
+                    should_sample = (current_at - prior_at).total_seconds() >= 60
+                except (TypeError, ValueError):
+                    should_sample = True
+            if should_sample:
+                c.execute(
+                    """INSERT INTO workflow_worker_heartbeat_samples
+                       (id,worker_id,tenant_id,project_id,observed_at,active_executions,
+                        worker_status,drained,runtime_health)
+                       VALUES(?,?,?,?,?,?,?,?, 'UNKNOWN')""",
+                    ("wkhs_" + uuid.uuid4().hex, identity["worker_id"], row["tenant_id"],
+                     row["project_id"], stamp, int(active), status, 1 if status == "OFFLINE" else 0),
+                )
+                cutoff = (datetime.fromisoformat(stamp.replace("Z", "+00:00")) -
+                          timedelta(days=30)).isoformat()
+                c.execute(
+                    "DELETE FROM workflow_worker_heartbeat_samples WHERE worker_id=? AND observed_at<?",
+                    (identity["worker_id"], cutoff),
+                )
         return {"worker_id": identity["worker_id"], "status": status,
-                "active_executions": int(active), "drained": status == "OFFLINE"}
+                "active_executions": int(active), "drained": status == "OFFLINE",
+                "runtime_health": "UNKNOWN"}
 
     def _lease_expiry(stamp, seconds):
         return (datetime.fromisoformat(stamp) + timedelta(seconds=seconds)).isoformat()
