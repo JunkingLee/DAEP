@@ -475,11 +475,15 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             return key if key in daily else None
 
         for run in runs:
-            key = trend_day(run["started_at"])
-            if key:
-                daily[key]["runs_started"] += 1
-                if run["status"] == "COMPLETED":
-                    daily[key]["runs_completed"] += 1
+            started_key = trend_day(run["started_at"])
+            if started_key:
+                daily[started_key]["runs_started"] += 1
+            # Completion is a separate event and must be bucketed by completed_at,
+            # not attributed to the day the Run originally started.
+            if run["status"] == "COMPLETED":
+                completed_key = trend_day(run["completed_at"] or run["updated_at"])
+                if completed_key:
+                    daily[completed_key]["runs_completed"] += 1
         for execution in executions:
             if execution["worker_outcome"] not in ("SUCCEEDED", "FAILED") or not execution["worker_finished_at"]:
                 continue
