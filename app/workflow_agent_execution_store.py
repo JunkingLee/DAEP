@@ -608,6 +608,46 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
     result["retry_execution"] = retry_execution
     return result
 
+def _retry_artifact_lineage(c, *, tenant_id: str, project_id: str,
+                           execution_id: str, max_depth: int = 50) -> list[dict[str, Any]]:
+    """Return immutable rejected-artifact snapshots from root execution to parent."""
+    chain = []
+    seen = set()
+    current_id = execution_id
+    depth = 0
+    while current_id and current_id not in seen and depth < max_depth:
+        seen.add(current_id)
+        execution = c.execute(
+            """SELECT id,retry_of_execution_id FROM workflow_agent_executions
+               WHERE tenant_id=? AND project_id=? AND id=?""",
+            (tenant_id, project_id, current_id),
+        ).fetchone()
+        if not execution:
+            break
+        artifacts = c.execute(
+            """SELECT id,artifact_key,artifact_type,title,review_comment,
+                      reviewed_by_member_id,reviewed_at
+               FROM workflow_agent_execution_artifacts
+               WHERE tenant_id=? AND execution_id=? AND review_status='REJECTED'
+               ORDER BY created_at,id""",
+            (tenant_id, current_id),
+        ).fetchall()
+        chain.append({
+            "execution_id": current_id,
+            "source_artifacts": [{
+                "artifact_id": item["id"], "artifact_key": item["artifact_key"],
+                "artifact_type": item["artifact_type"], "title": item["title"],
+                "review_comment": item["review_comment"] or "",
+                "reviewed_by_member_id": item["reviewed_by_member_id"],
+                "reviewed_at": item["reviewed_at"],
+            } for item in artifacts],
+        })
+        current_id = execution["retry_of_execution_id"]
+        depth += 1
+    chain.reverse()
+    return chain
+
+
 def create_retry_execution(c, *, tenant_id: str, project_id: str,
                            execution_id: str, actor_member_id: str,
                            reason: str, timestamp: str) -> dict[str, Any] | None:
@@ -639,6 +679,10 @@ def create_retry_execution(c, *, tenant_id: str, project_id: str,
         }
         for item in rejected
     ]
+    lineage_chain = _retry_artifact_lineage(
+        c, tenant_id=tenant_id, project_id=project_id,
+        execution_id=execution_id,
+    )
     # Failed Worker attempts may be retried by an authorized human without artifacts.
     is_worker_failure = source["worker_outcome"] == "FAILED"
     if not rejected and not is_worker_failure:
@@ -676,18 +720,19 @@ def create_retry_execution(c, *, tenant_id: str, project_id: str,
            actor_member_id,
            {"retry_execution_id": retry_id, "reason": reason,
             "rejected_artifact_ids": [item["id"] for item in rejected],
-            "source_artifacts": source_artifacts}, timestamp)
+            "source_artifacts": source_artifacts, "lineage_chain": lineage_chain}, timestamp)
     _event(c, retry_id, tenant_id, "workflow.agent_execution.retry_created",
            actor_member_id,
            {"retry_of_execution_id": execution_id, "stage_key": source["stage_key"],
             "reason": reason, "rejected_artifact_ids": [item["id"] for item in rejected],
-            "source_artifacts": source_artifacts}, timestamp)
+            "source_artifacts": source_artifacts, "lineage_chain": lineage_chain}, timestamp)
     row = c.execute(
         "SELECT * FROM workflow_agent_executions WHERE tenant_id=? AND id=?",
         (tenant_id, retry_id),
     ).fetchone()
     result = dict(row)
     result["source_artifacts"] = source_artifacts
+    result["lineage_chain"] = lineage_chain
     return result
 
 
