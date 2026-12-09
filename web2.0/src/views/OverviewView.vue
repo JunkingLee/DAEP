@@ -149,6 +149,10 @@ function issueResolutionEvidence(execution:ProjectExecution){
   if(artifacts.some(item=>item.review_status==='PENDING'||!item.review_status))return '处理中：最新返工交付物仍待人工审核。';
   return '已有后续返工执行，但尚无足够的人工验收证据确认解决。';
 }
+function openWorkflowExecution(execution:ProjectExecution){
+  appState.workflowExecutionTarget={runId:execution.workflow_run_id,executionId:execution.id};
+  navigateTo('workflow-executions');
+}
 function formatExecutionDuration(seconds:number|null){
   if(seconds===null||!Number.isFinite(seconds))return '暂无样本';
   const minutes=Math.round(seconds/60);
@@ -440,7 +444,10 @@ async function submitLifecycle() {
           <div class="flex items-center justify-between gap-2"><div><h3 class="text-sm font-semibold">问题追溯 · {{selectedIssueTrace.label}}</h3><p class="text-[10px] text-light-on-surface-variant">{{selectedIssueTrace.kind==='task'?'Task':'Agent Profile'}} · {{selectedIssueExecutions.length}} 条有效执行</p></div><button type="button" class="text-xs text-light-primary" @click="selectedIssueTrace=null">收起</button></div>
           <div v-if="!selectedIssueExecutions.length" class="mt-3 text-xs text-light-on-surface-variant">当前时间范围内没有可追溯记录。</div>
           <div v-else class="mt-3 space-y-3"><article v-for="execution in selectedIssueExecutions" :key="execution.id" class="rounded border border-light-outline-variant bg-light-surface-container-lowest p-3">
-            <div class="flex flex-wrap justify-between gap-2 text-[11px]"><span class="font-mono">{{execution.id}}</span><span class="text-light-on-surface-variant">{{execution.created_at}}</span></div>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span class="font-mono break-all">{{execution.id}}</span>
+              <div class="flex items-center gap-2"><span class="text-light-on-surface-variant">{{execution.created_at}}</span><button type="button" class="rounded border border-light-primary/40 px-2 py-1 font-medium text-light-primary hover:bg-light-primary/5" @click.stop="openWorkflowExecution(execution)">打开执行详情 <span aria-hidden="true">→</span></button></div>
+            </div>
             <div class="mt-2 flex flex-wrap gap-3 text-[11px] text-light-on-surface-variant"><span>阶段：{{execution.stage_key}}</span><span>Worker：{{execution.worker_outcome||'暂无回报'}}</span><span>状态：{{execution.status}}</span><span v-if="execution.retry_of_execution_id">返工来源：{{execution.retry_of_execution_id}}</span></div>
             <div v-if="execution.artifacts?.length" class="mt-2 space-y-1"><div v-for="artifact in execution.artifacts" :key="artifact.id" class="rounded bg-light-surface-container-low p-2 text-[11px]"><div class="flex justify-between gap-2"><span>{{artifact.title||artifact.id}}</span><span>{{artifact.review_status||'PENDING'}}</span></div><p v-if="artifact.review_comment" class="mt-1 text-light-on-surface-variant break-words">审核意见：{{artifact.review_comment}}</p></div></div>
             <p v-else class="mt-2 text-[10px] text-light-on-surface-variant">该执行尚无 Artifact 记录。</p>
