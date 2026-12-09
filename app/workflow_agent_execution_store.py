@@ -39,6 +39,20 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
             ON workflow_workers(tenant_id, project_id, status, created_at DESC)
         """)
         c.execute("""
+            CREATE TABLE IF NOT EXISTS workflow_worker_heartbeat_samples (
+                id TEXT PRIMARY KEY, worker_id TEXT NOT NULL, tenant_id TEXT NOT NULL,
+                project_id TEXT NOT NULL, observed_at TEXT NOT NULL,
+                active_executions INTEGER NOT NULL DEFAULT 0,
+                worker_status TEXT NOT NULL, drained INTEGER NOT NULL DEFAULT 0,
+                runtime_health TEXT NOT NULL DEFAULT 'UNKNOWN',
+                FOREIGN KEY(worker_id) REFERENCES workflow_workers(id)
+            )
+        """)
+        c.execute("""
+            CREATE INDEX IF NOT EXISTS idx_workflow_worker_heartbeat_history
+            ON workflow_worker_heartbeat_samples(tenant_id,project_id,worker_id,observed_at DESC)
+        """)
+        c.execute("""
             CREATE TABLE IF NOT EXISTS workflow_worker_events (
                 id TEXT PRIMARY KEY, worker_id TEXT NOT NULL, tenant_id TEXT NOT NULL,
                 project_id TEXT NOT NULL, actor_member_id TEXT NOT NULL,
