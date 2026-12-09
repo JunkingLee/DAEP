@@ -2744,6 +2744,19 @@ def test_rc26_workflow_runtime_enforces_custom_gate_and_stage_exit_approval():
         ],
     })
     assert workflow.status_code == 200, workflow.text
+    # The Task fixture predates this project-specific workflow. Rebase its
+    # owning Run snapshot to the configured MANUAL stages before exercising
+    # the transition API; stale snapshots must not masquerade as Agent stages.
+    with main_module.conn() as db:
+        run = db.execute(
+            "SELECT id FROM workflow_runs WHERE project_id=? AND task_id=? AND status='ACTIVE' ORDER BY started_at DESC LIMIT 1",
+            (pid, tid),
+        ).fetchone()
+        assert run
+        db.execute(
+            "UPDATE workflow_runs SET current_stage_key='OPEN',workflow_snapshot_json=?,updated_at=? WHERE id=?",
+            (json.dumps(workflow.json()['config']['stages'], ensure_ascii=False), main_module.now(), run['id']),
+        )
     gate = client.put(f'/api/v1/projects/{pid}/gates/SECURITY_REVIEW', headers=ADMIN, json={
         'enabled': True, 'required_roles': [], 'required_evidence': True,
         'required_all_tasks_done': False, 'applies_to': 'TEST',
