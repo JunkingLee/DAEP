@@ -192,6 +192,8 @@ function exportQualityTraceability(kind:'executions'|'artifacts'){
   showToast('已导出当前已加载的 '+rows.length+' 条记录','success');
 }
 const selectedRunAuditEvents=ref<AuditEvent[]>([]);
+const selectedRunAuditMeta=ref({total:0,has_more:false,offset:0});
+const loadingMoreRunAudit=ref(false);
 const observabilityRunsForStage=computed(()=>workflowObservability.value.runs.filter(run=>run.stage_occurrences?.some(stage=>stage.stage_key===selectedObservabilityStage.value)));
 const workflowObservability=ref<WorkflowObservability>({days:30,generated_at:'',summary:{total_runs:0,active_runs:0,completed_runs:0,cancelled_runs:0,completion_rate:0,average_completed_run_duration_seconds:null,configured_sla_breaches:0},stage_metrics:[],execution_metrics:{reported:0,succeeded:0,failed:0,rework_attempts:0,artifacts:0,approved_artifacts:0,rejected_artifacts:0,pending_artifacts:0,success_rate:0,failure_rate:0,rework_rate:0},runs:[],runs_truncated:false,read_only:true,metric_notes:[]});
 const leaseRecoveries=ref<LeaseRecoveryItem[]>([]);
@@ -772,7 +774,7 @@ async function openRun(run:RunItem){
       api<RunDetail>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}`),
       api<{items:AgentExecution[];total:number;has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions?workflow_run_id=${encodeURIComponent(runId)}&limit=100&offset=0`),
       api<Record<string,any>>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}/orchestration`),
-      api<{items:AuditEvent[]}>(`/api/v1/projects/${projectId.value}/workflow-audit-events?workflow_run_id=${encodeURIComponent(runId)}&limit=100&offset=0`).catch(()=>({items:[]}))
+      api<{items:AuditEvent[];total?:number}>(`/api/v1/projects/${projectId.value}/workflow-audit-events?workflow_run_id=${encodeURIComponent(runId)}&limit=100&offset=0`).catch(()=>({items:[],total:0}))
     ]);
     const allExecutions=[...(firstExecutions.items||[])];
     let executionOffset=allExecutions.length;
@@ -785,6 +787,7 @@ async function openRun(run:RunItem){
     selected.value=detail;
     selectedExecutions.value=allExecutions;
     selectedRunAuditEvents.value=runAudit.items||[];
+    selectedRunAuditMeta.value={total:runAudit.total??(runAudit.items||[]).length,has_more:(runAudit.total??(runAudit.items||[]).length)>(runAudit.items||[]).length,offset:(runAudit.items||[]).length};
     executionEvents.value={};
     const eventResults=await Promise.all(allExecutions.map(async execution=>{
       const response=await api<{items:AgentExecutionEvent[];total:number;has_more:boolean;offset:number}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${execution.id}/events?limit=30&offset=0`).catch(()=>({items:[],total:0,has_more:false,offset:0}));
@@ -797,6 +800,23 @@ async function openRun(run:RunItem){
   }catch(e){showToast(e instanceof Error?e.message:'加载执行轨迹失败','error');}
   finally{loadingExecutions.value=false;}
 }
+async function loadMoreRunAuditEvents(){
+  if(!selected.value||loadingMoreRunAudit.value||!selectedRunAuditMeta.value.has_more)return;
+  const runId=selected.value.id;
+  const meta=selectedRunAuditMeta.value;
+  loadingMoreRunAudit.value=true;
+  try{
+    const page=await api<{items:AuditEvent[];total:number}>(`/api/v1/projects/${projectId.value}/workflow-audit-events?workflow_run_id=${encodeURIComponent(runId)}&limit=100&offset=${meta.offset}`);
+    if(selected.value?.id!==runId)return;
+    const existing=new Set(selectedRunAuditEvents.value.map(event=>event.id));
+    const incoming=(page.items||[]).filter(event=>!existing.has(event.id));
+    selectedRunAuditEvents.value=[...selectedRunAuditEvents.value,...incoming];
+    const total=page.total??meta.total;
+    const offset=meta.offset+(page.items||[]).length;
+    selectedRunAuditMeta.value={total,offset,has_more:offset<total&&(page.items||[]).length>0};
+  }catch(e){showToast(e instanceof Error?e.message:'加载更多 Run 审计事件失败','error');}
+  finally{loadingMoreRunAudit.value=false;}
+}
 async function loadMoreExecutionEvents(executionId:string){
   const meta=executionEventMeta.value[executionId];
   if(!meta?.has_more||loadingExecutionEvents.value[executionId]||!projectId.value)return;
@@ -808,7 +828,7 @@ async function loadMoreExecutionEvents(executionId:string){
   }catch(e){showToast(e instanceof Error?e.message:'加载后续执行事件失败','error');}
   finally{loadingExecutionEvents.value={...loadingExecutionEvents.value,[executionId]:false};}
 }
-watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];selectedRunAuditEvents.value=[];executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
+watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
 onMounted(load);
 </script>
 
@@ -1410,7 +1430,7 @@ onMounted(load);
             </div>
           </div>
           <div class="mt-5 border-t border-light-outline-variant pt-4">
-            <div class="flex items-center justify-between gap-2"><h3 class="text-sm font-semibold">该 Run 的统一审计事件</h3><span class="text-xs text-light-on-surface-variant">{{selectedRunAuditEvents.length}} 条</span></div>
+            <div class="flex items-center justify-between gap-2"><h3 class="text-sm font-semibold">该 Run 的统一审计事件</h3><span class="text-xs text-light-on-surface-variant">已加载 {{selectedRunAuditEvents.length}} / {{selectedRunAuditMeta.total}} 条</span></div>
             <p class="mt-1 text-[11px] text-light-on-surface-variant">合并 Worker 回报、成员干预、交付物审核和 Worker 执行事件；敏感凭证字段已脱敏。</p>
             <div v-if="selectedRunAuditEvents.length" class="mt-2 space-y-2">
               <article v-for="event in selectedRunAuditEvents" :key="event.id" class="rounded-md bg-light-surface-container-low p-2">
@@ -1420,6 +1440,9 @@ onMounted(load);
               </article>
             </div>
             <p v-else class="mt-2 text-[11px] text-light-on-surface-variant">该 Run 暂无统一审计事件。</p>
+            <div v-if="selectedRunAuditMeta.has_more" class="mt-3 flex justify-center">
+              <button class="h-8 px-3 rounded border border-light-outline-variant text-xs" :disabled="loadingMoreRunAudit" @click="loadMoreRunAuditEvents">{{loadingMoreRunAudit?'正在加载…':'加载更多审计事件'}}</button>
+            </div>
           </div>
           <div class="mt-5 border-t border-light-outline-variant pt-4">
             <div class="flex items-center justify-between gap-2"><h3 class="text-sm font-semibold">关联 Agent 执行记录</h3><span class="text-xs text-light-on-surface-variant">{{selectedExecutions.length}} 条</span></div>
