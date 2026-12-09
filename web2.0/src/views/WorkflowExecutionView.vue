@@ -179,7 +179,7 @@ function exportQualityTraceability(kind:'executions'|'artifacts'){
     ? ['Execution ID','Workflow Run ID','Task ID','任务','阶段','Agent Profile','Worker ID','执行状态','Worker 回报','开始时间','完成时间','返工来源 Execution ID','真实终态回报']
     : ['Artifact ID','Artifact Key','交付物','Execution ID','Workflow Run ID','Task ID','任务','阶段','Agent Profile','审核状态','审核意见','审核时间'];
   const cell=(value:unknown)=>'"'+String(value??'').replace(/"/g,'""')+'"';
-  const csv='\\uFEFF'+[headers,...rows].map(row=>row.map(cell).join(',')).join('\\r\\n');
+  const csv='\uFEFF'+[headers,...rows].map(row=>row.map(cell).join(',')).join('\r\n');
   const blob=new Blob([csv],{type:'text/csv;charset=utf-8;'});
   const url=URL.createObjectURL(blob);
   const link=document.createElement('a');
