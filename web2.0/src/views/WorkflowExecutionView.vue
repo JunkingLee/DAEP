@@ -30,6 +30,7 @@ interface ExecutionQueue {
   queued_items:Array<{id:string;task_id:string;task_title:string|null;workflow_run_id:string;stage_key:string;profile_key:string;created_at:string;available_at:string|null;attempt_count:number;max_retries:number;dispatch_priority:number}>;
   paused_items:Array<{id:string;task_id:string;task_title:string|null;workflow_run_id:string;stage_key:string;profile_key:string;created_at:string;dispatch_priority:number;dispatch_paused_at:string;dispatch_paused_by:string;dispatch_pause_reason:string}>;
 }
+interface LeaseRecoveryItem {id:string;task_id:string;workflow_run_id:string;stage_key:string;profile_key:string;worker_id:string;lease_expires_at:string;heartbeat_at:string|null;attempt_count:number;max_retries:number;lease_recovery_state:'REQUIRED';lease_recovery_detected_at:string|null;}
 interface WorkerInstance {
   id:string; project_id:string; name:string; status:'ACTIVE'|'DRAINING'|'OFFLINE'|'MAINTENANCE'|'REVOKED'; health?:'HEALTHY'|'STALE'|'UNKNOWN'|'ACTIVE'|'DRAINING'|'OFFLINE'|'MAINTENANCE'|'REVOKED';
   capabilities:string[]; max_concurrency:number; created_at:string; updated_at:string; last_seen_at:string|null;
@@ -71,6 +72,7 @@ const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,st
 const runs=ref<RunItem[]>([]);
 const executionQueue=ref<ExecutionQueue>({as_of:'',worker_max_concurrency:5,alert_summary:{LEASE_EXPIRED:0,EXECUTION_TIMEOUT:0,HEARTBEAT_STALE:0,QUEUE_WAIT_LONG:0,total:0},alerts:[],summary:{queued:0,leased:0,delayed:0,expired:0,paused:0,failed:0,cancelled:0,total:0,active_workers:0},workers:[],queued_items:[],paused_items:[]});
 const workerInstances=ref<WorkerInstance[]>([]);
+const leaseRecoveries=ref<LeaseRecoveryItem[]>([]);
 const workerName=ref('');
 const workerConcurrency=ref(5);
 const registeringWorker=ref(false);
@@ -159,8 +161,9 @@ async function load(){
     const interventionQs=new URLSearchParams({limit:'100',offset:'0'});
     if(interventionCategoryFilter.value)interventionQs.set('category',interventionCategoryFilter.value);
     if(stageFilter.value)interventionQs.set('stage_key',stageFilter.value);
-    const [queue,s,l,q,assignees,metrics,feedback,workers]=await Promise.all([
+    const [queue,recovery,s,l,q,assignees,metrics,feedback,workers]=await Promise.all([
       api<ExecutionQueue>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/queue?limit=10`),
+      api<{items:LeaseRecoveryItem[]}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/recovery?limit=50`).catch(()=>({items:[]})),
       api<typeof summary.value & {project_id:string}>(`/api/v1/projects/${projectId.value}/workflow-runs/summary`),
       api<{items:RunItem[];total:number;has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`),
       canReviewInterventions.value
@@ -177,7 +180,7 @@ async function load(){
         : Promise.resolve({items:[]}),
       api<{items:WorkerInstance[]}>(`/api/v1/projects/${projectId.value}/workflow-workers/list`).catch(()=>({items:[]}))
     ]);
-    summary.value=s;executionQueue.value=queue;runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
+    summary.value=s;executionQueue.value=queue;leaseRecoveries.value=recovery.items||[];runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
     interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];workerInstances.value=workers.items||[];
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];}
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
@@ -214,6 +217,20 @@ async function workerLifecycleAction(worker:WorkerInstance,action:'drain'|'resum
     }else showToast(action==='drain'?'已请求 Worker 优雅排空':action==='resume'?'Worker 已恢复接收新任务':action==='revoke'?'Worker 凭证已撤销':'Worker 已进入维护状态','success');
     await load();
   }catch(e){showToast(e instanceof Error?e.message:'更新 Worker 状态失败','error');}
+  finally{workerActionId.value='';}
+}
+async function confirmLeaseRecovery(item:LeaseRecoveryItem){
+  if(!isManager.value||workerActionId.value)return;
+  const reason=window.prompt('请确认已通过运维手段确认旧 Agent Runtime 已停止，并填写依据（至少 8 个字符）：');
+  if(!reason||reason.trim().length<8)return;
+  workerActionId.value=item.id;
+  try{
+    const result=await api<{status:string}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${item.id}/lease-recovery`,{
+      method:'POST',body:JSON.stringify({action:'CONFIRM_RUNTIME_STOPPED',reason:reason.trim()})
+    });
+    showToast(result.status==='QUEUED'?'已确认旧 Runtime 停止，执行重新进入队列':'重试预算已耗尽，执行已转为失败待人工处理','success');
+    await load();
+  }catch(e){showToast(e instanceof Error?e.message:'租约恢复失败','error');}
   finally{workerActionId.value='';}
 }
 async function loadMoreRuns(){
@@ -528,6 +545,25 @@ onMounted(load);
             <div class="flex flex-wrap items-center justify-between gap-2"><span class="text-xs font-medium">{{alert.message}}</span><span class="text-[10px] text-light-on-surface-variant">{{alert.severity==='HIGH'?'高优先级':'提醒'}}</span></div>
             <p class="text-[11px] text-light-on-surface-variant mt-1">Task {{alert.task_id}} · {{alert.worker_id||'尚未分配 Worker'}} · 截止 {{formatTime(alert.deadline_at)}}</p>
           </button>
+        </div>
+      </div>
+      <div v-if="leaseRecoveries.length" class="border-t border-light-outline-variant p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <p class="text-xs font-medium">过期租约安全恢复</p>
+          <span class="text-[11px] text-light-on-surface-variant">{{leaseRecoveries.length}} 条等待人工确认</span>
+        </div>
+        <p class="text-[11px] text-light-on-surface-variant mb-3">租约过期不代表旧 Agent Runtime 已停止。系统已隔离这些执行，不会自动交给其他 Worker；只有确认旧 Runtime 已停止后，项目负责人才能重新入队。</p>
+        <div class="space-y-2">
+          <article v-for="item in leaseRecoveries" :key="item.id" class="rounded-lg border border-light-outline-variant p-3">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <button class="min-w-0 flex-1 text-left" @click="openQueueRun(item.workflow_run_id)">
+                <p class="text-xs font-medium">{{item.task_id}} · {{stageName(item.stage_key)}}</p>
+                <p class="text-[11px] text-light-on-surface-variant mt-1">Execution {{item.id}} · Worker {{item.worker_id}} · 租约到期 {{formatTime(item.lease_expires_at)}}</p>
+                <p class="text-[11px] text-light-on-surface-variant">尝试次数 {{item.attempt_count}} / {{item.max_retries+1}} · 最近心跳 {{item.heartbeat_at?formatTime(item.heartbeat_at):'未知'}}</p>
+              </button>
+              <button v-if="isManager" class="h-8 rounded border border-light-outline-variant px-2 text-[11px] disabled:opacity-50" :disabled="workerActionId===item.id" @click="confirmLeaseRecovery(item)">确认 Runtime 已停止并恢复</button>
+            </div>
+          </article>
         </div>
       </div>
       <div class="px-4 pb-4">
