@@ -2646,12 +2646,27 @@ def record_human_task_completion(c,pid,tid,actor_member_id,stamp,comment=''):
     if active_run:
         try:
             snapshot=json.loads(active_run['workflow_snapshot_json'] or '[]')
-            if isinstance(snapshot,list):
-                stages=snapshot
         except (TypeError,ValueError):
-            stages=[]
-    # Legacy tasks without a Run are baselined from the current project config.
-    if not stages:
+            raise HTTPException(409,detail={
+                'message':'Cannot complete human review because the active Workflow Run snapshot is invalid',
+                'gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID'})
+        if not isinstance(snapshot,list) or not snapshot:
+            raise HTTPException(409,detail={
+                'message':'Cannot complete human review because the active Workflow Run has no valid stage snapshot',
+                'gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID'})
+        current=c.execute("""SELECT current_stage_key FROM workflow_runs
+            WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
+            ORDER BY started_at DESC LIMIT 1""",(project['tenant_id'],pid,tid)).fetchone()
+        current_key=str(current['current_stage_key'] or '').upper() if current else ''
+        if current_key != 'REVIEW':
+            raise HTTPException(409,detail={
+                'message':'Task is awaiting review but its Workflow Run is not at the REVIEW stage',
+                'gate_key':'WORKFLOW_RUN_STAGE_MISMATCH',
+                'workflow_run_stage':current_key or None,
+                'task_status':'REVIEW'})
+        stages=snapshot
+    else:
+        # Legacy tasks without a Run are baselined from the current project config.
         stages=project_workflow_config(c,pid).get('stages',[])
     from app.workflow_run_store import record_workflow_transition
     record_workflow_transition(
