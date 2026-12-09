@@ -747,6 +747,7 @@ def test_rejected_artifact_retry_creates_new_execution_and_passes_review_feedbac
         "2026-12-07T00:02:00+00:00",
         "2026-12-07T00:02:01+00:00",
         "2026-12-07T00:02:02+00:00",
+        "2026-12-07T00:03:01+00:00",
     ])
 
     def require_worker(authorization):
