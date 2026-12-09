@@ -266,9 +266,24 @@ const artifactReviewSummary=(execution:AgentExecution)=>{
     pending:artifacts.filter(item=>item.review_status==='PENDING'||!item.review_status).length,
   };
 };
-const retryParentExecution=(execution:AgentExecution)=>selectedExecutions.value.find(item=>item.id===execution.retry_of_execution_id);
+const executionIssueIndex=computed(()=>{
+  const byId=new Map<string,AgentExecution>();
+  for(const item of taskHistoryExecutions.value)byId.set(item.id,item);
+  for(const item of selectedExecutions.value)byId.set(item.id,item);
+  const childrenByParent=new Map<string,AgentExecution[]>();
+  for(const item of byId.values()){
+    const parentId=item.retry_of_execution_id;
+    if(!parentId)continue;
+    const children=childrenByParent.get(parentId)||[];
+    children.push(item);
+    childrenByParent.set(parentId,children);
+  }
+  for(const children of childrenByParent.values())children.sort((a,b)=>a.created_at.localeCompare(b.created_at));
+  return {byId,childrenByParent};
+});
+const retryParentExecution=(execution:AgentExecution)=>executionIssueIndex.value.byId.get(execution.retry_of_execution_id||'');
 const executionIssueLineage=(execution:AgentExecution)=>{
-  const byId=new Map([...taskHistoryExecutions.value,...selectedExecutions.value].map(item=>[item.id,item]));
+  const {byId,childrenByParent}=executionIssueIndex.value;
   const ancestors:AgentExecution[]=[];
   const seen=new Set<string>([execution.id]);
   let parentId=execution.retry_of_execution_id||null;
@@ -282,9 +297,7 @@ const executionIssueLineage=(execution:AgentExecution)=>{
   const descendants:AgentExecution[]=[];
   let frontier=[execution.id];
   while(frontier.length&&descendants.length<100){
-    const children=[...byId.values()]
-      .filter(item=>item.retry_of_execution_id&&frontier.includes(item.retry_of_execution_id)&&!seen.has(item.id))
-      .sort((a,b)=>a.created_at.localeCompare(b.created_at));
+    const children=frontier.flatMap(id=>childrenByParent.get(id)||[]).filter(item=>!seen.has(item.id));
     if(!children.length)break;
     for(const child of children){seen.add(child.id);descendants.push(child);}
     frontier=children.map(item=>item.id);
@@ -299,11 +312,12 @@ async function openRelatedExecution(execution:AgentExecution){
 }
 const retryLineageExecutions=(execution:AgentExecution)=>{
   const chain:AgentExecution[]=[];
+  const byId=executionIssueIndex.value.byId;
   const seen=new Set<string>([execution.id]);
   let parentId=execution.retry_of_execution_id||null;
   while(parentId&&!seen.has(parentId)&&chain.length<50){
     seen.add(parentId);
-    const parent=selectedExecutions.value.find(item=>item.id===parentId);
+    const parent=byId.get(parentId);
     if(!parent)break;
     chain.push(parent);
     parentId=parent.retry_of_execution_id||null;
