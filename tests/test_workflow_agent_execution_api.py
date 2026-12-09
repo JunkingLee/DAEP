@@ -1682,3 +1682,30 @@ def test_worker_token_rotation_revocation_maintenance_and_health():
     )
     assert revoked["status"] == "REVOKED"
     assert revoked["active_leases_preserved"] is True
+def test_manager_must_confirm_runtime_stopped_before_reclaiming_expired_lease():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    stamps = iter(["2026-12-07T00:01:00+00:00", "2026-12-07T00:01:11+00:00", "2026-12-07T00:01:12+00:00", "2026-12-07T00:01:13+00:00"])
+    def require_worker(authorization):
+        if authorization != "Bearer worker-secret": raise HTTPException(401, "invalid worker")
+    manager = {"id":"member-b","tenant_id":"tenant-a","role":"manager","actor_type":"MEMBER"}
+    routes = _routes(c, require_worker=require_worker, now=lambda: next(stamps), actor_override=manager)
+    claim = routes["/internal/v1/workflow-agent-executions/claim"]
+    first = claim({"worker_id":"worker-a","limit":1,"lease_seconds":10}, authorization="Bearer worker-secret")["items"][0]
+    assert first["id"] == record["id"]
+    expired = claim({"worker_id":"worker-b","limit":1,"lease_seconds":10}, authorization="Bearer worker-secret")
+    assert expired["count"] == 0
+    pending = routes["/api/v1/projects/{project_id}/workflow-agent-executions/recovery"]("project-a", authorization="Bearer manager")
+    assert pending["count"] == 1 and pending["items"][0]["lease_recovery_state"] == "REQUIRED"
+    recover = routes["/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/lease-recovery"]
+    with pytest.raises(HTTPException) as invalid:
+        recover("project-a", record["id"], {"action":"REQUEUE","reason":"retry safely"}, authorization="Bearer manager")
+    assert invalid.value.status_code == 422
+    result = recover("project-a", record["id"], {"action":"CONFIRM_RUNTIME_STOPPED","reason":"已在执行节点确认 Agent Runtime 进程停止"}, authorization="Bearer manager")
+    assert result["status"] == "QUEUED"
+    row = c.execute("SELECT worker_id,lease_token,lease_expires_at,lease_recovery_state FROM workflow_agent_executions WHERE id=?", (record["id"],)).fetchone()
+    assert row["worker_id"] is None and row["lease_token"] is None and row["lease_expires_at"] is None
+    assert row["lease_recovery_state"] == "CLEARED"
+    reclaimed = claim({"worker_id":"worker-b","limit":1,"lease_seconds":10}, authorization="Bearer worker-secret")
+    assert reclaimed["count"] == 1 and reclaimed["items"][0]["attempt_count"] == 2
+
