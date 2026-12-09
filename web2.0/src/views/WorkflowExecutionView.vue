@@ -278,6 +278,42 @@ const retryLineageExecutions=(execution:AgentExecution)=>{
   }
   return chain.reverse();
 };
+const taskHistorySummary=computed(()=>{
+  const executions=taskHistoryExecutions.value;
+  const artifacts=executions.flatMap(item=>item.artifacts||[]);
+  const approved=artifacts.filter(item=>item.review_status==='APPROVED').length;
+  const rejected=artifacts.filter(item=>item.review_status==='REJECTED').length;
+  const pending=artifacts.filter(item=>item.review_status==='PENDING'||!item.review_status).length;
+  const reviewed=approved+rejected;
+  const elapsedSeconds=executions.reduce((sum,item)=>{
+    if(!item.worker_finished_at||!item.created_at)return sum;
+    const start=Date.parse(item.created_at),finish=Date.parse(item.worker_finished_at);
+    return Number.isFinite(start)&&Number.isFinite(finish)&&finish>=start?sum+(finish-start)/1000:sum;
+  },0);
+  const reasons=new Map<string,number>();
+  for(const artifact of artifacts){
+    if(artifact.review_status!=='REJECTED')continue;
+    const reason=String(artifact.review_comment||'').trim()||'未填写驳回原因';
+    reasons.set(reason,(reasons.get(reason)||0)+1);
+  }
+  return {
+    executions:executions.length,
+    reworkExecutions:executions.filter(item=>!!item.retry_of_execution_id).length,
+    artifactCount:artifacts.length,
+    approved,rejected,pending,
+    approvalRate:reviewed?approved/reviewed*100:null,
+    elapsedSeconds,
+    reportedDurations:executions.filter(item=>!!item.worker_finished_at&&!!item.created_at).length,
+    rejectionReasons:[...reasons.entries()].map(([reason,count])=>({reason,count})).sort((a,b)=>b.count-a.count).slice(0,5),
+  };
+});
+const formatElapsed=(seconds:number)=>{
+  if(!Number.isFinite(seconds)||seconds<0)return '—';
+  const total=Math.round(seconds),hours=Math.floor(total/3600),minutes=Math.floor((total%3600)/60),remaining=total%60;
+  if(hours)return minutes?hours+'小时'+minutes+'分钟':hours+'小时';
+  if(minutes)return remaining?minutes+'分'+remaining+'秒':minutes+'分钟';
+  return remaining+'秒';
+};
 const retryCreationReason=(execution:AgentExecution)=>{
   const parent=retryParentExecution(execution);
   if(!parent)return '';
@@ -1497,6 +1533,21 @@ onMounted(load);
               <span class="text-xs text-light-on-surface-variant">{{taskHistoryExecutions.length}} 条历史执行</span>
             </div>
             <p class="mt-1 text-xs text-light-on-surface-variant">跨越该 Task 的全部 Workflow Run 汇总执行记录与交付物审核结果。这里用于查看完整历史，不会把旧执行的失败或驳回状态折算成当前执行状态。</p>
+            <div v-if="!loadingTaskHistory&&taskHistoryExecutions.length" class="mt-3 grid grid-cols-2 gap-2 xl:grid-cols-4">
+              <div class="rounded-md bg-light-surface-container-low p-3"><p class="text-[10px] text-light-on-surface-variant">累计执行次数</p><p class="mt-1 text-lg font-semibold">{{taskHistorySummary.executions}}</p><p class="text-[10px] text-light-on-surface-variant">其中返工 {{taskHistorySummary.reworkExecutions}} 次</p></div>
+              <div class="rounded-md bg-light-surface-container-low p-3"><p class="text-[10px] text-light-on-surface-variant">交付物审核通过率</p><p class="mt-1 text-lg font-semibold">{{taskHistorySummary.approvalRate===null?'暂无数据':taskHistorySummary.approvalRate.toFixed(1)+'%'}}</p><p class="text-[10px] text-light-on-surface-variant">{{taskHistorySummary.approved}} 通过 / {{taskHistorySummary.rejected}} 驳回 / {{taskHistorySummary.pending}} 待审</p></div>
+              <div class="rounded-md bg-light-surface-container-low p-3"><p class="text-[10px] text-light-on-surface-variant">累计交付物</p><p class="mt-1 text-lg font-semibold">{{taskHistorySummary.artifactCount}}</p><p class="text-[10px] text-light-on-surface-variant">按历史执行记录汇总</p></div>
+              <div class="rounded-md bg-light-surface-container-low p-3"><p class="text-[10px] text-light-on-surface-variant">累计执行周期</p><p class="mt-1 text-lg font-semibold">{{formatElapsed(taskHistorySummary.elapsedSeconds)}}</p><p class="text-[10px] text-light-on-surface-variant">{{taskHistorySummary.reportedDurations}} 条有 Worker 完成时间；按创建至回报计算</p></div>
+            </div>
+            <div v-if="!loadingTaskHistory&&taskHistorySummary.rejectionReasons.length" class="mt-3 rounded-md border border-light-outline-variant p-3">
+              <p class="text-xs font-medium">高频驳回原因（最多 5 项）</p>
+              <div class="mt-2 space-y-2">
+                <div v-for="reason in taskHistorySummary.rejectionReasons" :key="reason.reason" class="flex items-start justify-between gap-3 text-[11px]">
+                  <span class="min-w-0 break-words text-light-on-surface-variant">{{reason.reason}}</span>
+                  <span class="shrink-0 font-medium">{{reason.count}} 次</span>
+                </div>
+              </div>
+            </div>
             <p v-if="loadingTaskHistory" class="py-3 text-xs text-light-on-surface-variant">正在汇总该 Task 的全部历史…</p>
             <div v-else-if="taskHistoryExecutions.length" class="mt-3 space-y-2">
               <article v-for="(item,index) in taskHistoryExecutions" :key="item.id" class="rounded-lg border border-light-outline-variant p-3">
