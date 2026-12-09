@@ -799,7 +799,7 @@ def register_workflow_agent_execution_routes(
                 WHERE tenant_id=? AND project_id=? AND status='PLANNED'
                   AND worker_outcome IS NULL AND worker_id IS NOT NULL
                   AND lease_expires_at IS NOT NULL AND lease_expires_at<=?
-                  AND lease_recovery_state='REQUIRED'
+                  AND lease_recovery_state IN ('REQUIRED','NONE')
                 ORDER BY lease_recovery_detected_at,id LIMIT ?""",
                 (project["tenant_id"], project_id, stamp, limit)).fetchall()
         return {"project_id": project_id, "as_of": stamp,
