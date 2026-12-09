@@ -71,9 +71,9 @@ interface WorkflowQuality {
   daily_trends:Array<{date:string;runs_started:number;runs_completed:number;actual_executions:number;failed_executions:number;rework_executions:number;artifact_reviews:number;artifacts_approved:number;artifacts_rejected:number;execution_failure_rate:number|null;artifact_rejection_rate:number|null}>;
   traceability:{
     execution_records:Array<{execution_id:string;workflow_run_id:string;task_id:string;task_title:string;stage_key:string;agent_profile:string;worker_id:string|null;status:string;worker_outcome:string|null;worker_started_at:string|null;worker_finished_at:string|null;retry_of_execution_id:string|null;is_actual_report:boolean}>;
-    execution_records_total:number;execution_records_truncated:boolean;
+    execution_records_total:number;execution_records_offset:number;execution_records_limit:number;execution_records_has_more:boolean;execution_records_truncated:boolean;
     artifact_review_records:Array<{artifact_id:string;artifact_key:string;title:string;execution_id:string;workflow_run_id:string;task_id:string;task_title:string;stage_key:string;agent_profile:string;review_status:string;review_comment:string|null;reviewed_at:string|null}>;
-    artifact_review_records_total:number;artifact_review_records_truncated:boolean;
+    artifact_review_records_total:number;artifact_review_records_offset:number;artifact_review_records_limit:number;artifact_review_records_has_more:boolean;artifact_review_records_truncated:boolean;
   };
   metric_notes:string[];
 }
@@ -132,12 +132,35 @@ const workflowQuality=ref<WorkflowQuality>({
   workflow_structures:[],stage_quality:[],agent_profiles:[],workers:[],
   artifact_reviews:{total:0,approved:0,rejected:0,pending:0,reviewed:0,rejection_rate:0,top_rejection_reasons:[]},
   metric_notes:[],daily_trends:[],
-  traceability:{execution_records:[],execution_records_total:0,execution_records_truncated:false,artifact_review_records:[],artifact_review_records_total:0,artifact_review_records_truncated:false}
+  traceability:{execution_records:[],execution_records_total:0,execution_records_offset:0,execution_records_limit:100,execution_records_has_more:false,execution_records_truncated:false,artifact_review_records:[],artifact_review_records_total:0,artifact_review_records_offset:0,artifact_review_records_limit:100,artifact_review_records_has_more:false,artifact_review_records_truncated:false}
 });
 
 const recentQualityTrends=computed(()=>workflowQuality.value.daily_trends.slice(-14));
 const maxQualityDailyExecutions=computed(()=>Math.max(1,...recentQualityTrends.value.map(item=>item.actual_executions)));
 const selectedObservabilityStage=ref('');
+const qualityTraceabilityLoading=ref(false);
+async function loadMoreQualityTraceability(kind:'executions'|'artifacts'){
+  if(!projectId.value||qualityTraceabilityLoading.value)return;
+  qualityTraceabilityLoading.value=true;
+  try{
+    const current=workflowQuality.value.traceability;
+    const executionOffset=kind==='executions'?current.execution_records.length:current.execution_records_total;
+    const artifactOffset=kind==='artifacts'?current.artifact_review_records.length:current.artifact_review_records_total;
+    const next=await api<WorkflowQuality>(`/api/v1/projects/${projectId.value}/workflow-runs/quality?days=${workerMetricsDays.value}&execution_offset=${executionOffset}&artifact_review_offset=${artifactOffset}&detail_limit=100`);
+    workflowQuality.value={
+      ...workflowQuality.value,
+      traceability:{
+        ...next.traceability,
+        execution_records:[...current.execution_records,...next.traceability.execution_records],
+        artifact_review_records:[...current.artifact_review_records,...next.traceability.artifact_review_records]
+      }
+    };
+  }catch(e){
+    showToast(e instanceof Error?e.message:'加载质量追溯明细失败','error');
+  }finally{
+    qualityTraceabilityLoading.value=false;
+  }
+}
 const selectedRunAuditEvents=ref<AuditEvent[]>([]);
 const observabilityRunsForStage=computed(()=>workflowObservability.value.runs.filter(run=>run.stage_occurrences?.some(stage=>stage.stage_key===selectedObservabilityStage.value)));
 const workflowObservability=ref<WorkflowObservability>({days:30,generated_at:'',summary:{total_runs:0,active_runs:0,completed_runs:0,cancelled_runs:0,completion_rate:0,average_completed_run_duration_seconds:null,configured_sla_breaches:0},stage_metrics:[],execution_metrics:{reported:0,succeeded:0,failed:0,rework_attempts:0,artifacts:0,approved_artifacts:0,rejected_artifacts:0,pending_artifacts:0,success_rate:0,failure_rate:0,rework_rate:0},runs:[],runs_truncated:false,read_only:true,metric_notes:[]});
@@ -948,7 +971,10 @@ onMounted(load);
                 </article>
                 <p v-if="!workflowQuality.traceability.execution_records.length" class="text-[10px] text-light-on-surface-variant">当前窗口暂无执行记录。</p>
               </div>
-              <p v-if="workflowQuality.traceability.execution_records_truncated" class="mt-2 text-[10px] text-light-on-surface-variant">仅展示前 100 条，共 {{workflowQuality.traceability.execution_records_total}} 条。</p>
+              <div v-if="workflowQuality.traceability.execution_records_has_more" class="mt-2 flex items-center justify-between gap-2">
+                <p class="text-[10px] text-light-on-surface-variant">已显示 {{workflowQuality.traceability.execution_records.length}} / {{workflowQuality.traceability.execution_records_total}} 条</p>
+                <button class="rounded border border-light-outline-variant px-3 py-1 text-[10px] disabled:opacity-50" :disabled="qualityTraceabilityLoading" @click="loadMoreQualityTraceability('executions')">{{qualityTraceabilityLoading?'加载中…':'加载更多执行记录'}}</button>
+              </div>
             </details>
             <details class="mt-2 rounded-md border border-light-outline-variant p-2">
               <summary class="cursor-pointer text-[11px] font-medium">Artifact 人工审核记录（{{workflowQuality.traceability.artifact_review_records_total}}）</summary>
@@ -964,7 +990,10 @@ onMounted(load);
                 </article>
                 <p v-if="!workflowQuality.traceability.artifact_review_records.length" class="text-[10px] text-light-on-surface-variant">当前窗口暂无 Artifact 记录。</p>
               </div>
-              <p v-if="workflowQuality.traceability.artifact_review_records_truncated" class="mt-2 text-[10px] text-light-on-surface-variant">仅展示前 100 条，共 {{workflowQuality.traceability.artifact_review_records_total}} 条。</p>
+              <div v-if="workflowQuality.traceability.artifact_review_records_has_more" class="mt-2 flex items-center justify-between gap-2">
+                <p class="text-[10px] text-light-on-surface-variant">已显示 {{workflowQuality.traceability.artifact_review_records.length}} / {{workflowQuality.traceability.artifact_review_records_total}} 条</p>
+                <button class="rounded border border-light-outline-variant px-3 py-1 text-[10px] disabled:opacity-50" :disabled="qualityTraceabilityLoading" @click="loadMoreQualityTraceability('artifacts')">{{qualityTraceabilityLoading?'加载中…':'加载更多审核记录'}}</button>
+              </div>
             </details>
           </div>
           <p v-for="note in workflowQuality.metric_notes" :key="note" class="mt-2 text-[10px] text-light-on-surface-variant">· {{note}}</p>
