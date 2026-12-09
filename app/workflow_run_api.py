@@ -178,9 +178,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                     continue
                 entered = parse_time(event["created_at"])
                 next_event = events[index + 1] if index + 1 < len(events) else None
-                exited = parse_time(next_event["created_at"]) if next_event else (
-                    as_of if status == "ACTIVE" and stage_key == run["current_stage_key"] else None
-                )
+                exited = parse_time(next_event["created_at"]) if next_event else None
                 seconds = max(0.0, (exited - entered).total_seconds()) if entered and exited else None
                 definition = stage_defs.get(stage_key) or event["snapshot"] or {}
                 config = definition.get("node_config") if isinstance(definition, dict) else {}
