@@ -218,6 +218,84 @@ def register_workflow_agent_execution_routes(
         return {"items": items, "count": len(items), "as_of": stamp,
                 "heartbeat_stale_seconds": stale_seconds}
 
+    @app.get("/api/v1/projects/{project_id}/workflow-workers/metrics")
+    def get_workflow_worker_metrics(
+        project_id: str, days: int = 30, worker_id: str | None = None,
+        authorization: str = Header(None),
+    ):
+        """Aggregate completed Worker-reported outcomes; claims and planned rows are not results."""
+        current = _member_actor(authorization)
+        if days not in (7, 30, 90):
+            raise HTTPException(422, "days must be one of 7, 30, or 90")
+        if worker_id and (len(worker_id) > 128 or not worker_id.startswith("wkr_")):
+            raise HTTPException(422, "worker_id is invalid")
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            clauses = [
+                "tenant_id=?", "project_id=?", "worker_id IS NOT NULL",
+                "worker_outcome IN ('SUCCEEDED','FAILED')",
+                "worker_finished_at IS NOT NULL",
+                "worker_finished_at >= ?",
+            ]
+            args = [project["tenant_id"], project_id,
+                    (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()]
+            if worker_id:
+                clauses.append("worker_id=?")
+                args.append(worker_id)
+            where = " AND ".join(clauses)
+            rows = c.execute(
+                f"""SELECT worker_id,
+                           COUNT(*) AS total,
+                           SUM(CASE WHEN worker_outcome='SUCCEEDED' THEN 1 ELSE 0 END) AS succeeded,
+                           SUM(CASE WHEN worker_outcome='FAILED' THEN 1 ELSE 0 END) AS failed,
+                           AVG(CASE WHEN worker_started_at IS NOT NULL
+                                    AND worker_finished_at >= worker_started_at
+                                    THEN (julianday(worker_finished_at)-julianday(worker_started_at))*86400
+                               END) AS average_duration_seconds,
+                           MIN(worker_finished_at) AS first_finished_at,
+                           MAX(worker_finished_at) AS last_finished_at
+                    FROM workflow_agent_executions
+                    WHERE {where}
+                    GROUP BY worker_id
+                    ORDER BY total DESC,worker_id""",
+                tuple(args),
+            ).fetchall()
+            totals = c.execute(
+                f"""SELECT COUNT(*) AS total,
+                           SUM(CASE WHEN worker_outcome='SUCCEEDED' THEN 1 ELSE 0 END) AS succeeded,
+                           SUM(CASE WHEN worker_outcome='FAILED' THEN 1 ELSE 0 END) AS failed,
+                           AVG(CASE WHEN worker_started_at IS NOT NULL
+                                    AND worker_finished_at >= worker_started_at
+                                    THEN (julianday(worker_finished_at)-julianday(worker_started_at))*86400
+                               END) AS average_duration_seconds
+                    FROM workflow_agent_executions WHERE {where}""",
+                tuple(args),
+            ).fetchone()
+        def metric(row):
+            total = int(row["total"] or 0)
+            succeeded = int(row["succeeded"] or 0)
+            failed = int(row["failed"] or 0)
+            average = row["average_duration_seconds"]
+            return {
+                "total": total, "succeeded": succeeded, "failed": failed,
+                "success_rate": round(succeeded / total * 100, 1) if total else 0.0,
+                "failure_rate": round(failed / total * 100, 1) if total else 0.0,
+                "average_duration_seconds": round(float(average), 1) if average is not None else None,
+            }
+        return {
+            "project_id": project_id, "days": days, "worker_id": worker_id,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "metric_scope": "worker-reported terminal outcomes; each retry attempt is counted separately",
+            "totals": metric(totals),
+            "workers": [
+                {"worker_id": row["worker_id"], **metric(row),
+                 "first_finished_at": row["first_finished_at"],
+                 "last_finished_at": row["last_finished_at"]}
+                for row in rows
+            ],
+            "duration_note": "耗时仅使用 worker_started_at 至 worker_finished_at；缺少任一时间戳的执行不参与平均耗时计算。",
+        }
+
     @app.get("/api/v1/projects/{project_id}/workflow-workers/{worker_id}/heartbeat-history")
     def list_workflow_worker_heartbeat_history(
         project_id: str, worker_id: str, limit: int = 100,
