@@ -2639,7 +2639,20 @@ def record_human_task_completion(c,pid,tid,actor_member_id,stamp,comment=''):
     project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
     if not project:
         raise HTTPException(404,'Project not found')
-    stages=project_workflow_config(c,pid).get('stages',[])
+    active_run=c.execute("""SELECT workflow_snapshot_json FROM workflow_runs
+        WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
+        ORDER BY started_at DESC LIMIT 1""",(project['tenant_id'],pid,tid)).fetchone()
+    stages=[]
+    if active_run:
+        try:
+            snapshot=json.loads(active_run['workflow_snapshot_json'] or '[]')
+            if isinstance(snapshot,list):
+                stages=snapshot
+        except (TypeError,ValueError):
+            stages=[]
+    # Legacy tasks without a Run are baselined from the current project config.
+    if not stages:
+        stages=project_workflow_config(c,pid).get('stages',[])
     from app.workflow_run_store import record_workflow_transition
     record_workflow_transition(
         c,tenant_id=project['tenant_id'],project_id=pid,task_id=tid,

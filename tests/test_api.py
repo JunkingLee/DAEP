@@ -2780,6 +2780,16 @@ def test_rc26_workflow_runtime_enforces_custom_gate_and_stage_exit_approval():
     approved=client.post(f'/api/v1/tasks/{tid}/review',headers=rh,json={'decision':'APPROVE','comment':'workflow gate passed'})
     assert approved.status_code == 200, approved.text
     assert approved.json()['status']=='DONE'
+    with main_module.conn() as c:
+        run=c.execute("SELECT status,current_stage_key FROM workflow_runs WHERE project_id=? AND task_id=?",
+                      (pid,tid)).fetchone()
+        assert run and run['status']=='COMPLETED' and run['current_stage_key']=='DONE'
+        completion=c.execute("""SELECT event_type,from_stage_key,to_stage_key,actor_type
+            FROM workflow_run_events WHERE project_id=? AND task_id=? ORDER BY sequence_no DESC LIMIT 1""",
+            (pid,tid)).fetchone()
+        assert completion and completion['event_type']=='STAGE_TRANSITIONED'
+        assert completion['from_stage_key']=='REVIEW' and completion['to_stage_key']=='DONE'
+        assert completion['actor_type']=='MEMBER'
 
 def test_rc32_workflow_gate_review_role_matrix_is_enforced_end_to_end():
     project=client.post('/api/v1/projects',headers=ADMIN,json={'name':'RC32 Role Matrix'}).json()
