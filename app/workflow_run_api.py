@@ -313,9 +313,9 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 as_of = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
             cutoff = (as_of - __import__("datetime").timedelta(days=days)).isoformat()
             runs = c.execute(
-                """SELECT wr.id,wr.task_id,wr.status,wr.workflow_snapshot_json,wr.started_at,
+                """SELECT wr.id,wr.task_id,t.title AS task_title,wr.status,wr.workflow_snapshot_json,wr.started_at,
                           wr.completed_at,wr.updated_at
-                   FROM workflow_runs wr
+                   FROM workflow_runs wr JOIN tasks t ON t.id=wr.task_id
                    WHERE wr.tenant_id=? AND wr.project_id=? AND wr.started_at>=?
                    ORDER BY wr.started_at DESC,wr.id""",
                 (tenant_id, project_id, cutoff),
@@ -326,20 +326,21 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             if run_ids:
                 marks = ",".join("?" for _ in run_ids)
                 executions = c.execute(
-                    f"""SELECT e.id,e.workflow_run_id,e.stage_key,e.profile_key,e.worker_id,
+                    f"""SELECT e.id,e.workflow_run_id,e.task_id,t.title AS task_title,e.stage_key,e.profile_key,e.worker_id,
                                e.worker_outcome,e.worker_started_at,e.worker_finished_at,
                                e.retry_of_execution_id,e.status
-                        FROM workflow_agent_executions e
+                        FROM workflow_agent_executions e JOIN tasks t ON t.id=e.task_id
                         WHERE e.tenant_id=? AND e.project_id=? AND e.workflow_run_id IN ({marks})
                         ORDER BY e.created_at,e.id""",
                     (tenant_id, project_id, *run_ids),
                 ).fetchall()
                 artifacts = c.execute(
-                    f"""SELECT a.id,a.execution_id,a.review_status,a.review_comment,a.reviewed_at,
-                               e.workflow_run_id,e.stage_key,e.profile_key
+                    f"""SELECT a.id,a.execution_id,a.artifact_key,a.title,a.review_status,a.review_comment,a.reviewed_at,
+                               e.workflow_run_id,e.task_id,t.title AS task_title,e.stage_key,e.profile_key
                         FROM workflow_agent_execution_artifacts a
                         JOIN workflow_agent_executions e
                           ON e.tenant_id=a.tenant_id AND e.id=a.execution_id
+                        JOIN tasks t ON t.id=e.task_id
                         WHERE a.tenant_id=? AND a.project_id=? AND e.workflow_run_id IN ({marks})
                         ORDER BY a.created_at,a.id""",
                     (tenant_id, project_id, *run_ids),
@@ -532,6 +533,25 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
         total_reported = sum(item["reported"] for item in profile_buckets.values())
         total_failed = sum(item["failed"] for item in profile_buckets.values())
         total_rework = sum(item["rework_attempts"] for item in profile_buckets.values())
+        execution_records = [{
+            "execution_id": row["id"], "workflow_run_id": row["workflow_run_id"],
+            "task_id": row["task_id"], "task_title": row["task_title"],
+            "stage_key": row["stage_key"], "agent_profile": row["profile_key"],
+            "worker_id": row["worker_id"], "status": row["status"],
+            "worker_outcome": row["worker_outcome"],
+            "worker_started_at": row["worker_started_at"],
+            "worker_finished_at": row["worker_finished_at"],
+            "retry_of_execution_id": row["retry_of_execution_id"],
+            "is_actual_report": row["id"] in reported_execution_ids,
+        } for row in executions]
+        artifact_review_records = [{
+            "artifact_id": row["id"], "artifact_key": row["artifact_key"],
+            "title": row["title"], "execution_id": row["execution_id"],
+            "workflow_run_id": row["workflow_run_id"], "task_id": row["task_id"],
+            "task_title": row["task_title"], "stage_key": row["stage_key"],
+            "agent_profile": row["profile_key"], "review_status": row["review_status"],
+            "review_comment": row["review_comment"], "reviewed_at": row["reviewed_at"],
+        } for row in artifacts]
         return {
             "project_id": project_id, "days": days, "generated_at": as_of.isoformat(),
             "summary": {
@@ -545,6 +565,14 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             },
             "workflow_structures": template_metrics,
             "daily_trends": daily_trends,
+            "traceability": {
+                "execution_records": execution_records[:100],
+                "execution_records_total": len(execution_records),
+                "execution_records_truncated": len(execution_records) > 100,
+                "artifact_review_records": artifact_review_records[:100],
+                "artifact_review_records_total": len(artifact_review_records),
+                "artifact_review_records_truncated": len(artifact_review_records) > 100,
+            },
             "stage_quality": stage_metrics,
             "agent_profiles": finish_execution_buckets(profile_buckets),
             "workers": finish_execution_buckets(worker_buckets),
