@@ -1682,6 +1682,54 @@ def test_worker_token_rotation_revocation_maintenance_and_health():
     )
     assert revoked["status"] == "REVOKED"
     assert revoked["active_leases_preserved"] is True
+def test_worker_heartbeat_history_is_sampled_and_project_scoped():
+    c = _setup()
+    app = FakeApp()
+    manager = {"actor_type": "MEMBER", "id": "member-b", "tenant_id": "tenant-a"}
+    worker_identity = {}
+    stamps = iter([
+        "2026-12-08T00:00:00+00:00",  # registration
+        "2026-12-08T00:00:01+00:00",  # first heartbeat sample
+        "2026-12-08T00:00:20+00:00",  # suppressed by sampling interval
+        "2026-12-08T00:01:01+00:00",  # next sample
+    ])
+    def require_worker(_authorization):
+        return worker_identity
+    register_workflow_agent_execution_routes(
+        app, lambda: c, lambda _authorization: manager,
+        lambda _c, _pid, _actor: None, lambda *_args: None,
+        require_worker=require_worker, now=lambda: next(stamps),
+    )
+    created = app.routes["/api/v1/projects/{project_id}/workflow-workers"](
+        "project-a", {"name": "history-worker"}, authorization="Bearer manager"
+    )
+    worker_identity.update({
+        "worker_id": created["id"], "tenant_id": "tenant-a",
+        "project_id": "project-a", "status": "ACTIVE", "max_concurrency": 5,
+    })
+    heartbeat = app.routes["/internal/v1/workflow-workers/heartbeat"]
+    heartbeat(authorization="Bearer worker")
+    heartbeat(authorization="Bearer worker")
+    heartbeat(authorization="Bearer worker")
+
+    history = app.routes[
+        "/api/v1/projects/{project_id}/workflow-workers/{worker_id}/heartbeat-history"
+    ]("project-a", created["id"], limit=20, authorization="Bearer manager")
+    assert history["count"] == 2
+    assert history["sample_interval_seconds"] == 60
+    assert history["retention_days"] == 30
+    assert history["items"][0]["observed_at"] == "2026-12-08T00:01:01+00:00"
+    assert history["items"][0]["runtime_health"] == "UNKNOWN"
+    assert history["items"][0]["drained"] is False
+    assert "does not represent Runtime" in history["runtime_health_note"] or "不代表 Runtime" in history["runtime_health_note"]
+
+    with pytest.raises(HTTPException) as missing_worker:
+        app.routes[
+            "/api/v1/projects/{project_id}/workflow-workers/{worker_id}/heartbeat-history"
+        ]("project-a", "wkr_other_project", limit=20, authorization="Bearer manager")
+    assert missing_worker.value.status_code == 404
+
+
 def test_manager_must_confirm_runtime_stopped_before_reclaiming_expired_lease():
     c = _setup()
     record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
