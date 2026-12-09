@@ -1861,8 +1861,9 @@ def test_unified_worker_audit_query_combines_sources_filters_and_redacts_secrets
     ]
     result = route("project-a", limit=10, offset=0, authorization="Bearer member")
     assert result["read_only"] is True
-    assert result["total"] == 3
+    assert result["total"] == 4
     assert {item["event_type"] for item in result["items"]} == {
+        "workflow.agent_execution.planned",
         "TOKEN_ROTATED", "workflow.agent_execution.retry_created",
         "workflow.agent_execution.claimed",
     }
@@ -1883,7 +1884,7 @@ def test_unified_worker_audit_query_combines_sources_filters_and_redacts_secrets
     assert filtered["items"][0]["execution_id"] == record["id"]
 
     paged = route("project-a", limit=1, offset=1, authorization="Bearer member")
-    assert paged["total"] == 3
+    assert paged["total"] == 4
     assert len(paged["items"]) == 1
     assert paged["has_more"] is True
 
