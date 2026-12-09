@@ -179,7 +179,8 @@ function exportQualityTraceability(kind:'executions'|'artifacts'){
     ? ['Execution ID','Workflow Run ID','Task ID','任务','阶段','Agent Profile','Worker ID','执行状态','Worker 回报','开始时间','完成时间','返工来源 Execution ID','真实终态回报']
     : ['Artifact ID','Artifact Key','交付物','Execution ID','Workflow Run ID','Task ID','任务','阶段','Agent Profile','审核状态','审核意见','审核时间'];
   const cell=(value:unknown)=>'"'+String(value??'').replace(/"/g,'""')+'"';
-  const csv='\uFEFF'+[headers,...rows].map(row=>row.map(cell).join(',')).join('\r\n');
+  const csv='\uFEFF'+[headers,...rows].map(row=>row.map(cell).join(',')).join('\r
+');
   const blob=new Blob([csv],{type:'text/csv;charset=utf-8;'});
   const url=URL.createObjectURL(blob);
   const link=document.createElement('a');
@@ -381,7 +382,8 @@ async function loadAudit(){
 }
 function auditEventLabel(event:AuditEvent){
   const labels:Record<string,string>={
-    RUN_STARTED:'Workflow Run 已启动',RUN_BASELINED:'历史 Run 已纳入追踪',STAGE_TRANSITIONED:'Workflow 阶段迁移',RUN_TERMINATED:'Workflow Run 已人工终止',\n    TOKEN_ROTATED:'Worker Token 已轮换',REVOKED:'Worker 凭证已撤销',
+    RUN_STARTED:'Workflow Run 已启动',RUN_BASELINED:'历史 Run 已纳入追踪',STAGE_TRANSITIONED:'Workflow 阶段迁移',RUN_TERMINATED:'Workflow Run 已人工终止',
+    TOKEN_ROTATED:'Worker Token 已轮换',REVOKED:'Worker 凭证已撤销',
     MAINTENANCE_ENABLED:'进入维护模式',MAINTENANCE_DISABLED:'退出维护模式',
     DRAINED:'Worker 已进入排空',RESUMED:'Worker 已恢复',
     'workflow.agent_execution.planned':'执行计划已创建',
@@ -396,7 +398,8 @@ function auditEventLabel(event:AuditEvent){
     'workflow.agent_execution.intervention_unassigned':'取消异常处理责任人指派',
     'workflow.agent_execution.context_accessed':'Worker 获取执行上下文',
     'workflow.agent_execution.cancelled':'执行已取消',
-    'workflow.agent_execution.artifact_submitted':'Worker 提交交付物',\n    'workflow.agent_execution.artifact_reviewed':'人工审核交付物'
+    'workflow.agent_execution.artifact_submitted':'Worker 提交交付物',
+    'workflow.agent_execution.artifact_reviewed':'人工审核交付物'
   };
   return labels[event.event_type]||event.event_type;
 }
@@ -613,7 +616,8 @@ function executionEventLabel(event:AgentExecutionEvent){
     'workflow.agent_execution.failed':'Worker 回报失败',
     'workflow.agent_execution.retry_scheduled':'系统安排自动重试',
     'workflow.agent_execution.retry_created':'负责人创建人工返工',
-    'workflow.agent_execution.artifact_submitted':'Worker 提交交付物',\n    'workflow.agent_execution.artifact_reviewed':'人工审核交付物',
+    'workflow.agent_execution.artifact_submitted':'Worker 提交交付物',
+    'workflow.agent_execution.artifact_reviewed':'人工审核交付物',
     'workflow.agent_execution.intervention_assigned':'指派异常处理责任人',
     'workflow.agent_execution.intervention_unassigned':'取消异常处理责任人指派',
     'workflow.agent_execution.context_accessed':'Worker 获取执行上下文',
