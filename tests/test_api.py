@@ -213,6 +213,7 @@ def test_orchestrated_agent_stage_exit_requires_success_and_human_approved_artif
     from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
     from app.workflow_run_store import ensure_workflow_run_schema
     from fastapi import HTTPException
+    import pytest
 
     pid, developer_id, _, tid = setup_project_task()
     ensure_workflow_run_schema(main_module.conn)
@@ -2605,10 +2606,10 @@ def test_rc26_workflow_runtime_custom_gate_is_project_scoped_and_idempotent():
     workflow = client.put(f'/api/v1/projects/{pid}/workflow', headers=ADMIN, json={
         'enabled': True,
         'stages': [
-            {'key':'OPEN','name':'需求','order':1,'approval_role':'none','sla_seconds':None},
-            {'key':'TEST','name':'测试','order':2,'approval_role':'none','sla_seconds':3600},
-            {'key':'REVIEW','name':'审核','order':3,'approval_role':'reviewer','sla_seconds':7200},
-            {'key':'DONE','name':'完成','order':4,'approval_role':'none','sla_seconds':None},
+            {'key':'OPEN','name':'需求','order':1,'approval_role':'none','sla_seconds':None,'next_keys':['TEST']},
+            {'key':'TEST','name':'测试','order':2,'approval_role':'none','sla_seconds':3600,'next_keys':['REVIEW']},
+            {'key':'REVIEW','name':'审核','order':3,'approval_role':'reviewer','sla_seconds':7200,'next_keys':['DONE']},
+            {'key':'DONE','name':'完成','order':4,'approval_role':'none','sla_seconds':None,'next_keys':[]},
         ],
     })
     assert workflow.status_code == 200, workflow.text
