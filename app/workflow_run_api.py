@@ -296,6 +296,213 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             ],
         }
 
+
+    @app.get("/api/v1/projects/{project_id}/workflow-runs/quality")
+    def workflow_run_quality(project_id: str, days: int = 30, authorization: str = Header(None)):
+        """Read-only quality analytics grouped by immutable Workflow structure and actual execution reports."""
+        if days not in (7, 30, 90):
+            raise HTTPException(422, "days must be one of 7, 30, or 90")
+        with conn() as c:
+            _, tenant_id = project_context(c, project_id, authorization)
+            stamp = now()
+            try:
+                as_of = __import__("datetime").datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+                if as_of.tzinfo is None:
+                    as_of = as_of.replace(tzinfo=__import__("datetime").timezone.utc)
+            except (TypeError, ValueError):
+                as_of = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+            cutoff = (as_of - __import__("datetime").timedelta(days=days)).isoformat()
+            runs = c.execute(
+                """SELECT wr.id,wr.task_id,wr.status,wr.workflow_snapshot_json,wr.started_at,
+                          wr.completed_at,wr.updated_at
+                   FROM workflow_runs wr
+                   WHERE wr.tenant_id=? AND wr.project_id=? AND wr.started_at>=?
+                   ORDER BY wr.started_at DESC,wr.id""",
+                (tenant_id, project_id, cutoff),
+            ).fetchall()
+            run_ids = [row["id"] for row in runs]
+            executions = []
+            artifacts = []
+            if run_ids:
+                marks = ",".join("?" for _ in run_ids)
+                executions = c.execute(
+                    f"""SELECT e.id,e.workflow_run_id,e.stage_key,e.profile_key,e.worker_id,
+                               e.worker_outcome,e.worker_started_at,e.worker_finished_at,
+                               e.retry_of_execution_id,e.status
+                        FROM workflow_agent_executions e
+                        WHERE e.tenant_id=? AND e.project_id=? AND e.workflow_run_id IN ({marks})
+                        ORDER BY e.created_at,e.id""",
+                    (tenant_id, project_id, *run_ids),
+                ).fetchall()
+                artifacts = c.execute(
+                    f"""SELECT a.id,a.execution_id,a.review_status,a.review_comment,a.reviewed_at,
+                               e.workflow_run_id,e.stage_key,e.profile_key
+                        FROM workflow_agent_execution_artifacts a
+                        JOIN workflow_agent_executions e
+                          ON e.tenant_id=a.tenant_id AND e.id=a.execution_id
+                        WHERE a.tenant_id=? AND a.project_id=? AND e.workflow_run_id IN ({marks})
+                        ORDER BY a.created_at,a.id""",
+                    (tenant_id, project_id, *run_ids),
+                ).fetchall()
+
+        def parse_quality_time(value):
+            if not value:
+                return None
+            try:
+                parsed = __import__("datetime").datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                return parsed.replace(tzinfo=__import__("datetime").timezone.utc) if parsed.tzinfo is None else parsed
+            except (TypeError, ValueError):
+                return None
+
+        template_buckets = {}
+        run_template = {}
+        run_duration_samples = {}
+        run_counts = {"ACTIVE": 0, "COMPLETED": 0, "CANCELLED": 0}
+        for run in runs:
+            run_counts[run["status"]] = run_counts.get(run["status"], 0) + 1
+            try:
+                snapshot = json.loads(run["workflow_snapshot_json"] or "[]")
+            except (TypeError, ValueError):
+                snapshot = []
+            stages = [
+                {"key": str(item.get("key") or ""), "name": str(item.get("name") or item.get("key") or "")}
+                for item in snapshot if isinstance(item, dict)
+            ]
+            signature = json.dumps(stages, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            bucket = template_buckets.setdefault(signature, {
+                "template_key": "structure:" + __import__("hashlib").sha1(signature.encode("utf-8")).hexdigest()[:12],
+                "template_label": " → ".join(item["name"] for item in stages) or "未命名流程结构",
+                "stage_keys": [item["key"] for item in stages],
+                "runs": 0, "completed": 0, "active": 0, "cancelled": 0, "durations": [],
+            })
+            bucket["runs"] += 1
+            bucket[run["status"].lower()] += 1
+            run_template[run["id"]] = bucket["template_key"]
+            if run["status"] == "COMPLETED":
+                started = parse_quality_time(run["started_at"])
+                ended = parse_quality_time(run["completed_at"] or run["updated_at"])
+                if started and ended:
+                    bucket["durations"].append(max(0.0, (ended - started).total_seconds()))
+
+        def new_execution_bucket(key, label):
+            return {"key": key, "label": label, "reported": 0, "succeeded": 0, "failed": 0,
+                    "rework_attempts": 0, "duration_samples": []}
+
+        profile_buckets = {}
+        worker_buckets = {}
+        stage_buckets = {}
+        template_execution_buckets = {}
+        reported_execution_ids = set()
+        for row in executions:
+            outcome = row["worker_outcome"]
+            actual = outcome in ("SUCCEEDED", "FAILED") and bool(row["worker_finished_at"])
+            if not actual:
+                continue
+            reported_execution_ids.add(row["id"])
+            duration = None
+            started = parse_quality_time(row["worker_started_at"])
+            finished = parse_quality_time(row["worker_finished_at"])
+            if started and finished:
+                duration = max(0.0, (finished - started).total_seconds())
+            keys = [
+                (profile_buckets, row["profile_key"], row["profile_key"]),
+                (stage_buckets, row["stage_key"], row["stage_key"]),
+                (template_execution_buckets, run_template.get(row["workflow_run_id"], "unknown"), run_template.get(row["workflow_run_id"], "未知流程结构")),
+            ]
+            if row["worker_id"]:
+                keys.append((worker_buckets, row["worker_id"], row["worker_id"]))
+            for buckets, key, label in keys:
+                bucket = buckets.setdefault(key, new_execution_bucket(key, label))
+                bucket["reported"] += 1
+                bucket["succeeded" if outcome == "SUCCEEDED" else "failed"] += 1
+                if row["retry_of_execution_id"]:
+                    bucket["rework_attempts"] += 1
+                if duration is not None:
+                    bucket["duration_samples"].append(duration)
+
+        def finish_execution_buckets(buckets):
+            result = []
+            for bucket in buckets.values():
+                samples = bucket.pop("duration_samples")
+                reported = bucket["reported"]
+                result.append({
+                    **bucket,
+                    "success_rate": round(bucket["succeeded"] / reported * 100, 1) if reported else 0.0,
+                    "failure_rate": round(bucket["failed"] / reported * 100, 1) if reported else 0.0,
+                    "rework_rate": round(bucket["rework_attempts"] / reported * 100, 1) if reported else 0.0,
+                    "average_duration_seconds": round(sum(samples) / len(samples), 1) if samples else None,
+                    "duration_sample_count": len(samples),
+                })
+            result.sort(key=lambda item: (-item["failed"], -item["rework_attempts"], item["label"]))
+            return result
+
+        stage_quality = {}
+        for key, bucket in stage_buckets.items():
+            stage_quality[key] = bucket
+        artifact_totals = {"total": 0, "approved": 0, "rejected": 0, "pending": 0}
+        review_reasons = {}
+        for artifact in artifacts:
+            status = artifact["review_status"]
+            artifact_totals["total"] += 1
+            if status == "APPROVED":
+                artifact_totals["approved"] += 1
+            elif status == "REJECTED":
+                artifact_totals["rejected"] += 1
+                reason = " ".join(str(artifact["review_comment"] or "").split()).strip() or "未填写驳回原因"
+                reason_bucket = review_reasons.setdefault(reason, {"reason": reason, "count": 0, "stage_key": artifact["stage_key"]})
+                reason_bucket["count"] += 1
+            elif status == "PENDING":
+                artifact_totals["pending"] += 1
+        reviewed = artifact_totals["approved"] + artifact_totals["rejected"]
+        template_metrics = []
+        for bucket in template_buckets.values():
+            samples = bucket.pop("durations")
+            template_metrics.append({
+                **bucket,
+                "completion_rate": round(bucket["completed"] / bucket["runs"] * 100, 1) if bucket["runs"] else 0.0,
+                "average_completed_duration_seconds": round(sum(samples) / len(samples), 1) if samples else None,
+                "duration_sample_count": len(samples),
+            })
+        template_metrics.sort(key=lambda item: (-item["runs"], item["template_label"]))
+        stage_metrics = finish_execution_buckets(stage_buckets)
+        for item in stage_metrics:
+            item["failed_executions"] = item["failed"]
+            item["rework_executions"] = item["rework_attempts"]
+        total_reported = sum(item["reported"] for item in profile_buckets.values())
+        total_failed = sum(item["failed"] for item in profile_buckets.values())
+        total_rework = sum(item["rework_attempts"] for item in profile_buckets.values())
+        return {
+            "project_id": project_id, "days": days, "generated_at": as_of.isoformat(),
+            "summary": {
+                "total_runs": len(runs), "completed_runs": run_counts.get("COMPLETED", 0),
+                "active_runs": run_counts.get("ACTIVE", 0), "cancelled_runs": run_counts.get("CANCELLED", 0),
+                "reported_executions": total_reported, "failed_executions": total_failed,
+                "rework_executions": total_rework,
+                "execution_failure_rate": round(total_failed / total_reported * 100, 1) if total_reported else 0.0,
+                "artifact_reviews": reviewed,
+                "artifact_rejection_rate": round(artifact_totals["rejected"] / reviewed * 100, 1) if reviewed else 0.0,
+            },
+            "workflow_structures": template_metrics,
+            "stage_quality": stage_metrics,
+            "agent_profiles": finish_execution_buckets(profile_buckets),
+            "workers": finish_execution_buckets(worker_buckets),
+            "artifact_reviews": {
+                **artifact_totals,
+                "reviewed": reviewed,
+                "rejection_rate": round(artifact_totals["rejected"] / reviewed * 100, 1) if reviewed else 0.0,
+                "top_rejection_reasons": sorted(review_reasons.values(), key=lambda item: (-item["count"], item["reason"]))[:10],
+            },
+            "metric_notes": [
+                "当前 Workflow Run 不保存独立模板 ID/版本；workflow_structures 按 Run 不可变快照中的阶段 key/name 序列归并，不冒充模板名称。",
+                "执行成功率、失败率和耗时只统计 worker_outcome 为 SUCCEEDED/FAILED 且存在 worker_finished_at 的真实终态回报。",
+                "返工次数按 retry_of_execution_id 统计；返工执行仍作为独立实际执行样本。",
+                "Worker 维度仅统计有 worker_id 的终态回报；未分配 Worker 的执行不归入任何 Worker。",
+                "交付物驳回率分母为已审核（APPROVED + REJECTED）数量；PENDING 不进入分母。",
+                "驳回原因按人工审核意见原文归并，不推断根因类别；请勿将统计结果当作自动责任判定。",
+            ],
+            "read_only": True,
+        }
+
     @app.get("/api/v1/projects/{project_id}/workflow-runs/{run_id}")
     def get_workflow_run(project_id: str, run_id: str, authorization: str = Header(None)):
         with conn() as c:
