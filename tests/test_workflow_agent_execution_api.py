@@ -761,6 +761,25 @@ def test_rejected_artifact_retry_creates_new_execution_and_passes_review_feedbac
     assert new_execution["status"] == "PLANNED"
     assert new_execution["retry_of_execution_id"] == record["id"]
     assert new_execution["superseded_by_execution_id"] is None
+    assert new_execution["source_artifacts"] == [{
+        "artifact_id": "artifact-rejected",
+        "artifact_key": "commit-main",
+        "artifact_type": "git_commit",
+        "title": "First implementation",
+        "review_comment": "缺少异常处理和对应测试",
+        "reviewed_by_member_id": "member-a",
+        "reviewed_at": "2026-12-07T00:01:00+00:00",
+    }]
+
+    retry_event = c.execute(
+        """SELECT event_type,payload_json FROM workflow_agent_execution_events
+           WHERE execution_id=? AND event_type='workflow.agent_execution.retry_created'""",
+        (new_execution["id"],),
+    ).fetchone()
+    retry_payload = json.loads(retry_event["payload_json"])
+    assert retry_payload["retry_of_execution_id"] == record["id"]
+    assert retry_payload["source_artifacts"][0]["artifact_id"] == "artifact-rejected"
+    assert retry_payload["source_artifacts"][0]["review_comment"] == "缺少异常处理和对应测试"
 
     old = c.execute(
         "SELECT superseded_by_execution_id FROM workflow_agent_executions WHERE id=?",
@@ -789,8 +808,10 @@ def test_rejected_artifact_retry_creates_new_execution_and_passes_review_feedbac
         authorization="Bearer worker-secret",
     )
     assert context["execution"]["retry_of_execution_id"] == record["id"]
+    assert context["execution"]["retry_feedback"][0]["artifact_id"] == "artifact-rejected"
     assert context["execution"]["retry_feedback"][0]["artifact_key"] == "commit-main"
     assert context["execution"]["retry_feedback"][0]["review_comment"] == "缺少异常处理和对应测试"
+    assert context["execution"]["retry_feedback"][0]["reviewed_by_member_id"] == "member-a"
     assert "lease_token" not in json.dumps(context)
 
 
