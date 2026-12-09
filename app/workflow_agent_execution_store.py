@@ -107,6 +107,11 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
             ("dispatch_paused_by", "TEXT"),
             ("dispatch_pause_reason", "TEXT"),
             ("worker_started_at", "TEXT"),
+            ("lease_recovery_state", "TEXT NOT NULL DEFAULT 'NONE'"),
+            ("lease_recovery_detected_at", "TEXT"),
+            ("lease_recovery_resolved_at", "TEXT"),
+            ("lease_recovery_resolved_by", "TEXT"),
+            ("lease_recovery_note", "TEXT"),
         ):
             if name not in columns:
                 c.execute(f"ALTER TABLE workflow_agent_executions ADD COLUMN {name} {definition}")
@@ -328,37 +333,37 @@ def lock_worker_claim_capacity(c, *, worker_id: str, timestamp: str) -> int:
 def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
                             timestamp: str, lease_expires_at: str, project_id: str | None = None) -> list[dict[str, Any]]:
     """Atomically lease available PLANNED executions; never dispatch an Agent."""
-    # Expired leases consume an attempt. Once the configured retry budget
-    # has been used, close the execution as FAILED instead of leasing it again.
-    exhausted = c.execute(
+    # Lease expiry is not proof that the external Runtime has stopped.
+    # Quarantine expired leases and require explicit human confirmation.
+    expired_rows = c.execute(
         """SELECT id,tenant_id,worker_id,attempt_count,max_retries
            FROM workflow_agent_executions
-           WHERE status='PLANNED' AND worker_outcome IS NULL AND lease_expires_at IS NOT NULL
-             AND lease_expires_at<=? AND attempt_count>max_retries""",
+           WHERE status='PLANNED' AND worker_outcome IS NULL
+             AND worker_id IS NOT NULL AND lease_expires_at IS NOT NULL
+             AND lease_expires_at<=? AND lease_recovery_state='NONE'""",
         (timestamp,),
     ).fetchall()
-    for item in exhausted:
+    for item in expired_rows:
         changed = c.execute(
             """UPDATE workflow_agent_executions
-               SET status='FAILED',failure_code='LEASE_EXPIRED_RETRIES_EXHAUSTED',
-                   failure_message='Worker lease expired after retry budget was exhausted',
-                   updated_at=?
-               WHERE id=? AND tenant_id=? AND status='PLANNED' AND worker_outcome IS NULL
-                 AND lease_expires_at<=? AND attempt_count>max_retries""",
-            (timestamp, item["id"], item["tenant_id"], timestamp),
+               SET lease_recovery_state='REQUIRED',lease_recovery_detected_at=?,updated_at=?
+               WHERE id=? AND tenant_id=? AND status='PLANNED'
+                 AND worker_id=? AND lease_expires_at<=? AND lease_recovery_state='NONE'""",
+            (timestamp, timestamp, item["id"], item["tenant_id"], item["worker_id"], timestamp),
         )
         if changed.rowcount == 1:
             _worker_event(
-                c, item["id"], item["tenant_id"], item["worker_id"] or worker_id,
-                "workflow.agent_execution.lease_exhausted",
+                c, item["id"], item["tenant_id"], item["worker_id"],
+                "workflow.agent_execution.lease_recovery_required",
                 {"attempt_count": item["attempt_count"], "max_retries": item["max_retries"],
-                 "failure_code": "LEASE_EXPIRED_RETRIES_EXHAUSTED"},
+                 "warning": "Lease expiry does not prove the external Runtime has stopped"},
                 timestamp,
             )
 
     rows = c.execute(
         """SELECT id,tenant_id,task_id FROM workflow_agent_executions
            WHERE status='PLANNED' AND worker_outcome IS NULL AND attempt_count<=max_retries
+             AND worker_id IS NULL AND lease_token IS NULL AND lease_expires_at IS NULL
              AND (available_at IS NULL OR available_at<=?)
              AND (lease_expires_at IS NULL OR lease_expires_at<=?)
              AND dispatch_paused_at IS NULL
