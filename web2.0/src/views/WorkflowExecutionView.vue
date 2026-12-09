@@ -281,6 +281,7 @@ async function load(){
     const qs=new URLSearchParams({limit:'50',offset:'0'});
     if(statusFilter.value)qs.set('status',statusFilter.value);
     if(stageFilter.value)qs.set('stage_key',stageFilter.value);
+    if(runSearch.value.trim())qs.set('search',runSearch.value.trim());
     const interventionQs=new URLSearchParams({limit:'100',offset:'0'});
     if(interventionCategoryFilter.value)interventionQs.set('category',interventionCategoryFilter.value);
     if(stageFilter.value)interventionQs.set('stage_key',stageFilter.value);
@@ -424,6 +425,7 @@ async function loadMoreRuns(){
     const qs=new URLSearchParams({limit:'50',offset:String(offset)});
     if(statusFilter.value)qs.set('status',statusFilter.value);
     if(stageFilter.value)qs.set('stage_key',stageFilter.value);
+    if(runSearch.value.trim())qs.set('search',runSearch.value.trim());
     const page=await api<{items:RunItem[];has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-runs?${qs.toString()}`);
     runs.value=[...runs.value,...(page.items||[])];runsHasMore.value=page.has_more;
   }catch(e){showToast(e instanceof Error?e.message:'加载更多执行实例失败','error');}
