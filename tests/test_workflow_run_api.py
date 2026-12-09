@@ -62,9 +62,17 @@ def test_workflow_run_list_and_event_history_are_paginated_and_tenant_scoped():
 
     first_page = list_runs("p1", limit=50, offset=0, authorization="member")
     second_page = list_runs("p1", limit=50, offset=50, authorization="member")
+    by_task_title = list_runs("p1", search="task", limit=50, offset=0, authorization="member")
+    by_requirement_title = list_runs("p1", search="REQUIREMENT", limit=50, offset=0, authorization="member")
+    by_run_id = list_runs("p1", search="run1", limit=50, offset=0, authorization="member")
+    no_match = list_runs("p1", search="missing", limit=50, offset=0, authorization="member")
     assert first_page["total"] == 1
     assert first_page["has_more"] is False
     assert second_page["items"] == []
+    assert by_task_title["total"] == 1
+    assert by_requirement_title["total"] == 1
+    assert by_run_id["total"] == 1
+    assert no_match["total"] == 0
 
     run = detail("p1","run1",authorization="member")
     assert len(run["events"]) == 50
