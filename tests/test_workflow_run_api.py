@@ -433,3 +433,100 @@ def test_workflow_advance_to_agent_plans_execution_claimable_by_worker():
     assert claimed[0]["id"] == result["agent_execution"]["id"]
     assert claimed[0]["profile_key"] == "engineering.default"
     assert claimed[0]["attempt_count"] == 1
+
+
+
+def test_workflow_run_observability_reports_stage_sla_worker_outcomes_and_rework_read_only():
+    from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
+        CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL);
+        CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL);
+        INSERT INTO projects VALUES('p1','tenant-a');
+        INSERT INTO requirements VALUES('req1','p1','Requirement');
+        INSERT INTO tasks VALUES('task1','req1','Task');
+    """)
+    ensure_workflow_run_schema(lambda: db)
+    ensure_workflow_agent_execution_schema(lambda: db)
+    snapshot = [
+        {"key":"DESIGN","name":"设计","node_config":{"node_type":"MANUAL","timeout_seconds":60}},
+        {"key":"BUILD","name":"开发","node_config":{"node_type":"AGENT","timeout_seconds":120}},
+        {"key":"DONE","name":"完成","node_config":{"node_type":"SYSTEM"}},
+    ]
+    db.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+         started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)""",
+        ("run1","tenant-a","p1","task1","ACTIVE","BUILD",json.dumps(snapshot),
+         "2026-12-08T00:00:00Z","2026-12-08T00:02:00Z"))
+    for sequence, stage, stamp, event_type in (
+        (1,"DESIGN","2026-12-08T00:00:00Z","RUN_STARTED"),
+        (2,"BUILD","2026-12-08T00:02:00Z","STAGE_TRANSITIONED"),
+    ):
+        db.execute("""INSERT INTO workflow_run_events
+            (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,
+             to_stage_key,actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (f"event{sequence}","tenant-a","run1","p1","task1",event_type,
+             None if sequence == 1 else "DESIGN",stage,"member1","MEMBER","",
+             json.dumps(next(x for x in snapshot if x["key"] == stage)),stamp,sequence))
+
+    base = ("tenant-a","p1","task1","run1","BUILD","engineering.default","member1")
+    db.execute("""INSERT INTO workflow_agent_executions
+        (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
+         initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
+         retry_delay_seconds,created_at,updated_at,worker_outcome,worker_started_at,
+         worker_finished_at,retry_of_execution_id)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        ("exec1",*base,"idem1","FAILED",120,1,30,"2026-12-08T00:02:00Z",
+         "2026-12-08T00:04:00Z","FAILED","2026-12-08T00:02:10Z",
+         "2026-12-08T00:04:00Z","exec0"))
+    db.execute("""INSERT INTO workflow_agent_execution_artifacts
+        (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,title,uri,
+         review_status,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+        ("artifact1","tenant-a","exec1","p1","task1","report","REPORT","报告",
+         "https://example.test/report","REJECTED","2026-12-08T00:04:00Z"))
+    db.commit()
+
+    current = {"actor_type":"MEMBER","tenant_id":"tenant-a","role":"member"}
+    app = FakeApp()
+    register_workflow_run_routes(
+        app, lambda: db, lambda _: dict(current),
+        lambda _c, project_id, _actor: None if project_id == "p1" else
+            (_ for _ in ()).throw(HTTPException(404, "Project not found")),
+        lambda: "2026-12-08T00:05:00Z",
+    )
+    route = app.routes[("GET","/api/v1/projects/{project_id}/workflow-runs/observability")]
+    result = route("p1",days=7,authorization="member")
+    assert result["read_only"] is True
+    assert result["summary"]["total_runs"] == 1
+    assert result["summary"]["active_runs"] == 1
+    assert result["summary"]["configured_sla_breaches"] == 2
+    stages = {item["stage_key"]: item for item in result["stage_metrics"]}
+    assert stages["DESIGN"]["average_duration_seconds"] == 120.0
+    assert stages["DESIGN"]["sla_breaches"] == 1
+    assert stages["BUILD"]["sla_overdue_active"] == 1
+    assert stages["BUILD"]["sla_configured"] is True
+    assert result["execution_metrics"]["reported"] == 1
+    assert result["execution_metrics"]["failed"] == 1
+    assert result["execution_metrics"]["rework_attempts"] == 1
+    assert result["execution_metrics"]["rejected_artifacts"] == 1
+    assert result["execution_metrics"]["success_rate"] == 0.0
+    assert any("PLANNED" in note for note in result["metric_notes"])
+
+    try:
+        route("p1",days=14,authorization="member")
+    except HTTPException as exc:
+        assert exc.status_code == 422
+    else:
+        raise AssertionError("unsupported observability window must be rejected")
+    current["tenant_id"] = "tenant-b"
+    try:
+        route("p1",days=7,authorization="member")
+    except HTTPException as exc:
+        assert exc.status_code == 404
+    else:
+        raise AssertionError("cross-tenant observability access must be rejected")
