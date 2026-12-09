@@ -56,7 +56,7 @@ interface WorkflowObservability {
   summary:{total_runs:number;active_runs:number;completed_runs:number;cancelled_runs:number;completion_rate:number;average_completed_run_duration_seconds:number|null;configured_sla_breaches:number};
   stage_metrics:Array<{stage_key:string;stage_name:string;entries:number;closed:number;active:number;run_count:number;average_duration_seconds:number|null;max_duration_seconds:number|null;sla_timeout_seconds:number|null;sla_configured:boolean;sla_breaches:number;sla_overdue_active:number}>;
   execution_metrics:{reported:number;succeeded:number;failed:number;rework_attempts:number;artifacts:number;approved_artifacts:number;rejected_artifacts:number;pending_artifacts:number;success_rate:number;failure_rate:number;rework_rate:number};
-  runs:Array<{workflow_run_id:string;task_id:string;task_title:string;status:string;current_stage_key:string;duration_seconds:number|null}>;
+  runs:Array<{workflow_run_id:string;task_id:string;task_title:string;status:string;current_stage_key:string;duration_seconds:number|null;stage_occurrences:Array<{stage_key:string;stage_name:string;entered_at:string;exited_at:string|null;duration_seconds:number|null;sla_timeout_seconds:number|null;sla_breached:boolean;active:boolean}>}>;
   runs_truncated:boolean; read_only:boolean; metric_notes:string[];
 }
 
@@ -109,6 +109,9 @@ const auditEventFilter=ref('');
 const auditLoading=ref(false);
 const workerMetricsDays=ref(30);
 const workerMetrics=ref<WorkerMetrics>({days:30,generated_at:'',metric_scope:'',totals:{total:0,succeeded:0,failed:0,success_rate:0,failure_rate:0,average_duration_seconds:null},workers:[]});
+const selectedObservabilityStage=ref('');
+const selectedRunAuditEvents=ref<AuditEvent[]>([]);
+const observabilityRunsForStage=computed(()=>workflowObservability.value.runs.filter(run=>run.stage_occurrences?.some(stage=>stage.stage_key===selectedObservabilityStage.value)));
 const workflowObservability=ref<WorkflowObservability>({days:30,generated_at:'',summary:{total_runs:0,active_runs:0,completed_runs:0,cancelled_runs:0,completion_rate:0,average_completed_run_duration_seconds:null,configured_sla_breaches:0},stage_metrics:[],execution_metrics:{reported:0,succeeded:0,failed:0,rework_attempts:0,artifacts:0,approved_artifacts:0,rejected_artifacts:0,pending_artifacts:0,success_rate:0,failure_rate:0,rework_rate:0},runs:[],runs_truncated:false,read_only:true,metric_notes:[]});
 const leaseRecoveries=ref<LeaseRecoveryItem[]>([]);
 const workerName=ref('');
@@ -582,13 +585,15 @@ async function openRun(run:RunItem){
   const runId=run.id;
   loadingExecutions.value=true;
   try{
-    const [detail,executions,decision]=await Promise.all([
+    const [detail,executions,decision,runAudit]=await Promise.all([
       api<RunDetail>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}`),
       api<{items:AgentExecution[]}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions?workflow_run_id=${encodeURIComponent(runId)}&limit=50&offset=0`),
-      api<Record<string,any>>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}/orchestration`)
+      api<Record<string,any>>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}/orchestration`),
+      api<{items:AuditEvent[]}>(`/api/v1/projects/${projectId.value}/workflow-audit-events?workflow_run_id=${encodeURIComponent(runId)}&limit=100&offset=0`).catch(()=>({items:[]}))
     ]);
     selected.value=detail;
     selectedExecutions.value=executions.items||[];
+    selectedRunAuditEvents.value=runAudit.items||[];
     executionEvents.value={};
     const eventResults=await Promise.all((executions.items||[]).map(async execution=>{
       const response=await api<{items:AgentExecutionEvent[]}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${execution.id}/events?limit=30&offset=0`).catch(()=>({items:[]}));
@@ -599,7 +604,7 @@ async function openRun(run:RunItem){
   }catch(e){showToast(e instanceof Error?e.message:'加载执行轨迹失败','error');}
   finally{loadingExecutions.value=false;}
 }
-watch([projectId,statusFilter,stageFilter,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];executionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
+watch([projectId,statusFilter,stageFilter,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];selectedRunAuditEvents.value=[];executionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
 onMounted(load);
 </script>
 
@@ -761,10 +766,16 @@ onMounted(load);
           <div v-if="workflowObservability.stage_metrics.length" class="mt-3">
             <p class="text-[11px] font-medium mb-2">阶段耗时与 SLA</p>
             <div class="space-y-2">
-              <article v-for="stage in workflowObservability.stage_metrics" :key="stage.stage_key" class="rounded-md bg-light-surface-container-low p-2">
+              <article v-for="stage in workflowObservability.stage_metrics" :key="stage.stage_key" class="rounded-md bg-light-surface-container-low p-2"
+                :class="selectedObservabilityStage===stage.stage_key?'ring-1 ring-light-primary':''">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <span class="text-xs font-medium">{{stage.stage_name}} <span class="text-[10px] text-light-on-surface-variant">({{stage.stage_key}})</span></span>
                   <span class="text-[10px] text-light-on-surface-variant">{{stage.entries}} 次进入 · 平均 {{stage.average_duration_seconds===null?'—':Math.round(stage.average_duration_seconds/60)+' 分钟'}}</span>
+                </div>
+                <div class="mt-2 flex justify-end">
+                  <button class="text-[10px] text-light-primary underline" @click="selectedObservabilityStage=selectedObservabilityStage===stage.stage_key?'':stage.stage_key">
+                    {{selectedObservabilityStage===stage.stage_key?'收起相关 Run':'查看相关 Run'}}
+                  </button>
                 </div>
                 <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-light-on-surface-variant">
                   <span>已结束 {{stage.closed}}</span><span>当前进行 {{stage.active}}</span>
@@ -774,6 +785,24 @@ onMounted(load);
                 </div>
               </article>
             </div>
+          </div>
+          <div v-if="selectedObservabilityStage" class="mt-3 rounded-md border border-light-outline-variant p-3">
+            <div class="flex items-center justify-between gap-2">
+              <p class="text-xs font-medium">{{stageName(selectedObservabilityStage)}} · 关联 Workflow Runs</p>
+              <span class="text-[10px] text-light-on-surface-variant">{{observabilityRunsForStage.length}} 条（当前窗口最多展示 100 条）</span>
+            </div>
+            <div v-if="observabilityRunsForStage.length" class="mt-2 space-y-2">
+              <button v-for="run in observabilityRunsForStage" :key="run.workflow_run_id" class="w-full rounded-md bg-light-surface-container-low p-2 text-left hover:bg-light-surface-container" @click="openQueueRun(run.workflow_run_id)">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-xs font-medium">{{run.task_title}}</span>
+                  <span class="text-[10px]" :class="run.stage_occurrences.find(item=>item.stage_key===selectedObservabilityStage)?.sla_breached?'text-light-error':'text-light-on-surface-variant'">
+                    {{run.stage_occurrences.find(item=>item.stage_key===selectedObservabilityStage)?.sla_breached?'SLA 超时':'未超时'}} · {{run.status==='ACTIVE'?'未结束':run.status==='COMPLETED'?'已完成':'已取消'}}
+                  </span>
+                </div>
+                <p class="mt-1 text-[10px] text-light-on-surface-variant">Run {{run.workflow_run_id}} · Task {{run.task_id}} · 阶段耗时 {{Math.round((run.stage_occurrences.find(item=>item.stage_key===selectedObservabilityStage)?.duration_seconds||0)/60)}} 分钟</p>
+              </button>
+            </div>
+            <p v-else class="mt-2 text-[11px] text-light-on-surface-variant">当前返回的 Run 中没有该阶段记录。</p>
           </div>
           <p v-else class="mt-3 text-[11px] text-light-on-surface-variant">所选时间范围内暂无阶段流转记录。</p>
           <div class="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-light-on-surface-variant">
@@ -1032,6 +1061,18 @@ onMounted(load);
               <p class="text-xs text-light-on-surface-variant mt-1">{{formatTime(ev.created_at)}} · {{ev.actor_type==='AGENT'?'Agent':'Human / System'}} · {{ev.actor_member_id||'系统事件'}}</p>
               <p v-if="ev.comment" class="text-xs mt-1 text-light-on-surface-variant">{{ev.comment}}</p>
             </div>
+          </div>
+          <div class="mt-5 border-t border-light-outline-variant pt-4">
+            <div class="flex items-center justify-between gap-2"><h3 class="text-sm font-semibold">该 Run 的统一审计事件</h3><span class="text-xs text-light-on-surface-variant">{{selectedRunAuditEvents.length}} 条</span></div>
+            <p class="mt-1 text-[11px] text-light-on-surface-variant">合并 Worker 回报、成员干预、交付物审核和 Worker 执行事件；敏感凭证字段已脱敏。</p>
+            <div v-if="selectedRunAuditEvents.length" class="mt-2 space-y-2">
+              <article v-for="event in selectedRunAuditEvents" :key="event.id" class="rounded-md bg-light-surface-container-low p-2">
+                <div class="flex flex-wrap items-center justify-between gap-2"><span class="text-xs font-medium">{{auditEventLabel(event)}}</span><span class="text-[10px] text-light-on-surface-variant">{{event.actor_type==='WORKER'?'Worker':'Human / System'}} · {{formatTime(event.created_at)}}</span></div>
+                <p class="mt-1 text-[10px] text-light-on-surface-variant">Execution {{event.execution_id||'—'}} · Worker {{event.worker_id||'—'}} · Actor {{event.actor_member_id||'—'}}</p>
+                <p v-if="auditEventSummary(event)" class="mt-1 text-[10px] text-light-on-surface-variant">{{auditEventSummary(event)}}</p>
+              </article>
+            </div>
+            <p v-else class="mt-2 text-[11px] text-light-on-surface-variant">该 Run 暂无统一审计事件。</p>
           </div>
           <div class="mt-5 border-t border-light-outline-variant pt-4">
             <div class="flex items-center justify-between gap-2"><h3 class="text-sm font-semibold">关联 Agent 执行记录</h3><span class="text-xs text-light-on-surface-variant">{{selectedExecutions.length}} 条</span></div>
