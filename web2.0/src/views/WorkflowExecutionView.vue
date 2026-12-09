@@ -41,7 +41,7 @@ interface WorkflowAlert {
   workflow_run_id:string|null; task_id:string|null; requires_human_review:boolean;
 }
 interface AuditEvent {
-  id:string; event_type:string; actor_type:'MEMBER'|'WORKER'; actor_member_id:string|null;
+  id:string; event_type:string; actor_type:'MEMBER'|'WORKER'|'SYSTEM'; actor_member_id:string|null;
   worker_id:string|null; execution_id:string|null; workflow_run_id:string|null; task_id:string|null;
   payload:Record<string,unknown>; created_at:string;
 }
@@ -381,7 +381,7 @@ async function loadAudit(){
 }
 function auditEventLabel(event:AuditEvent){
   const labels:Record<string,string>={
-    TOKEN_ROTATED:'Worker Token 已轮换',REVOKED:'Worker 凭证已撤销',
+    RUN_STARTED:'Workflow Run 已启动',RUN_BASELINED:'历史 Run 已纳入追踪',STAGE_TRANSITIONED:'Workflow 阶段迁移',RUN_TERMINATED:'Workflow Run 已人工终止',\n    TOKEN_ROTATED:'Worker Token 已轮换',REVOKED:'Worker 凭证已撤销',
     MAINTENANCE_ENABLED:'进入维护模式',MAINTENANCE_DISABLED:'退出维护模式',
     DRAINED:'Worker 已进入排空',RESUMED:'Worker 已恢复',
     'workflow.agent_execution.planned':'执行计划已创建',
@@ -404,6 +404,8 @@ function auditEventSummary(event:AuditEvent){
   const payload=event.payload||{};
   const parts:string[]=[];
   if(typeof payload.decision==='string')parts.push(payload.decision==='APPROVE'?'审核通过':payload.decision==='REJECT'?'审核驳回':payload.decision);
+  if(typeof payload.from_stage_key==='string'||typeof payload.to_stage_key==='string')parts.push('阶段：'+String(payload.from_stage_key||'—')+' → '+String(payload.to_stage_key||'—'));
+  if(typeof payload.sequence_no==='number')parts.push('阶段事件序号：'+payload.sequence_no);
   for(const key of ['reason','comment','summary'] as const){
     if(typeof payload[key]==='string'&&payload[key])parts.push(payload[key] as string);
   }
