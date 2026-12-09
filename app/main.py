@@ -2634,6 +2634,62 @@ def enforce_agent_execution_acceptance(c,pid,tid):
         })
 
 
+def enforce_orchestrated_stage_exit(c,pid,tid,target_stage):
+    """An AGENT stage may exit only when the owning active Run says it is ready."""
+    project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
+    if not project:
+        raise HTTPException(404,'Project not found')
+    run=c.execute("""SELECT id,status,current_stage_key,workflow_snapshot_json
+        FROM workflow_runs WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
+        ORDER BY started_at DESC LIMIT 1""",(project['tenant_id'],pid,tid)).fetchone()
+    if not run:
+        return None
+    try:
+        snapshot=json.loads(run['workflow_snapshot_json'] or '[]')
+    except (TypeError,ValueError):
+        raise HTTPException(409,detail={'message':'Workflow Run snapshot is invalid','gate_key':'WORKFLOW_ORCHESTRATION'})
+    stages={str(x.get('key') or '').upper():x for x in snapshot if isinstance(x,dict)}
+    current_key=str(run['current_stage_key'] or '').upper()
+    current=stages.get(current_key)
+    if not current:
+        raise HTTPException(409,detail={'message':'Current Workflow Run stage is missing from its snapshot','gate_key':'WORKFLOW_ORCHESTRATION','current_stage_key':current_key})
+    node_type=str((current.get('node_config') or {}).get('node_type') or ('SYSTEM' if current_key=='DONE' else 'MANUAL')).upper()
+    if node_type != 'AGENT':
+        return None
+    rows=c.execute("""SELECT id,stage_key,status,worker_outcome,attempt_count,max_retries,available_at,superseded_by_execution_id
+        FROM workflow_agent_executions WHERE tenant_id=? AND project_id=? AND task_id=? AND workflow_run_id=?
+          AND superseded_by_execution_id IS NULL ORDER BY created_at,id""",
+        (project['tenant_id'],pid,tid,run['id'])).fetchall()
+    executions=[]
+    for row in rows:
+        artifacts=c.execute("""SELECT id,review_status FROM workflow_agent_execution_artifacts
+            WHERE tenant_id=? AND execution_id=? ORDER BY created_at,id""",
+            (project['tenant_id'],row['id'])).fetchall()
+        executions.append({**dict(row),'artifacts':[dict(item) for item in artifacts]})
+    from app.workflow_orchestrator import evaluate_workflow_orchestration
+    decision=evaluate_workflow_orchestration(
+        workflow_snapshot=snapshot,current_stage_key=current_key,executions=executions)
+    if decision.get('decision') != 'READY_FOR_NEXT_STAGE':
+        raise HTTPException(409,detail={
+            'message':'Workflow Orchestrator has not approved leaving the current Agent stage',
+            'gate_key':'WORKFLOW_ORCHESTRATION',
+            'workflow_run_id':run['id'],
+            'current_stage_key':current_key,
+            'target_stage':target_stage,
+            'orchestration':decision,
+        })
+    if str(decision.get('next_stage_key') or '').upper() != str(target_stage or '').upper():
+        raise HTTPException(409,detail={
+            'message':'Requested target does not match the Orchestrator next stage',
+            'gate_key':'WORKFLOW_ORCHESTRATION',
+            'workflow_run_id':run['id'],
+            'expected_target_stage':decision.get('next_stage_key'),
+            'requested_target_stage':target_stage,
+            'orchestration':decision,
+        })
+    return {'workflow_run_id':run['id'],**decision}
+
+
 def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
     begin_serialized_write(c)
     _lock_agent_policy_task(c,tid)
@@ -2642,6 +2698,7 @@ def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
     task=c.execute('SELECT status,progress FROM tasks WHERE id=?',(tid,)).fetchone()
     if not task: raise HTTPException(404,'Task not found')
     enforce_workflow_transition(c,pid,task['status'],target_stage)
+    enforce_orchestrated_stage_exit(c,pid,tid,target_stage)
     enforce_workflow_stage(c,pid,target_stage,actor_member_id,tid)
     if target_stage == 'DONE':
         enforce_agent_execution_acceptance(c,pid,tid)
