@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import Body, Header, HTTPException
 
-from app.workflow_agent_execution_store import list_execution_artifacts
+from app.workflow_agent_execution_store import list_execution_artifacts, _worker_event
 from app.tapd_integration import TapdApiError, TapdClient, TapdConfig
 
 
@@ -781,6 +781,89 @@ def register_workflow_agent_execution_routes(
                 "offset": offset,
                 "has_more": offset + len(rows) < total,
             }
+
+    @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/recovery")
+    def list_workflow_agent_execution_recovery(project_id: str, limit: int = 50,
+                                               authorization: str = Header(None)):
+        current = _member_actor(authorization)
+        if limit < 1 or limit > 100:
+            raise HTTPException(422, "limit must be between 1 and 100")
+        stamp = _stamp()
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            rows = c.execute("""SELECT id,task_id,workflow_run_id,stage_key,profile_key,
+                    worker_id,lease_expires_at,heartbeat_at,worker_started_at,
+                    attempt_count,max_retries,lease_recovery_state,lease_recovery_detected_at,
+                    created_at
+                FROM workflow_agent_executions
+                WHERE tenant_id=? AND project_id=? AND status='PLANNED'
+                  AND worker_outcome IS NULL AND worker_id IS NOT NULL
+                  AND lease_expires_at IS NOT NULL AND lease_expires_at<=?
+                  AND lease_recovery_state='REQUIRED'
+                ORDER BY lease_recovery_detected_at,id LIMIT ?""",
+                (project["tenant_id"], project_id, stamp, limit)).fetchall()
+        return {"project_id": project_id, "as_of": stamp,
+                "items": [dict(row) for row in rows], "count": len(rows),
+                "safety_note": "租约过期不代表外部 Agent Runtime 已停止；重新派发前必须由负责人确认旧 Runtime 已停止。"}
+
+    @app.post("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/lease-recovery")
+    def confirm_workflow_agent_execution_lease_recovery(
+        project_id: str, execution_id: str, payload: dict = Body(default={}),
+        authorization: str = Header(None),
+    ):
+        current = _member_actor(authorization)
+        action = str(payload.get("action") or "").strip()
+        reason = str(payload.get("reason") or "").strip()
+        if action != "CONFIRM_RUNTIME_STOPPED":
+            raise HTTPException(422, "action must be CONFIRM_RUNTIME_STOPPED")
+        if len(reason) < 8 or len(reason) > 500:
+            raise HTTPException(422, "reason must be between 8 and 500 characters")
+        stamp = _stamp()
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            _worker_admin_context(c, project_id, current)
+            row = c.execute("""SELECT id,tenant_id,project_id,task_id,worker_id,
+                    lease_token,lease_expires_at,attempt_count,max_retries,
+                    lease_recovery_state,status,worker_outcome
+                FROM workflow_agent_executions
+                WHERE id=? AND tenant_id=? AND project_id=?""",
+                (execution_id, project["tenant_id"], project_id)).fetchone()
+            if not row:
+                raise HTTPException(404, "Execution not found")
+            if row["status"] != "PLANNED" or row["worker_outcome"] is not None:
+                raise HTTPException(409, "Execution is no longer recoverable")
+            if not row["worker_id"] or not row["lease_expires_at"]:
+                raise HTTPException(409, "Execution has no expired Worker lease")
+            if row["lease_expires_at"] > stamp:
+                raise HTTPException(409, "Worker lease has not expired")
+            if row["lease_recovery_state"] != "REQUIRED":
+                raise HTTPException(409, "Lease recovery has not been detected; ask a Worker to refresh the queue")
+            exhausted = int(row["attempt_count"] or 0) > int(row["max_retries"] or 0)
+            if exhausted:
+                c.execute("""UPDATE workflow_agent_executions
+                    SET status='FAILED',failure_code='LEASE_EXPIRED_RETRIES_EXHAUSTED',
+                        failure_message='Lease recovery confirmed by project manager after retry budget exhaustion',
+                        lease_recovery_state='CLEARED',lease_recovery_resolved_at=?,
+                        lease_recovery_resolved_by=?,lease_recovery_note=?,updated_at=?
+                    WHERE id=? AND tenant_id=? AND lease_recovery_state='REQUIRED'""",
+                    (stamp, current["id"], reason, stamp, execution_id, project["tenant_id"]))
+                result_status = "FAILED"
+            else:
+                c.execute("""UPDATE workflow_agent_executions
+                    SET worker_id=NULL,lease_token=NULL,lease_expires_at=NULL,heartbeat_at=NULL,
+                        worker_started_at=NULL,available_at=?,lease_recovery_state='CLEARED',
+                        lease_recovery_resolved_at=?,lease_recovery_resolved_by=?,
+                        lease_recovery_note=?,updated_at=?
+                    WHERE id=? AND tenant_id=? AND lease_recovery_state='REQUIRED'""",
+                    (stamp, stamp, current["id"], reason, stamp, execution_id, project["tenant_id"]))
+                result_status = "QUEUED"
+            _worker_event(c, execution_id, project["tenant_id"], row["worker_id"],
+                "workflow.agent_execution.lease_recovery_confirmed",
+                {"actor_member_id": current["id"], "reason": reason,
+                 "result": result_status, "attempt_count": row["attempt_count"]}, stamp)
+        return {"execution_id": execution_id, "status": result_status,
+                "confirmed_by": current["id"], "confirmed_at": stamp,
+                "warning": "此操作仅在确认旧 Runtime 已停止后执行；系统无法远程证明或终止外部进程。"}
 
     @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/queue")
     def get_workflow_agent_execution_queue(
