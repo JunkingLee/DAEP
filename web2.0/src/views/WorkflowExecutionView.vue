@@ -1521,6 +1521,7 @@ onMounted(load);
                     <p class="text-[11px] font-medium text-light-error">上次被驳回的交付物及审核意见</p>
                     <div v-for="artifact in retryParentExecution(execution)?.artifacts?.filter(item=>item.review_status==='REJECTED')" :key="String(artifact.id)" class="rounded border border-light-error/20 p-2">
                       <p class="text-[11px] font-medium">{{artifact.title}}</p>
+                      <p class="mt-1 text-[10px] text-light-on-surface-variant">来源 Artifact ID：{{artifact.id}}</p>
                       <p v-if="artifact.review_comment" class="mt-1 text-[11px] text-light-on-surface-variant">审核意见：{{artifact.review_comment}}</p>
                       <p v-else class="mt-1 text-[11px] text-light-on-surface-variant">未记录具体驳回意见</p>
                     </div>
