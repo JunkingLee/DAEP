@@ -339,7 +339,7 @@ async function load(){
     ]);
     summary.value=s;executionQueue.value=queue;await Promise.all([loadAudit(),loadWorkflowAlerts()]);leaseRecoveries.value=recovery.items||[];runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
     interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];workerInstances.value=workers.items||[];workerMetrics.value=workerPerf;workflowObservability.value=workflowObs;workflowQuality.value=workflowQualityData;
-    if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];}
+    if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;}
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
   finally{loading.value=false;}
 }
