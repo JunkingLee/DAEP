@@ -26,6 +26,20 @@ Agent MCP Adapter 提供 `submit_requirement_analysis` 工具，Agent 可将结�
 
 # Workflow 执行中心
 
+## Agent Runtime 与 Worker 执行边界
+
+- Worker 可领取已计划的 Agent Execution，获取当前有效租约对应的只读任务上下文，并在执行期间续租。
+- 配置外部 Runtime URL 与独立 Runtime Token 后，Worker 才启用 Runtime 调用；未配置时执行轮询关闭。
+- Runtime 返回的终态结果与 Artifact 元数据通过当前有效 Worker 租约回传。DAEP 不把 Worker 租约或成功回报解释为外部 Runtime 进程健康，也不把执行成功解释为业务验收完成。
+- Artifact 必须逐项由有权限的成员审核。当前有效执行的 Artifact 未全部批准时，Orchestrator 不允许据此推进阶段；被新执行替代的历史执行不继续阻塞当前阶段。
+- Worker drain 仅停止领取新执行；活跃租约必须允许完成。租约过期后的恢复需要人工确认外部 Runtime 已停止，不能仅凭 Worker 离线推断 Runtime 已退出。
+- 当前 Runtime context 是受限只读快照；仓库、任意文件、外部凭据和更广泛工程上下文并非默认开放能力。
+
+## 质量分析与追溯
+
+质量分析 API 提供 7/30/90 天窗口的 Workflow、阶段、Agent Profile、Worker、Artifact 审核及每日趋势统计，并提供执行记录和 Artifact 审核记录的独立分页追溯。执行记录与审核记录均支持按已加载数据导出 CSV；导出不改变执行状态或审核结果。质量分析为只读能力，不触发重试、审批或阶段推进。
+
+
 ## 运行记录
 
 新建任务时，系统即创建 Workflow Run，并按项目 Workflow 配置记录初始阶段快照；任务每次成功执行阶段流转时，系统更新 Run 当前阶段并追加不可变事件。历史任务若在功能启用前没有 Run，则在首次观察到阶段流转时建立基线，不伪造之前的历史。记录包含 tenant、project、task、Workflow 配置快照、当前阶段、操作者类型、阶段流转意见和时间戳。回退流转按普通阶段事件保留，因此可以追踪 TEST → IMPLEMENT 等返工路径。
@@ -36,7 +50,7 @@ Agent MCP Adapter 提供 `submit_requirement_analysis` 工具，Agent 可将结�
 - `GET /api/v1/projects/{project_id}/workflow-runs`：按状态和阶段筛选执行实例，支持分页。
 - `GET /api/v1/projects/{project_id}/workflow-runs/{run_id}`：Workflow 快照和完整阶段事件时间线。
 
-当前历史数据不会被伪造补录。新任务从创建时开始记录完整 Run；功能上线前已存在的任务会在首次阶段流转时建立追踪基线，之前的变化仍保留在原审计事件中，但不宣称具备完整阶段时间线；执行中心会将未建立 Run 的任务单独统计。Agent 节点执行记录与 Workflow Run 是不同实体；现有 Agent Runtime 仍为 Dry Run，不代表真实 Agent 调度。
+当前历史数据不会被伪造补录。新任务从创建时开始记录完整 Run；功能上线前已存在的任务会在首次阶段流转时建立追踪基线，之前的变化仍保留在原审计事件中，但不宣称具备完整阶段时间线；执行中心会将未建立 Run 的任务单独统计。Agent 节点执行记录与 Workflow Run 是不同实体。Worker 已支持可选外部 Agent Runtime HTTP 适配（由部署环境配置 Runtime URL 和独立 Token），但这不表示 DAEP 托管 Runtime，也不表示当前部署已经连接真实 Runtime。
 
 
 ## Workflow Orchestrator 决策核心（RC73）
