@@ -5,6 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.workflow_agent_execution_api import register_workflow_agent_execution_routes
+from app.workflow_run_store import ensure_workflow_run_schema
 from app.workflow_agent_execution_store import (
     create_or_get_execution,
     create_or_get_orchestrated_execution,
@@ -84,6 +85,7 @@ def _setup():
         """INSERT INTO tasks(id,requirement_id) VALUES('task-a','req-a')"""
     )
     ensure_workflow_agent_execution_schema(lambda: c)
+    ensure_workflow_run_schema(lambda: c)
     c.commit()
     return c
 
@@ -1862,6 +1864,12 @@ def test_unified_worker_audit_query_combines_sources_filters_and_redacts_secrets
            VALUES('member-1',?,'tenant-a','workflow.agent_execution.retry_created','member-b',
                   '{"reason":"manual retry"}','2026-12-08T00:02:00+00:00')""",
         (record["id"],),
+    )
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
+           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','DESIGN','[]',
+                  '2026-12-08T00:00:00+00:00','2026-12-08T00:00:00+00:00')"""
     )
     c.execute(
         """INSERT INTO workflow_run_events
