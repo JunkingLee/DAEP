@@ -266,6 +266,36 @@ const artifactReviewSummary=(execution:AgentExecution)=>{
   };
 };
 const retryParentExecution=(execution:AgentExecution)=>selectedExecutions.value.find(item=>item.id===execution.retry_of_execution_id);
+const executionIssueLineage=(execution:AgentExecution)=>{
+  const byId=new Map([...taskHistoryExecutions.value,...selectedExecutions.value].map(item=>[item.id,item]));
+  const ancestors:AgentExecution[]=[];
+  const seen=new Set<string>([execution.id]);
+  let parentId=execution.retry_of_execution_id||null;
+  while(parentId&&!seen.has(parentId)&&ancestors.length<50){
+    seen.add(parentId);
+    const parent=byId.get(parentId);
+    if(!parent)break;
+    ancestors.unshift(parent);
+    parentId=parent.retry_of_execution_id||null;
+  }
+  const descendants:AgentExecution[]=[];
+  let frontier=[execution.id];
+  while(frontier.length&&descendants.length<100){
+    const children=[...byId.values()]
+      .filter(item=>item.retry_of_execution_id&&frontier.includes(item.retry_of_execution_id)&&!seen.has(item.id))
+      .sort((a,b)=>a.created_at.localeCompare(b.created_at));
+    if(!children.length)break;
+    for(const child of children){seen.add(child.id);descendants.push(child);}
+    frontier=children.map(item=>item.id);
+  }
+  return [...ancestors,execution,...descendants];
+};
+async function openRelatedExecution(execution:AgentExecution){
+  if(selected.value?.id!==execution.workflow_run_id)await openQueueRun(execution.workflow_run_id);
+  highlightedExecutionId.value=execution.id;
+  await nextTick();
+  document.getElementById('workflow-execution-'+execution.id)?.scrollIntoView({behavior:'smooth',block:'center'});
+}
 const retryLineageExecutions=(execution:AgentExecution)=>{
   const chain:AgentExecution[]=[];
   const seen=new Set<string>([execution.id]);
@@ -1624,6 +1654,31 @@ onMounted(async()=>{
                 </div>
                 <p v-if="typeof execution.worker_result?.summary==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.worker_result.summary}}</p>
                 <p v-else-if="typeof execution.result?.message==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.result.message}}</p>
+                <div v-if="executionIssueLineage(execution).length>1||((execution.artifacts||[]).some(item=>item.review_status==='REJECTED'))" class="mt-3 rounded-md border border-light-outline-variant p-3">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <p class="text-xs font-semibold">问题来源与返工闭环追溯</p>
+                    <span class="text-[10px] text-light-on-surface-variant">跨 Workflow Run · 同一 Task</span>
+                  </div>
+                  <p class="mt-1 text-[10px] text-light-on-surface-variant">沿 retry_of_execution_id 关联原始执行及后续返工。历史驳回意见只读保留，不会被新一轮审核覆盖。</p>
+                  <div class="mt-3 space-y-2">
+                    <div v-for="(linked,index) in executionIssueLineage(execution)" :key="linked.id" class="rounded-md border border-light-outline-variant p-2">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <p class="text-[11px] font-medium">{{index===0?'原始执行':index===executionIssueLineage(execution).length-1?'最新返工':'第 '+(index+1)+' 轮执行'}}</p>
+                          <p class="mt-1 break-all font-mono text-[10px] text-light-on-surface-variant">{{linked.id}}</p>
+                        </div>
+                        <button type="button" class="shrink-0 rounded border border-light-primary/40 px-2 py-1 text-[10px] font-medium text-light-primary hover:bg-light-primary/5" @click="openRelatedExecution(linked)">定位此执行</button>
+                      </div>
+                      <p class="mt-1 break-all text-[10px] text-light-on-surface-variant">Run：{{linked.workflow_run_id}} · {{formatTime(linked.created_at)}} · {{linked.worker_outcome||linked.status}}</p>
+                      <div v-for="artifact in (linked.artifacts||[]).filter(item=>item.review_status==='REJECTED')" :key="String(artifact.id)" class="mt-2 rounded border border-light-error/30 bg-light-error-container/20 p-2">
+                        <p class="text-[10px] font-semibold text-light-error">历史驳回交付物：{{artifact.title||artifact.artifact_key||artifact.id}}</p>
+                        <p class="mt-1 break-all text-[10px] text-light-on-surface-variant">Artifact：{{artifact.id}} · 审核人：{{artifact.reviewed_by_member_id||'未记录'}} · 审核时间：{{artifact.reviewed_at?formatTime(String(artifact.reviewed_at)):'未记录'}}</p>
+                        <p class="mt-1 whitespace-pre-wrap break-words text-[11px]">驳回意见：{{artifact.review_comment||'未记录具体驳回意见'}}</p>
+                      </div>
+                      <p v-if="!(linked.artifacts||[]).some(item=>item.review_status==='REJECTED')" class="mt-1 text-[10px] text-light-on-surface-variant">本轮没有已记录的驳回交付物。</p>
+                    </div>
+                  </div>
+                </div>
                 <div v-if="execution.retry_of_execution_id||execution.superseded_by_execution_id||selectedExecutions.some(item=>item.retry_of_execution_id===execution.id)" class="mt-3 rounded-md border border-light-outline-variant p-2">
                   <p class="text-[11px] font-medium">Retry / Rework 执行链路</p>
                   <div class="mt-1 flex flex-wrap items-center gap-1 text-[11px]">
