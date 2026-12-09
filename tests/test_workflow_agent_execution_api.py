@@ -725,7 +725,7 @@ def test_rejected_artifact_retry_creates_new_execution_and_passes_review_feedbac
     record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
     c.execute(
         """INSERT INTO workflow_runs
-           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]',
+           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[{"key":"IMPLEMENT","name":"实施","node_config":{"node_type":"AGENT"},"next_keys":["REVIEW"]},{"key":"REVIEW","name":"人工审核","node_config":{"node_type":"MANUAL"},"next_keys":[]}]',
                   '2026-12-07T00:00:00+00:00','2026-12-07T00:00:00+00:00')"""
     )
     c.execute(
@@ -867,6 +867,11 @@ def test_rejected_artifact_retry_creates_new_execution_and_passes_review_feedbac
     )
     assert reviewed["review_status"] == "APPROVED"
     assert reviewed["reviewed_by_member_id"] == "member-a"
+    assert reviewed["orchestration"]["decision"] == "READY_FOR_NEXT_STAGE"
+    assert reviewed["orchestration"]["next_stage_key"] == "REVIEW"
+    assert reviewed["orchestration"]["action"] == "WAIT_FOR_HUMAN_STAGE"
+    assert reviewed["orchestration"]["stage_advanced"] is False
+    assert reviewed["stage_advanced"] is False
     assert __import__(
         "app.workflow_agent_execution_store", fromlist=["task_execution_acceptance_blockers"]
     ).task_execution_acceptance_blockers(
