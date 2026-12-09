@@ -345,6 +345,140 @@ def register_workflow_agent_execution_routes(
             "runtime_health_note": "UNKNOWN 表示当前未接入 Agent Runtime 进程健康探测；Worker 心跳不代表 Runtime 进程健康。",
         }
 
+    @app.get("/api/v1/projects/{project_id}/workflow-audit-events")
+    def list_workflow_audit_events(
+        project_id: str,
+        limit: int = 50,
+        offset: int = 0,
+        worker_id: str | None = None,
+        event_type: str | None = None,
+        actor_member_id: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        authorization: str = Header(None),
+    ):
+        """Unified, read-only audit stream across Worker lifecycle and execution events."""
+        current = _member_actor(authorization)
+        if not 1 <= limit <= 200:
+            raise HTTPException(422, "limit must be between 1 and 200")
+        if offset < 0:
+            raise HTTPException(422, "offset must be non-negative")
+        for value, field in ((worker_id, "worker_id"), (event_type, "event_type"),
+                             (actor_member_id, "actor_member_id")):
+            if value is not None and (not value.strip() or len(value) > 160):
+                raise HTTPException(422, f"{field} is invalid")
+        def _parse_bound(value, field):
+            if value is None:
+                return None
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                return parsed
+            except (TypeError, ValueError):
+                raise HTTPException(422, f"{field} must be an ISO-8601 timestamp")
+        since_dt = _parse_bound(since, "since")
+        until_dt = _parse_bound(until, "until")
+        if since_dt and until_dt and since_dt > until_dt:
+            raise HTTPException(422, "since must not be later than until")
+
+        def _safe_payload(value):
+            blocked = ("token", "secret", "credential", "authorization", "lease_key")
+            if isinstance(value, dict):
+                return {
+                    str(key): ("[REDACTED]" if any(term in str(key).lower() for term in blocked)
+                               else _safe_payload(item))
+                    for key, item in value.items()
+                }
+            if isinstance(value, list):
+                return [_safe_payload(item) for item in value]
+            return value
+
+        with conn() as c:
+            project = _project_context(c, project_id, current)
+            tenant_id = project["tenant_id"]
+            events = []
+            lifecycle = c.execute(
+                """SELECT e.id,e.worker_id,e.actor_member_id,e.event_type,e.details_json,e.created_at,
+                          NULL AS execution_id,NULL AS task_id,NULL AS workflow_run_id
+                   FROM workflow_worker_events e
+                   WHERE e.tenant_id=? AND e.project_id=?""",
+                (tenant_id, project_id),
+            ).fetchall()
+            for row in lifecycle:
+                item = dict(row)
+                item["payload_json"] = item.pop("details_json")
+                item["actor_type"] = "MEMBER"
+                events.append(item)
+
+            member_events = c.execute(
+                """SELECT e.id,x.worker_id,e.actor_member_id,e.event_type,e.payload_json,e.created_at,
+                          e.execution_id,x.task_id,x.workflow_run_id
+                   FROM workflow_agent_execution_events e
+                   JOIN workflow_agent_executions x
+                     ON x.id=e.execution_id AND x.tenant_id=e.tenant_id
+                   WHERE e.tenant_id=? AND x.project_id=?""",
+                (tenant_id, project_id),
+            ).fetchall()
+            for row in member_events:
+                item = dict(row)
+                item["actor_type"] = "MEMBER"
+                events.append(item)
+
+            worker_events = c.execute(
+                """SELECT e.id,e.worker_id,NULL AS actor_member_id,e.event_type,e.payload_json,e.created_at,
+                          e.execution_id,x.task_id,x.workflow_run_id
+                   FROM workflow_agent_execution_worker_events e
+                   JOIN workflow_agent_executions x
+                     ON x.id=e.execution_id AND x.tenant_id=e.tenant_id
+                   WHERE e.tenant_id=? AND x.project_id=?""",
+                (tenant_id, project_id),
+            ).fetchall()
+            for row in worker_events:
+                item = dict(row)
+                item["actor_type"] = "WORKER"
+                events.append(item)
+
+        filtered = []
+        for row in events:
+            if worker_id and row.get("worker_id") != worker_id:
+                continue
+            if event_type and row.get("event_type") != event_type:
+                continue
+            if actor_member_id and row.get("actor_member_id") != actor_member_id:
+                continue
+            try:
+                created = datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00"))
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                continue
+            if since_dt and created < since_dt:
+                continue
+            if until_dt and created > until_dt:
+                continue
+            try:
+                payload = json.loads(row.get("payload_json") or "{}")
+            except (TypeError, ValueError):
+                payload = {}
+            filtered.append({
+                "id": row["id"], "event_type": row["event_type"],
+                "actor_type": row["actor_type"], "actor_member_id": row.get("actor_member_id"),
+                "worker_id": row.get("worker_id"), "execution_id": row.get("execution_id"),
+                "workflow_run_id": row.get("workflow_run_id"), "task_id": row.get("task_id"),
+                "payload": _safe_payload(payload), "created_at": row["created_at"],
+            })
+        filtered.sort(key=lambda item: (item["created_at"], item["id"]), reverse=True)
+        total = len(filtered)
+        items = filtered[offset:offset + limit]
+        return {
+            "project_id": project_id, "items": items, "total": total,
+            "limit": limit, "offset": offset, "has_more": offset + len(items) < total,
+            "read_only": True,
+            "sources": ["workflow_worker_events", "workflow_agent_execution_events",
+                        "workflow_agent_execution_worker_events"],
+        }
+
     @app.post("/api/v1/workflow-workers/{worker_id}/drain")
     def drain_workflow_worker(worker_id: str, payload: dict = Body(default={}), authorization: str = Header(None)):
         current = _member_actor(authorization)
