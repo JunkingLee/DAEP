@@ -454,6 +454,63 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             elif status == "PENDING":
                 artifact_totals["pending"] += 1
         reviewed = artifact_totals["approved"] + artifact_totals["rejected"]
+
+        # Daily trend buckets use the event's own timestamp: Run start, actual Worker
+        # terminal report, and human artifact review. They are deliberately not blended.
+        first_day = (as_of.date() - __import__("datetime").timedelta(days=days - 1))
+        daily = {}
+        for offset in range(days):
+            day = (first_day + __import__("datetime").timedelta(days=offset)).isoformat()
+            daily[day] = {
+                "date": day, "runs_started": 0, "runs_completed": 0,
+                "actual_executions": 0, "failed_executions": 0, "rework_executions": 0,
+                "artifact_reviews": 0, "artifacts_approved": 0, "artifacts_rejected": 0,
+            }
+
+        def trend_day(value):
+            parsed = parse_quality_time(value)
+            if not parsed:
+                return None
+            key = parsed.date().isoformat()
+            return key if key in daily else None
+
+        for run in runs:
+            key = trend_day(run["started_at"])
+            if key:
+                daily[key]["runs_started"] += 1
+                if run["status"] == "COMPLETED":
+                    daily[key]["runs_completed"] += 1
+        for execution in executions:
+            if execution["worker_outcome"] not in ("SUCCEEDED", "FAILED") or not execution["worker_finished_at"]:
+                continue
+            key = trend_day(execution["worker_finished_at"])
+            if not key:
+                continue
+            daily[key]["actual_executions"] += 1
+            if execution["worker_outcome"] == "FAILED":
+                daily[key]["failed_executions"] += 1
+            if execution["retry_of_execution_id"]:
+                daily[key]["rework_executions"] += 1
+        for artifact in artifacts:
+            if artifact["review_status"] not in ("APPROVED", "REJECTED") or not artifact["reviewed_at"]:
+                continue
+            key = trend_day(artifact["reviewed_at"])
+            if not key:
+                continue
+            daily[key]["artifact_reviews"] += 1
+            if artifact["review_status"] == "APPROVED":
+                daily[key]["artifacts_approved"] += 1
+            else:
+                daily[key]["artifacts_rejected"] += 1
+        daily_trends = []
+        for item in daily.values():
+            actual = item["actual_executions"]
+            reviewed_day = item["artifact_reviews"]
+            daily_trends.append({
+                **item,
+                "execution_failure_rate": round(item["failed_executions"] / actual * 100, 1) if actual else None,
+                "artifact_rejection_rate": round(item["artifacts_rejected"] / reviewed_day * 100, 1) if reviewed_day else None,
+            })
         template_metrics = []
         for bucket in template_buckets.values():
             samples = bucket.pop("durations")
@@ -483,6 +540,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 "artifact_rejection_rate": round(artifact_totals["rejected"] / reviewed * 100, 1) if reviewed else 0.0,
             },
             "workflow_structures": template_metrics,
+            "daily_trends": daily_trends,
             "stage_quality": stage_metrics,
             "agent_profiles": finish_execution_buckets(profile_buckets),
             "workers": finish_execution_buckets(worker_buckets),
@@ -499,6 +557,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 "Worker 维度仅统计有 worker_id 的终态回报；未分配 Worker 的执行不归入任何 Worker。",
                 "交付物驳回率分母为已审核（APPROVED + REJECTED）数量；PENDING 不进入分母。",
                 "驳回原因按人工审核意见原文归并，不推断根因类别；请勿将统计结果当作自动责任判定。",
+                "每日趋势按 Run 开始日、Worker 终态回报日、人工审核日分别统计；空样本日的比率为 null，不以 0% 表示质量良好。",
             ],
             "read_only": True,
         }
