@@ -645,7 +645,7 @@ function executionTimeline(execution:AgentExecution){
         key:'artifact-created:'+artifactId,
         time:artifact.created_at,
         title:'Artifact 已提交：'+title,
-        actor:'Agent / Worker（提交来源以执行记录为准）',
+        actor:'Artifact 记录（来源主体未单独记录）',
         description:typeof artifact.artifact_type==='string'?'类型：'+artifact.artifact_type:'',
         kind:'artifact'
       });
