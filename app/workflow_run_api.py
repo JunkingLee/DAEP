@@ -172,6 +172,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 snapshot = []
             stage_defs = {str(item.get("key")): item for item in snapshot if isinstance(item, dict)}
             events = events_by_run.get(run["id"], [])
+            stage_occurrences = []
             for index, event in enumerate(events):
                 stage_key = str(event["stage_key"] or "")
                 if not stage_key:
@@ -209,6 +210,22 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                     if timeout is not None and entered and (as_of - entered).total_seconds() > timeout:
                         bucket["sla_overdue_active"] += 1
                         run_sla_breaches += 1
+                active_stage = seconds is None and status == "ACTIVE" and stage_key == run["current_stage_key"]
+                stage_occurrences.append({
+                    "stage_key": stage_key,
+                    "stage_name": definition.get("name", stage_key),
+                    "entered_at": event["created_at"],
+                    "exited_at": next_event["created_at"] if next_event and seconds is not None else None,
+                    "duration_seconds": round(seconds, 1) if seconds is not None else (
+                        round(max(0.0, (as_of - entered).total_seconds()), 1) if active_stage and entered else None
+                    ),
+                    "sla_timeout_seconds": timeout,
+                    "sla_breached": bool(timeout is not None and (
+                        (seconds is not None and seconds > timeout) or
+                        (active_stage and entered and (as_of - entered).total_seconds() > timeout)
+                    )),
+                    "active": active_stage,
+                })
             run_executions = executions_by_run.get(run["id"], [])
             for execution in run_executions:
                 outcome = execution["worker_outcome"]
@@ -231,6 +248,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 "started_at": run["started_at"], "completed_at": run["completed_at"],
                 "duration_seconds": round(duration, 1) if duration is not None else None,
                 "stage_event_count": len(events),
+                "stage_occurrences": stage_occurrences,
             })
 
         stage_metrics = []
