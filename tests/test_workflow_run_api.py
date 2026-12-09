@@ -626,6 +626,19 @@ def test_workflow_run_quality_groups_snapshot_profiles_workers_and_human_reviews
     assert workers["worker-a"]["failed"] == 1
     assert workers["worker-b"]["succeeded"] == 1
     assert result["artifact_reviews"]["top_rejection_reasons"][0]["reason"] == "缺少异常场景说明"
+    traceability = result["traceability"]
+    assert traceability["execution_records_total"] == 3
+    execution_records = {item["execution_id"]: item for item in traceability["execution_records"]}
+    assert execution_records["exec-failed"]["is_actual_report"] is True
+    assert execution_records["exec-retry"]["retry_of_execution_id"] == "exec-failed"
+    assert execution_records["exec-planned"]["is_actual_report"] is False
+    assert traceability["artifact_review_records_total"] == 2
+    review_records = {item["artifact_id"]: item for item in traceability["artifact_review_records"]}
+    assert review_records["artifact-rejected"]["review_comment"] == "缺少异常场景说明"
+    assert review_records["artifact-rejected"]["execution_id"] == "exec-failed"
+    assert review_records["artifact-approved"]["review_status"] == "APPROVED"
+    assert traceability["execution_records_truncated"] is False
+    assert traceability["artifact_review_records_truncated"] is False
     assert all("PLANNED" not in note or "不统计" in note for note in result["metric_notes"])
     assert len(result["daily_trends"]) == 7
     trend = next(item for item in result["daily_trends"] if item["date"] == "2026-12-08")
