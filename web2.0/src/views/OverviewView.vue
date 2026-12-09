@@ -23,15 +23,43 @@ type ProjectExecution = {
   artifacts:Array<{id:string;title?:string;review_status?:string;review_comment?:string;reviewed_at?:string|null}>;
 };
 type ProjectIntervention = {
-  execution_id:string; task_id:string; task_title:string; stage_key:string;
+  execution_id:string; task_id:string; task_title:string; requirement_id:string; requirement_title:string;
+  workflow_run_id:string; current_stage_key:string; stage_key:string; execution_status:string;
+  categories:string[]; attempt_count:number; max_retries:number; failure_code:string|null;
+  failure_message:string|null; worker_summary:string; retry_of_execution_id:string|null;
   intervention_status:'OPEN'|'IN_PROGRESS'|'RESOLVED'; processing_status:'ASSIGNED'|'UNASSIGNED';
-  assignee_name:string|null; age_hours:number; intervention_resolution_note:string|null;
-  intervention_root_cause_category:string|null; intervention_root_cause_note:string|null;
-  intervention_corrective_action:string|null; rejected_artifacts:Array<{id:string;title:string;review_comment:string|null}>;
+  assignee_name:string|null; age_hours:number; intervention_since:string;
+  intervention_resolution_note:string|null; intervention_root_cause_category:string|null;
+  intervention_root_cause_note:string|null; intervention_corrective_action:string|null;
+  rejected_artifacts:Array<{id:string;title:string;review_comment:string|null;artifact_key:string}>;
 };
 const projectInterventions = ref<ProjectIntervention[]>([]);
 const projectInterventionError = ref('');
 const interventionByExecutionId = computed(()=>new Map(projectInterventions.value.map(item=>[item.execution_id,item])));
+const issueWorkbenchFilter=ref<'ALL'|'UNASSIGNED'|'ASSIGNED'|'OPEN'|'IN_PROGRESS'>('ALL');
+const issueWorkbenchMetrics=computed(()=>({
+  total:projectInterventions.value.length,
+  unassigned:projectInterventions.value.filter(item=>item.processing_status==='UNASSIGNED').length,
+  open:projectInterventions.value.filter(item=>item.intervention_status==='OPEN').length,
+  inProgress:projectInterventions.value.filter(item=>item.intervention_status==='IN_PROGRESS').length,
+  aged:projectInterventions.value.filter(item=>item.age_hours>=24).length,
+}));
+const issueWorkbenchItems=computed(()=>{
+  const rows=projectInterventions.value.filter(item=>{
+    if(issueWorkbenchFilter.value==='ALL')return true;
+    if(issueWorkbenchFilter.value==='UNASSIGNED'||issueWorkbenchFilter.value==='ASSIGNED')return item.processing_status===issueWorkbenchFilter.value;
+    return item.intervention_status===issueWorkbenchFilter.value;
+  });
+  return [...rows].sort((a,b)=>b.age_hours-a.age_hours||a.task_title.localeCompare(b.task_title));
+});
+function openInterventionExecution(item:ProjectIntervention){
+  const execution=projectExecutions.value.find(row=>row.id===item.execution_id);
+  if(execution)openWorkflowExecution(execution);
+  else{
+    appState.workflowExecutionTarget={runId:item.workflow_run_id,executionId:item.execution_id};
+    navigateTo('workflow-executions');
+  }
+}
 const projectExecutions = ref<ProjectExecution[]>([]);
 const projectQualityRange = ref<7|30|90>(30);
 const loadingProjectExecutions = ref(false);
@@ -179,8 +207,16 @@ async function loadProjectExecutions(projectId:string){
     if(request===projectExecutionRequest){
       projectExecutions.value=collected;
       try{
-        const interventions=await api<{items:ProjectIntervention[]}>('/api/v1/projects/'+projectId+'/workflow-agent-executions/interventions?limit=100&offset=0');
-        if(request===projectExecutionRequest)projectInterventions.value=interventions.items||[];
+        const collectedInterventions:ProjectIntervention[]=[];
+        let interventionOffset=0,interventionHasMore=true;
+        while(interventionHasMore){
+          const page=await api<{items:ProjectIntervention[];has_more:boolean}>('/api/v1/projects/'+projectId+'/workflow-agent-executions/interventions?limit=100&offset='+interventionOffset);
+          if(request!==projectExecutionRequest)return;
+          collectedInterventions.push(...(page.items||[]));
+          interventionOffset+=page.items?.length||0;
+          interventionHasMore=!!page.has_more&&!!page.items?.length;
+        }
+        if(request===projectExecutionRequest)projectInterventions.value=collectedInterventions;
         projectInterventionError.value='';
       }catch(error){
         if(request===projectExecutionRequest){
@@ -408,6 +444,72 @@ async function submitLifecycle() {
       </div>
     </section>
 
+
+    <!-- Project Issue Closure Workbench -->
+    <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-4">
+      <header class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-[18px] font-semibold text-light-on-surface">问题闭环工作台</h2>
+          <p class="mt-1 text-[12px] text-light-on-surface-variant">聚合当前活跃 Workflow Run 中尚未解决的失败与 Artifact 驳回事项。这里展示责任与处理证据，不自动关闭问题或判定交付完成。</p>
+        </div>
+        <span class="text-[11px] text-light-on-surface-variant">{{loadingProjectExecutions?'正在加载…':issueWorkbenchMetrics.total+' 项待处理问题'}}</span>
+      </header>
+      <div v-if="projectInterventionError" class="rounded border border-light-error/30 bg-light-error-container/30 p-3 text-xs text-light-error">
+        无法读取问题干预事项：{{projectInterventionError}}。该接口需要项目 Owner、Manager 或 Reviewer 权限。
+      </div>
+      <template v-else>
+        <div class="grid grid-cols-2 gap-2 xl:grid-cols-4">
+          <div class="rounded bg-light-surface-container-low p-3"><p class="text-[10px] text-light-on-surface-variant">待处理总数</p><p class="mt-1 text-2xl font-semibold tabular-nums">{{issueWorkbenchMetrics.total}}</p></div>
+          <div class="rounded bg-light-surface-container-low p-3"><p class="text-[10px] text-light-on-surface-variant">尚未指派</p><p class="mt-1 text-2xl font-semibold tabular-nums">{{issueWorkbenchMetrics.unassigned}}</p></div>
+          <div class="rounded bg-light-surface-container-low p-3"><p class="text-[10px] text-light-on-surface-variant">待开始处理</p><p class="mt-1 text-2xl font-semibold tabular-nums">{{issueWorkbenchMetrics.open}}</p></div>
+          <div class="rounded bg-light-surface-container-low p-3"><p class="text-[10px] text-light-on-surface-variant">持续超过 24 小时</p><p class="mt-1 text-2xl font-semibold tabular-nums">{{issueWorkbenchMetrics.aged}}</p></div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="text-xs font-medium">问题清单 · 按持续时间倒序</p>
+          <div class="flex flex-wrap gap-1">
+            <button v-for="filter in [{value:'ALL',label:'全部'},{value:'UNASSIGNED',label:'未指派'},{value:'ASSIGNED',label:'已指派'},{value:'OPEN',label:'待处理'},{value:'IN_PROGRESS',label:'处理中'}] as const" :key="filter.value" type="button" class="rounded border px-2.5 py-1.5 text-[10px]" :class="issueWorkbenchFilter===filter.value?'border-light-primary bg-light-primary/10 text-light-primary':'border-light-outline-variant text-light-on-surface-variant'" @click="issueWorkbenchFilter=filter.value">{{filter.label}}</button>
+          </div>
+        </div>
+        <div v-if="!loadingProjectExecutions&&!issueWorkbenchItems.length" class="rounded bg-light-surface-container-low p-4 text-sm text-light-on-surface-variant">当前没有符合筛选条件的待处理问题。注意：此清单只包含当前活跃 Run 中、尚未关闭的可操作问题，不代表历史问题总数。</div>
+        <div v-else class="space-y-3">
+          <article v-for="item in issueWorkbenchItems" :key="item.execution_id" class="rounded border border-light-outline-variant p-3">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-semibold">{{item.task_title}}</span>
+                  <span class="rounded bg-light-surface-container px-2 py-0.5 text-[10px]">{{item.intervention_status==='IN_PROGRESS'?'处理中':'待处理'}}</span>
+                  <span class="rounded bg-light-surface-container px-2 py-0.5 text-[10px]">{{item.processing_status==='ASSIGNED'?'已指派':'未指派'}}</span>
+                  <span v-if="item.age_hours>=24" class="rounded bg-light-error-container/40 px-2 py-0.5 text-[10px] text-light-error">超 24 小时</span>
+                </div>
+                <p class="mt-1 text-[10px] text-light-on-surface-variant">需求：{{item.requirement_title}} · 阶段：{{item.stage_key}} · 当前 Run 阶段：{{item.current_stage_key}}</p>
+                <p class="mt-1 text-[10px] text-light-on-surface-variant">责任人：{{item.assignee_name||'尚未指派'}} · 持续：{{Math.floor(item.age_hours/24)}} 天 {{item.age_hours%24}} 小时 · 尝试 {{item.attempt_count}} / {{item.max_retries}} 次</p>
+              </div>
+              <button type="button" class="shrink-0 rounded border border-light-primary/40 px-3 py-1.5 text-xs font-medium text-light-primary hover:bg-light-primary/5" @click="openInterventionExecution(item)">打开执行详情 →</button>
+            </div>
+            <div class="mt-3 grid grid-cols-1 gap-2 xl:grid-cols-2">
+              <div class="rounded bg-light-surface-container-low p-2">
+                <p class="text-[10px] font-semibold">问题来源</p>
+                <p class="mt-1 text-[11px]">{{item.categories.includes('REJECTED_ARTIFACTS')?'Artifact 人工驳回':''}}{{item.categories.includes('RETRY_BUDGET_EXHAUSTED')?(item.categories.includes('REJECTED_ARTIFACTS')?' · ':'')+'自动重试额度耗尽':''}}</p>
+                <p v-if="item.failure_message||item.worker_summary" class="mt-1 whitespace-pre-wrap break-words text-[10px] text-light-on-surface-variant">{{item.failure_message||item.worker_summary}}</p>
+                <div v-for="artifact in item.rejected_artifacts" :key="artifact.id" class="mt-2 rounded border border-light-error/20 p-2">
+                  <p class="text-[10px] font-medium">驳回交付物：{{artifact.title||artifact.artifact_key}}</p>
+                  <p class="mt-1 whitespace-pre-wrap break-words text-[10px] text-light-on-surface-variant">审核意见：{{artifact.review_comment||'未记录具体驳回意见'}}</p>
+                </div>
+              </div>
+              <div class="rounded bg-light-surface-container-low p-2">
+                <p class="text-[10px] font-semibold">处理记录</p>
+                <p class="mt-1 text-[10px] text-light-on-surface-variant">根因：{{item.intervention_root_cause_category||'尚未记录'}}</p>
+                <p v-if="item.intervention_root_cause_note" class="mt-1 whitespace-pre-wrap break-words text-[10px]">根因说明：{{item.intervention_root_cause_note}}</p>
+                <p v-if="item.intervention_corrective_action" class="mt-1 whitespace-pre-wrap break-words text-[10px]">纠正措施：{{item.intervention_corrective_action}}</p>
+                <p v-if="item.intervention_resolution_note" class="mt-1 whitespace-pre-wrap break-words text-[10px]">关闭说明：{{item.intervention_resolution_note}}</p>
+                <p v-if="!item.intervention_root_cause_note&&!item.intervention_corrective_action&&!item.intervention_resolution_note" class="mt-1 text-[10px] text-light-on-surface-variant">尚无根因分析或纠正措施记录。</p>
+              </div>
+            </div>
+            <p class="mt-2 break-all text-[10px] text-light-on-surface-variant">Execution：{{item.execution_id}} · Run：{{item.workflow_run_id}}</p>
+          </article>
+        </div>
+      </template>
+    </section>
 
     <!-- Project Workflow Delivery Quality -->
     <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-4">
