@@ -1896,3 +1896,57 @@ def test_unified_worker_audit_query_combines_sources_filters_and_redacts_secrets
     with pytest.raises(HTTPException) as cross_project:
         route("project-b", authorization="Bearer member")
     assert cross_project.value.status_code == 404
+
+
+def test_workflow_alert_feed_correlates_queue_recovery_and_worker_health_read_only(monkeypatch):
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-08T00:00:00+00:00")
+    c.execute(
+        """UPDATE workflow_agent_executions
+           SET worker_id='wkr-stale',lease_expires_at='2026-12-08T00:04:00+00:00',
+               heartbeat_at='2026-12-08T00:00:00+00:00'
+           WHERE id=?""",
+        (record["id"],),
+    )
+    c.execute(
+        """INSERT INTO workflow_workers
+           (id,tenant_id,project_id,name,status,token_hash,capabilities_json,max_concurrency,
+            created_by_member_id,created_at,updated_at,last_seen_at)
+           VALUES('wkr-stale','tenant-a','project-a','stale-worker','ACTIVE','hash','[]',5,
+                  'member-a','2026-12-08T00:00:00+00:00','2026-12-08T00:00:00+00:00',
+                  '2026-12-08T00:00:00+00:00')"""
+    )
+    c.commit()
+    monkeypatch.setenv("DAEP_WORKER_HEARTBEAT_STALE_SECONDS", "180")
+    routes = _routes(c, now=lambda: "2026-12-08T00:05:00+00:00")
+    route = routes["/api/v1/projects/{project_id}/workflow-alerts"]
+    result = route("project-a", limit=20, offset=0, authorization="Bearer member")
+    assert result["read_only"] is True
+    assert result["persisted"] is False
+    assert result["runtime_health"] == "UNKNOWN"
+    assert {item["type"] for item in result["items"]} >= {
+        "LEASE_EXPIRED", "LEASE_RECOVERY_REQUIRED", "WORKER_HEARTBEAT_STALE",
+    }
+    assert all(item["requires_human_review"] for item in result["items"])
+    assert any(item["execution_id"] == record["id"] and item["workflow_run_id"] == "run-a"
+               for item in result["items"])
+    assert any(item["worker_id"] == "wkr-stale" and item["source"] == "WORKER_HEALTH"
+               for item in result["items"])
+    assert "不会自动重试" in result["safety_note"]
+
+    filtered = route("project-a", alert_type="WORKER_HEARTBEAT_STALE",
+                     authorization="Bearer member")
+    assert filtered["total"] == 1
+    assert filtered["items"][0]["worker_id"] == "wkr-stale"
+
+    paged = route("project-a", limit=1, offset=1, authorization="Bearer member")
+    assert len(paged["items"]) == 1
+    assert paged["has_more"] is True
+
+    with pytest.raises(HTTPException) as invalid_severity:
+        route("project-a", severity="CRITICAL", authorization="Bearer member")
+    assert invalid_severity.value.status_code == 422
+
+    with pytest.raises(HTTPException) as cross_project:
+        route("project-b", authorization="Bearer member")
+    assert cross_project.value.status_code == 404
