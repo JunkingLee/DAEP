@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { formatTime } from '../api';
 import { api, appState, isManager, isReviewer, showToast } from '../store/appStore';
 
@@ -233,6 +233,7 @@ const interventionReason=ref('');
 const advancingWorkflow=ref(false);
 const selected=ref<RunDetail|null>(null);
 const selectedExecutions=ref<AgentExecution[]>([]);
+const highlightedExecutionId=ref('');
 const taskHistoryExecutions=ref<AgentExecution[]>([]);
 const loadingTaskHistory=ref(false);
 const executionEvents=ref<Record<string,AgentExecutionEvent[]>>({});
@@ -912,7 +913,22 @@ async function loadMoreExecutionEvents(executionId:string){
   finally{loadingExecutionEvents.value={...loadingExecutionEvents.value,[executionId]:false};}
 }
 watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];taskHistoryExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
-onMounted(load);
+onMounted(async()=>{
+  await load();
+  const target=appState.workflowExecutionTarget;
+  if(!target)return;
+  await openQueueRun(target.runId);
+  await nextTick();
+  const exists=selectedExecutions.value.some(item=>item.id===target.executionId)||taskHistoryExecutions.value.some(item=>item.id===target.executionId);
+  if(exists){
+    highlightedExecutionId.value=target.executionId;
+    await nextTick();
+    document.getElementById('workflow-execution-'+target.executionId)?.scrollIntoView({behavior:'smooth',block:'center'});
+  }else{
+    showToast('已打开对应 Workflow Run，但未找到目标 Execution；请检查执行记录是否已归档或被过滤。','error');
+  }
+  appState.workflowExecutionTarget=null;
+});
 </script>
 
 <template>
@@ -1573,7 +1589,7 @@ onMounted(load);
             <p v-if="loadingExecutions" class="text-xs text-light-on-surface-variant py-4">正在加载 Agent 执行记录…</p>
             <p v-else-if="!selectedExecutions.length" class="text-xs text-light-on-surface-variant py-4">该 Run 暂无关联的 Agent 执行记录。</p>
             <div v-else class="mt-3 space-y-2">
-              <article v-for="execution in selectedExecutions" :key="execution.id" class="rounded-lg border border-light-outline-variant p-3">
+              <article v-for="execution in selectedExecutions" :key="execution.id" :id="'workflow-execution-'+execution.id" class="rounded-lg border border-light-outline-variant p-3" :class="highlightedExecutionId===execution.id?'border-light-primary ring-2 ring-light-primary/30':''">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <p class="text-sm font-medium">{{stageName(execution.stage_key)}} · {{execution.profile_key}}</p>
                   <span class="text-[11px] px-2 py-1 rounded-full" :class="execution.status==='FAILED'?'bg-light-error-container text-light-error':execution.status==='PLANNED'?'bg-light-secondary-container text-light-on-secondary-container':'bg-light-surface-container text-light-on-surface-variant'">{{execution.worker_outcome==='SUCCEEDED'?'Worker 已完成（待验收）':execution.status==='PLANNED'?'待执行（计划）':execution.status==='DRY_RUN'?'Dry Run（演练）':execution.status==='FAILED'?'执行失败':'已取消'}}</span>
