@@ -96,21 +96,32 @@ def evaluate_workflow_orchestration(
                     reasons.append("NO_ARTIFACTS")
                 pending = [a.get("id") for a in artifacts if a.get("review_status") == "PENDING"]
                 rejected = [a.get("id") for a in artifacts if a.get("review_status") == "REJECTED"]
+                unknown_review = [
+                    a.get("id") for a in artifacts
+                    if a.get("review_status") not in ("PENDING", "APPROVED", "REJECTED")
+                ]
                 if pending:
                     reasons.append("ARTIFACTS_PENDING_REVIEW")
                 if rejected:
                     reasons.append("ARTIFACTS_REJECTED")
+                if unknown_review:
+                    reasons.append("ARTIFACT_REVIEW_STATUS_UNKNOWN")
                 if reasons:
                     blockers.append({
                         "execution_id": execution.get("id"),
                         "reasons": reasons,
                         "pending_artifact_ids": pending,
                         "rejected_artifact_ids": rejected,
+                        "unknown_review_artifact_ids": unknown_review,
                     })
             if blockers and decision not in ("MANUAL_INTERVENTION_REQUIRED", "WAITING_FOR_AGENT_RETRY"):
                 if any("ARTIFACTS_REJECTED" in item.get("reasons", []) for item in blockers):
                     decision, action = "REWORK_REQUIRED", "CREATE_REWORK_EXECUTION"
-                elif any("ARTIFACTS_PENDING_REVIEW" in item.get("reasons", []) for item in blockers):
+                elif any(
+                    "ARTIFACTS_PENDING_REVIEW" in item.get("reasons", [])
+                    or "ARTIFACT_REVIEW_STATUS_UNKNOWN" in item.get("reasons", [])
+                    for item in blockers
+                ):
                     decision, action = "WAITING_FOR_HUMAN_ACCEPTANCE", "REVIEW_AGENT_ARTIFACTS"
                 else:
                     decision, action = "WAITING_FOR_AGENT_EXECUTION", "WAIT_FOR_AGENT_EXECUTION"
