@@ -382,11 +382,17 @@ function auditEventLabel(event:AuditEvent){
     TOKEN_ROTATED:'Worker Token 已轮换',REVOKED:'Worker 凭证已撤销',
     MAINTENANCE_ENABLED:'进入维护模式',MAINTENANCE_DISABLED:'退出维护模式',
     DRAINED:'Worker 已进入排空',RESUMED:'Worker 已恢复',
+    'workflow.agent_execution.planned':'执行计划已创建',
+    'workflow.agent_execution.orchestrator_planned':'Orchestrator 创建执行计划',
     'workflow.agent_execution.claimed':'Worker 领取执行',
     'workflow.agent_execution.heartbeat':'执行租约心跳',
     'workflow.agent_execution.succeeded':'Worker 回报成功',
     'workflow.agent_execution.failed':'Worker 回报失败',
+    'workflow.agent_execution.retry_scheduled':'系统安排自动重试',
     'workflow.agent_execution.retry_created':'人工创建返工执行',
+    'workflow.agent_execution.intervention_assigned':'指派异常处理责任人',
+    'workflow.agent_execution.intervention_unassigned':'取消异常处理责任人指派',
+    'workflow.agent_execution.context_accessed':'Worker 获取执行上下文',
     'workflow.agent_execution.cancelled':'执行已取消',
     'workflow.agent_execution.artifact_reviewed':'人工审核交付物'
   };
