@@ -50,6 +50,16 @@ interface WorkerMetrics {
   totals:{total:number;succeeded:number;failed:number;success_rate:number;failure_rate:number;average_duration_seconds:number|null};
   workers:Array<{worker_id:string;total:number;succeeded:number;failed:number;success_rate:number;failure_rate:number;average_duration_seconds:number|null;first_finished_at:string|null;last_finished_at:string|null}>;
 }
+
+interface WorkflowObservability {
+  days:number; generated_at:string;
+  summary:{total_runs:number;active_runs:number;completed_runs:number;cancelled_runs:number;completion_rate:number;average_completed_run_duration_seconds:number|null;configured_sla_breaches:number};
+  stage_metrics:Array<{stage_key:string;stage_name:string;entries:number;closed:number;active:number;run_count:number;average_duration_seconds:number|null;max_duration_seconds:number|null;sla_timeout_seconds:number|null;sla_configured:boolean;sla_breaches:number;sla_overdue_active:number}>;
+  execution_metrics:{reported:number;succeeded:number;failed:number;rework_attempts:number;artifacts:number;approved_artifacts:number;rejected_artifacts:number;pending_artifacts:number;success_rate:number;failure_rate:number;rework_rate:number};
+  runs:Array<{workflow_run_id:string;task_id:string;task_title:string;status:string;current_stage_key:string;duration_seconds:number|null}>;
+  runs_truncated:boolean; read_only:boolean; metric_notes:string[];
+}
+
 interface RunDetail extends RunItem {
   workflow_snapshot:Array<Record<string,unknown>>;
   events:RunEvent[]; events_total:number; events_has_more:boolean; events_before_sequence:number|null;
@@ -99,6 +109,7 @@ const auditEventFilter=ref('');
 const auditLoading=ref(false);
 const workerMetricsDays=ref(30);
 const workerMetrics=ref<WorkerMetrics>({days:30,generated_at:'',metric_scope:'',totals:{total:0,succeeded:0,failed:0,success_rate:0,failure_rate:0,average_duration_seconds:null},workers:[]});
+const workflowObservability=ref<WorkflowObservability>({days:30,generated_at:'',summary:{total_runs:0,active_runs:0,completed_runs:0,cancelled_runs:0,completion_rate:0,average_completed_run_duration_seconds:null,configured_sla_breaches:0},stage_metrics:[],execution_metrics:{reported:0,succeeded:0,failed:0,rework_attempts:0,artifacts:0,approved_artifacts:0,rejected_artifacts:0,pending_artifacts:0,success_rate:0,failure_rate:0,rework_rate:0},runs:[],runs_truncated:false,read_only:true,metric_notes:[]});
 const leaseRecoveries=ref<LeaseRecoveryItem[]>([]);
 const workerName=ref('');
 const workerConcurrency=ref(5);
@@ -188,7 +199,7 @@ async function load(){
     const interventionQs=new URLSearchParams({limit:'100',offset:'0'});
     if(interventionCategoryFilter.value)interventionQs.set('category',interventionCategoryFilter.value);
     if(stageFilter.value)interventionQs.set('stage_key',stageFilter.value);
-    const [queue,recovery,s,l,q,assignees,metrics,feedback,workers,workerPerf]=await Promise.all([
+    const [queue,recovery,s,l,q,assignees,metrics,feedback,workers,workerPerf,workflowObs]=await Promise.all([
       api<ExecutionQueue>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/queue?limit=10`),
       api<{items:LeaseRecoveryItem[]}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/recovery?limit=50`).catch(()=>({items:[]})),
       api<typeof summary.value & {project_id:string}>(`/api/v1/projects/${projectId.value}/workflow-runs/summary`),
@@ -206,10 +217,11 @@ async function load(){
         ? api<{items:FeedbackItem[]}>(`/api/v1/projects/${projectId.value}/workflow-feedback-items`)
         : Promise.resolve({items:[]}),
       api<{items:WorkerInstance[]}>(`/api/v1/projects/${projectId.value}/workflow-workers/list`).catch(()=>({items:[]})),
-      api<WorkerMetrics>(`/api/v1/projects/${projectId.value}/workflow-workers/metrics?days=${workerMetricsDays.value}`).catch(()=>workerMetrics.value)
+      api<WorkerMetrics>(`/api/v1/projects/${projectId.value}/workflow-workers/metrics?days=${workerMetricsDays.value}`).catch(()=>workerMetrics.value),
+      api<WorkflowObservability>(`/api/v1/projects/${projectId.value}/workflow-runs/observability?days=${workerMetricsDays.value}`).catch(()=>workflowObservability.value)
     ]);
     summary.value=s;executionQueue.value=queue;await Promise.all([loadAudit(),loadWorkflowAlerts()]);leaseRecoveries.value=recovery.items||[];runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
-    interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];workerInstances.value=workers.items||[];workerMetrics.value=workerPerf;
+    interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];workerInstances.value=workers.items||[];workerMetrics.value=workerPerf;workflowObservability.value=workflowObs;
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];}
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
   finally{loading.value=false;}
@@ -728,6 +740,51 @@ onMounted(load);
           <p v-else class="mt-2 text-[11px] text-light-on-surface-variant">所选时间范围内暂无已完成的 Worker 执行结果。</p>
           <p class="mt-2 text-[10px] text-light-on-surface-variant">平均耗时只使用 Worker 开始执行至回报结束的时间戳；未接入实际 Runtime 的计划记录不计入统计。</p>
         </div>
+
+        <div class="mt-3 rounded-lg border border-light-outline-variant p-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div><p class="text-xs font-medium">Workflow 可观测性与运行 SLA</p><p class="text-[10px] text-light-on-surface-variant mt-1">基于不可变阶段事件、Run 快照和 Worker 终态回报；只读统计，不触发审批或流程推进。</p></div>
+            <span class="text-[10px] text-light-on-surface-variant">近 {{workflowObservability.days}} 天</span>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3">
+            <div><p class="text-[10px] text-light-on-surface-variant">Workflow Runs</p><p class="text-lg font-semibold tabular-nums">{{workflowObservability.summary.total_runs}}</p><p class="text-[10px] text-light-on-surface-variant">活动 {{workflowObservability.summary.active_runs}} · 完成 {{workflowObservability.summary.completed_runs}}</p></div>
+            <div><p class="text-[10px] text-light-on-surface-variant">完成率</p><p class="text-lg font-semibold tabular-nums">{{workflowObservability.summary.completion_rate}}%</p><p class="text-[10px] text-light-on-surface-variant">取消 {{workflowObservability.summary.cancelled_runs}}</p></div>
+            <div><p class="text-[10px] text-light-on-surface-variant">平均 Run 耗时</p><p class="text-lg font-semibold tabular-nums">{{workflowObservability.summary.average_completed_run_duration_seconds===null?'—':Math.round(workflowObservability.summary.average_completed_run_duration_seconds/60)+' 分钟'}}</p><p class="text-[10px] text-light-on-surface-variant">仅完成的 Run</p></div>
+            <div><p class="text-[10px] text-light-on-surface-variant">阶段 SLA 超时</p><p class="text-lg font-semibold tabular-nums">{{workflowObservability.summary.configured_sla_breaches}}</p><p class="text-[10px] text-light-on-surface-variant">仅统计已配置 timeout 的阶段</p></div>
+          </div>
+          <div class="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2 border-t border-light-outline-variant pt-3">
+            <div><p class="text-[10px] text-light-on-surface-variant">实际执行</p><p class="text-base font-semibold">{{workflowObservability.execution_metrics.reported}}</p></div>
+            <div><p class="text-[10px] text-light-on-surface-variant">成功 / 失败</p><p class="text-base font-semibold">{{workflowObservability.execution_metrics.succeeded}} / {{workflowObservability.execution_metrics.failed}}</p></div>
+            <div><p class="text-[10px] text-light-on-surface-variant">执行成功率</p><p class="text-base font-semibold">{{workflowObservability.execution_metrics.success_rate}}%</p></div>
+            <div><p class="text-[10px] text-light-on-surface-variant">返工执行</p><p class="text-base font-semibold">{{workflowObservability.execution_metrics.rework_attempts}} <span class="text-[10px] font-normal text-light-on-surface-variant">({{workflowObservability.execution_metrics.rework_rate}}%)</span></p></div>
+          </div>
+          <div v-if="workflowObservability.stage_metrics.length" class="mt-3">
+            <p class="text-[11px] font-medium mb-2">阶段耗时与 SLA</p>
+            <div class="space-y-2">
+              <article v-for="stage in workflowObservability.stage_metrics" :key="stage.stage_key" class="rounded-md bg-light-surface-container-low p-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-xs font-medium">{{stage.stage_name}} <span class="text-[10px] text-light-on-surface-variant">({{stage.stage_key}})</span></span>
+                  <span class="text-[10px] text-light-on-surface-variant">{{stage.entries}} 次进入 · 平均 {{stage.average_duration_seconds===null?'—':Math.round(stage.average_duration_seconds/60)+' 分钟'}}</span>
+                </div>
+                <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-light-on-surface-variant">
+                  <span>已结束 {{stage.closed}}</span><span>当前进行 {{stage.active}}</span>
+                  <span v-if="stage.sla_configured">时限 {{Math.round((stage.sla_timeout_seconds||0)/60)}} 分钟 · 超时 {{stage.sla_breaches+stage.sla_overdue_active}}</span>
+                  <span v-else>未配置阶段 SLA</span>
+                  <span v-if="stage.sla_overdue_active" class="text-light-error">当前阶段超时 {{stage.sla_overdue_active}}</span>
+                </div>
+              </article>
+            </div>
+          </div>
+          <p v-else class="mt-3 text-[11px] text-light-on-surface-variant">所选时间范围内暂无阶段流转记录。</p>
+          <div class="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-light-on-surface-variant">
+            <span>交付物 {{workflowObservability.execution_metrics.artifacts}}</span>
+            <span>已批准 {{workflowObservability.execution_metrics.approved_artifacts}}</span>
+            <span>已驳回 {{workflowObservability.execution_metrics.rejected_artifacts}}</span>
+            <span>待审核 {{workflowObservability.execution_metrics.pending_artifacts}}</span>
+          </div>
+          <p v-for="note in workflowObservability.metric_notes.slice(0,4)" :key="note" class="mt-1 text-[10px] text-light-on-surface-variant">· {{note}}</p>
+        </div>
+
         <div v-if="!workerInstances.length" class="rounded-lg bg-light-surface-container-low p-3 text-xs text-light-on-surface-variant">当前项目尚未注册 Worker 实例。</div>
         <div v-else class="space-y-2">
           <article v-for="worker in workerInstances" :key="worker.id" class="rounded-lg border border-light-outline-variant p-3">
