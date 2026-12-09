@@ -2017,7 +2017,7 @@ def test_unified_worker_audit_query_combines_sources_filters_and_redacts_secrets
     assert no_match["total"] == 0
 
     paged = route("project-a", limit=1, offset=1, authorization="Bearer member")
-    assert paged["total"] == 4
+    assert paged["total"] == 5
     assert len(paged["items"]) == 1
     assert paged["has_more"] is True
 
