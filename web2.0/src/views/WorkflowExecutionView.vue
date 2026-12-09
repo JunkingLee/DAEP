@@ -260,6 +260,13 @@ const artifactReviewSummary=(execution:AgentExecution)=>{
     pending:artifacts.filter(item=>item.review_status==='PENDING'||!item.review_status).length,
   };
 };
+const retryParentExecution=(execution:AgentExecution)=>selectedExecutions.value.find(item=>item.id===execution.retry_of_execution_id);
+const retryCreationReason=(execution:AgentExecution)=>{
+  const parent=retryParentExecution(execution);
+  if(!parent)return '';
+  const event=(executionEvents.value[parent.id]||[]).find(item=>item.event_type==='workflow.agent_execution.retry_created');
+  return typeof event?.payload?.reason==='string'?event.payload.reason:'';
+};
 const executionDiagnosis=(execution:AgentExecution)=>{
   const review=artifactReviewSummary(execution);
   if(execution.worker_outcome==='FAILED')return 'Worker 已明确回报失败；请结合回报摘要、事件记录和重试额度判断处理方式。';
@@ -1397,6 +1404,21 @@ onMounted(load);
                     </template>
                   </div>
                   <p class="mt-1 text-[10px] text-light-on-surface-variant">旧执行及其审核记录保留；新执行不会覆盖历史失败或驳回结论。</p>
+                </div>
+                <div v-if="execution.retry_of_execution_id&&retryParentExecution(execution)" class="mt-3 rounded-md border border-light-outline-variant bg-light-surface-container-low p-3">
+                  <p class="text-xs font-medium">本次返工的来源与反馈</p>
+                  <p class="mt-1 text-[10px] text-light-on-surface-variant">上游执行：{{retryParentExecution(execution)?.id}}</p>
+                  <p v-if="retryCreationReason(execution)" class="mt-2 text-[11px]">人工重新执行原因：{{retryCreationReason(execution)}}</p>
+                  <p v-if="typeof retryParentExecution(execution)?.worker_result?.summary==='string'" class="mt-2 text-[11px] text-light-on-surface-variant">上次 Worker 回报：{{retryParentExecution(execution)?.worker_result?.summary}}</p>
+                  <div v-if="retryParentExecution(execution)?.artifacts?.some(item=>item.review_status==='REJECTED')" class="mt-2 space-y-2">
+                    <p class="text-[11px] font-medium text-light-error">上次被驳回的交付物及审核意见</p>
+                    <div v-for="artifact in retryParentExecution(execution)?.artifacts?.filter(item=>item.review_status==='REJECTED')" :key="String(artifact.id)" class="rounded border border-light-error/20 p-2">
+                      <p class="text-[11px] font-medium">{{artifact.title}}</p>
+                      <p v-if="artifact.review_comment" class="mt-1 text-[11px] text-light-on-surface-variant">审核意见：{{artifact.review_comment}}</p>
+                      <p v-else class="mt-1 text-[11px] text-light-on-surface-variant">未记录具体驳回意见</p>
+                    </div>
+                  </div>
+                  <p v-else class="mt-2 text-[11px] text-light-on-surface-variant">上游执行没有被驳回的 Artifact；请结合失败回报与人工重新执行原因处理。</p>
                 </div>
                 <div v-if="(execution.artifacts?.some(a=>a.review_status==='REJECTED')||(execution.worker_outcome==='FAILED'&&(execution.attempt_count||0)>(execution.max_retries||0)))&&!execution.superseded_by_execution_id&&(isManager||isReviewer)" class="mt-3 rounded-md border border-light-error/30 p-3">
                   <p class="text-xs font-medium text-light-error">{{execution.worker_outcome==='FAILED'?'自动重试额度已耗尽，需要负责人决定是否重新执行':'存在被驳回的交付物，需要 Agent 返工'}}</p>
