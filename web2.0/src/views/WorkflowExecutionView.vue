@@ -68,6 +68,7 @@ interface WorkflowQuality {
   agent_profiles:Array<{key:string;label:string;reported:number;succeeded:number;failed:number;rework_attempts:number;success_rate:number;failure_rate:number;rework_rate:number;average_duration_seconds:number|null;duration_sample_count:number}>;
   workers:Array<{key:string;label:string;reported:number;succeeded:number;failed:number;rework_attempts:number;success_rate:number;failure_rate:number;rework_rate:number;average_duration_seconds:number|null;duration_sample_count:number}>;
   artifact_reviews:{total:number;approved:number;rejected:number;pending:number;reviewed:number;rejection_rate:number;top_rejection_reasons:Array<{reason:string;count:number;stage_key:string}>};
+  daily_trends:Array<{date:string;runs_started:number;runs_completed:number;actual_executions:number;failed_executions:number;rework_executions:number;artifact_reviews:number;artifacts_approved:number;artifacts_rejected:number;execution_failure_rate:number|null;artifact_rejection_rate:number|null}>;
   metric_notes:string[];
 }
 interface RunDetail extends RunItem {
@@ -124,9 +125,11 @@ const workflowQuality=ref<WorkflowQuality>({
   summary:{total_runs:0,completed_runs:0,active_runs:0,cancelled_runs:0,reported_executions:0,failed_executions:0,rework_executions:0,execution_failure_rate:0,artifact_reviews:0,artifact_rejection_rate:0},
   workflow_structures:[],stage_quality:[],agent_profiles:[],workers:[],
   artifact_reviews:{total:0,approved:0,rejected:0,pending:0,reviewed:0,rejection_rate:0,top_rejection_reasons:[]},
-  metric_notes:[]
+  metric_notes:[],daily_trends:[]
 });
 
+const recentQualityTrends=computed(()=>workflowQuality.value.daily_trends.slice(-14));
+const maxQualityDailyExecutions=computed(()=>Math.max(1,...recentQualityTrends.value.map(item=>item.actual_executions)));
 const selectedObservabilityStage=ref('');
 const selectedRunAuditEvents=ref<AuditEvent[]>([]);
 const observabilityRunsForStage=computed(()=>workflowObservability.value.runs.filter(run=>run.stage_occurrences?.some(stage=>stage.stage_key===selectedObservabilityStage.value)));
@@ -844,6 +847,29 @@ onMounted(load);
             <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">返工执行</p><p class="text-lg font-semibold tabular-nums">{{workflowQuality.summary.rework_executions}}</p><p class="text-[10px] text-light-on-surface-variant">按 retry lineage 计数</p></div>
             <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">人工审核驳回率</p><p class="text-lg font-semibold tabular-nums">{{workflowQuality.summary.artifact_rejection_rate}}%</p><p class="text-[10px] text-light-on-surface-variant">{{workflowQuality.artifact_reviews.rejected}} / {{workflowQuality.summary.artifact_reviews}} 已审核</p></div>
             <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">样本 Workflow Runs</p><p class="text-lg font-semibold tabular-nums">{{workflowQuality.summary.total_runs}}</p><p class="text-[10px] text-light-on-surface-variant">完成 {{workflowQuality.summary.completed_runs}} · 活动 {{workflowQuality.summary.active_runs}}</p></div>
+          </div>
+          <div class="mt-4 border-t border-light-outline-variant pt-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-[11px] font-medium">质量趋势（最近 14 天）</p>
+              <span class="text-[10px] text-light-on-surface-variant">柱长表示当日真实终态执行量</span>
+            </div>
+            <div v-if="recentQualityTrends.length" class="mt-2 space-y-2">
+              <div v-for="item in recentQualityTrends" :key="item.date" class="grid grid-cols-[76px_minmax(0,1fr)_auto] items-center gap-2">
+                <span class="text-[10px] tabular-nums text-light-on-surface-variant">{{item.date.slice(5)}}</span>
+                <div class="min-w-0">
+                  <div class="h-2 rounded-full bg-light-surface-container-high overflow-hidden">
+                    <div class="h-full rounded-full bg-light-primary" :style="{width:(item.actual_executions/maxQualityDailyExecutions*100)+'%'}"></div>
+                  </div>
+                  <p class="mt-1 text-[10px] text-light-on-surface-variant">Run {{item.runs_started}} · 实际执行 {{item.actual_executions}} · 返工 {{item.rework_executions}} · 驳回 {{item.artifacts_rejected}}/{{item.artifact_reviews}}</p>
+                </div>
+                <div class="text-right text-[10px] tabular-nums text-light-on-surface-variant">
+                  <p>失败 {{item.execution_failure_rate===null?'—':item.execution_failure_rate+'%'}}</p>
+                  <p>驳回 {{item.artifact_rejection_rate===null?'—':item.artifact_rejection_rate+'%'}}</p>
+                </div>
+              </div>
+            </div>
+            <p v-else class="mt-2 text-[11px] text-light-on-surface-variant">当前窗口暂无趋势数据。</p>
+            <p class="mt-2 text-[10px] text-light-on-surface-variant">Run 按开始日期、执行按 Worker 终态回报日期、交付物按人工审核日期分别统计；无样本日显示“—”，不按 0% 误判。</p>
           </div>
           <div class="mt-4">
             <p class="text-[11px] font-medium mb-2">流程结构对比</p>
