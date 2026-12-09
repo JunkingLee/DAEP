@@ -546,6 +546,21 @@ def test_worker_result_requires_live_lease_and_records_success_and_failure():
     ).fetchall()
     assert len(saved_artifacts) == 1
     assert saved_artifacts[0]["artifact_key"] == "commit-main"
+    submitted_event = c.execute(
+        """SELECT event_type,worker_id,payload_json
+           FROM workflow_agent_execution_worker_events
+           WHERE execution_id=? AND event_type='workflow.agent_execution.artifact_submitted'""",
+        (success_record["id"],),
+    ).fetchone()
+    assert submitted_event["event_type"] == "workflow.agent_execution.artifact_submitted"
+    assert submitted_event["worker_id"] == "worker-a"
+    submitted_payload = json.loads(submitted_event["payload_json"])
+    assert submitted_payload["artifact_key"] == "commit-main"
+    assert submitted_payload["title"] == "Implementation commit"
+    assert submitted_payload["artifact_id"] == c.execute(
+        "SELECT id FROM workflow_agent_execution_artifacts WHERE execution_id=?",
+        (success_record["id"],),
+    ).fetchone()["id"]
     assert json.loads(saved_artifacts[0]["metadata_json"]) == {"branch": "feature/example"}
     public_detail = routes["/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}"](
         "project-a", success_record["id"], authorization="Bearer member"
