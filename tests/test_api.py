@@ -227,17 +227,20 @@ def test_orchestrated_agent_stage_exit_requires_success_and_human_approved_artif
     stamp = '2026-12-09T00:00:00+00:00'
     with main_module.conn() as c:
         project = c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
-        c.execute("""INSERT INTO workflow_runs
-            (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?)""",
-            ('wfr_orchestrator_gate',project['tenant_id'],pid,tid,'ACTIVE','OPEN',
-             json.dumps(snapshot,ensure_ascii=False),stamp,stamp))
+        run = c.execute("""SELECT id FROM workflow_runs
+            WHERE tenant_id=? AND project_id=? AND task_id=?""",
+            (project['tenant_id'],pid,tid)).fetchone()
+        assert run, 'Task setup must create its owning Workflow Run'
+        c.execute("""UPDATE workflow_runs SET status='ACTIVE',current_stage_key='OPEN',
+            workflow_snapshot_json=?,updated_at=? WHERE id=?""",
+            (json.dumps(snapshot,ensure_ascii=False),stamp,run['id']))
+        run_id=run['id']
         c.execute("""INSERT INTO workflow_agent_executions
             (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
              initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
              retry_delay_seconds,result_json,created_at,updated_at,worker_outcome)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            ('wfexec_orchestrator_gate',project['tenant_id'],pid,tid,'wfr_orchestrator_gate',
+            ('wfexec_orchestrator_gate',project['tenant_id'],pid,tid,run_id,
              'OPEN','engineering.default',developer_id,'orchestrator-gate','PLANNED',
              300,0,0,'{}',stamp,stamp,'SUCCEEDED'))
         c.execute("""INSERT INTO workflow_agent_execution_artifacts
@@ -2609,6 +2612,24 @@ def test_rc26_workflow_runtime_custom_gate_is_project_scoped_and_idempotent():
         ],
     })
     assert workflow.status_code == 200, workflow.text
+    # This regression covers the legacy human-governed stage flow. Keep the
+    # immutable Run snapshot explicit so it is not interpreted as an Agent stage.
+    with main_module.conn() as c:
+        run = c.execute("SELECT id FROM workflow_runs WHERE project_id=? AND task_id=?",
+                        (pid,tid)).fetchone()
+        assert run
+        manual_snapshot = [
+            {'key':'OPEN','name':'需求','order':1,'approval_role':'none','next_keys':['TEST'],
+             'node_config':{'node_type':'MANUAL'}},
+            {'key':'TEST','name':'测试','order':2,'approval_role':'none','next_keys':['REVIEW'],
+             'node_config':{'node_type':'MANUAL'}},
+            {'key':'REVIEW','name':'审核','order':3,'approval_role':'reviewer','next_keys':['DONE'],
+             'node_config':{'node_type':'MANUAL'}},
+            {'key':'DONE','name':'完成','order':4,'approval_role':'none','next_keys':[],
+             'node_config':{'node_type':'SYSTEM'}},
+        ]
+        c.execute("UPDATE workflow_runs SET status='ACTIVE',current_stage_key='OPEN',workflow_snapshot_json=? WHERE id=?",
+                  (json.dumps(manual_snapshot,ensure_ascii=False),run['id']))
     gate = client.put(f'/api/v1/projects/{pid}/gates/SECURITY_REVIEW', headers=ADMIN, json={
         'enabled': True, 'required_roles':['reviewer'], 'required_evidence':False,
         'required_all_tasks_done':False, 'applies_to':'REVIEW',
