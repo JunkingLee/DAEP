@@ -394,9 +394,14 @@ function auditEventLabel(event:AuditEvent){
 }
 function auditEventSummary(event:AuditEvent){
   const payload=event.payload||{};
-  const reason=typeof payload.reason==='string'?payload.reason:'';
-  const outcome=typeof payload.outcome==='string'?payload.outcome:'';
-  return [reason,outcome?('结果：'+outcome):''].filter(Boolean).join(' · ');
+  const parts:string[]=[];
+  if(typeof payload.decision==='string')parts.push(payload.decision==='APPROVE'?'审核通过':payload.decision==='REJECT'?'审核驳回':payload.decision);
+  for(const key of ['reason','comment','summary'] as const){
+    if(typeof payload[key]==='string'&&payload[key])parts.push(payload[key] as string);
+  }
+  if(typeof payload.assigned_to_member_id==='string'&&payload.assigned_to_member_id)parts.push('责任人：'+payload.assigned_to_member_id);
+  if(typeof payload.outcome==='string'&&payload.outcome)parts.push('结果：'+payload.outcome);
+  return parts.join(' · ');
 }
 async function registerWorker(){
   if(!projectId.value||!workerName.value.trim()||registeringWorker.value)return;
@@ -637,6 +642,17 @@ function executionTimeline(execution:AgentExecution){
       kind:'event'
     });
   });
+  const executionEventKeys=new Set((executionEvents.value[execution.id]||[]).map(event=>event.event_type+'|'+event.created_at));
+  selectedRunAuditEvents.value.filter(event=>event.execution_id===execution.id&&!executionEventKeys.has(event.event_type+'|'+event.created_at)).forEach((event,index)=>{
+    items.push({
+      key:'audit:'+execution.id+':'+index+':'+event.event_type+':'+event.created_at,
+      time:event.created_at,
+      title:auditEventLabel(event),
+      actor:event.actor_type==='WORKER'?'Worker '+(event.worker_id||'未知'):(event.actor_member_id?'成员 '+event.actor_member_id:'成员 / 系统'),
+      description:auditEventSummary(event),
+      kind:'event'
+    });
+  });
   (execution.artifacts||[]).forEach((artifact,index)=>{
     const title=typeof artifact.title==='string'?artifact.title:'未命名交付物';
     const artifactId=String(artifact.id||index);
@@ -764,7 +780,7 @@ async function openRun(run:RunItem){
     selectedExecutions.value=allExecutions;
     selectedRunAuditEvents.value=runAudit.items||[];
     executionEvents.value={};
-    const eventResults=await Promise.all((executions.items||[]).map(async execution=>{
+    const eventResults=await Promise.all(allExecutions.map(async execution=>{
       const response=await api<{items:AgentExecutionEvent[];total:number;has_more:boolean;offset:number}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${execution.id}/events?limit=30&offset=0`).catch(()=>({items:[],total:0,has_more:false,offset:0}));
       return {id:execution.id,response};
     }));
