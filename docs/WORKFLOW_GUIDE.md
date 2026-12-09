@@ -61,7 +61,7 @@ Workflow Designer 的阶段编辑器现在提供节点配置面板，可配置�
 
 面板只保存执行配置引用，不会直接运行 Agent、脚本、条件求值或子流程。执行器必须另行接入受控运行时。
  
-### Agent 节点执行记录与审计（Dry Run 阶段）
+### Agent 节点执行记录与审计
 
 执行计划现可写入独立的 Workflow Agent 执行记录表，并以独立事件表记录审计轨迹：
 
@@ -71,9 +71,9 @@ Workflow Designer 的阶段编辑器现在提供节点配置面板，可配置�
 - 查询必须同时指定租户 ID 与执行记录 ID；PostgreSQL 表启用并强制 RLS。
 - 仅保存经过白名单筛选的结果摘要和运行策略，不保存 Token、Prompt 或 Artifact 内容。
 
-当前这一层提供持久化仓储、SQLite 启动建表和 PostgreSQL Alembic 迁移（0053）。**尚未开放 HTTP 执行/查询 API，也未接入真实 Agent 调度**；Dry Run 仍不触发外部执行。执行查询 API、完整审计状态机和 Artifact 引用绑定将在后续阶段接入。
+当前已提供执行记录、执行事件、Worker 事件、Artifact 记录及对应的成员查询 API。执行中心还提供队列、Worker、审计、异常告警、租约恢复、质量分析和追溯接口。SQLite 启动建表与 PostgreSQL Alembic 迁移共同维护相关结构。执行记录与 Workflow Run 分离：前者描述一次 Agent 执行尝试，后者描述任务的阶段生命周期。
 
-### Agent 节点受控执行基础（当前为 Dry Run）
+### Agent 节点受控执行与外部 Runtime 适配
 
 Agent 节点运行时第一阶段提供服务端受控 Profile Registry、执行计划校验和 Dry Run：
 
@@ -83,7 +83,7 @@ Agent 节点运行时第一阶段提供服务端受控 Profile Registry、执行
 - 执行计划生成稳定幂等键，绑定租户、项目、任务、Workflow Run、阶段和 Profile，供后续真实执行器去重。
 - Dry Run 只返回经过校验的执行计划元数据，不调用 Agent、不读取凭据、不写入任务或 Artifact，也不产生外部副作用。
 
-本阶段**没有启用真实 Agent 调度**。当前 Registry 由可信服务端代码显式注入，尚未提供面向用户的 Profile 管理 API；执行审计持久化、运行记录、Artifact 输入输出绑定、超时取消和幂等重试执行器将在接入真实运行时前继续实现。不能将 Dry Run 状态视为任务已执行或已完成。
+当前 Worker 已具备可选的外部 Agent Runtime HTTP 适配能力：配置 `DAEP_AGENT_RUNTIME_URL` 和独立的 `DAEP_AGENT_RUNTIME_TOKEN` 后，Worker 可领取执行、获取租约范围内的任务上下文、调用外部 Runtime、续租并回传执行结果及 Artifact 元数据。未配置 Runtime URL 时，Agent 执行轮询保持关闭。该适配器不代表 DAEP 托管或启动 Agent Runtime；Runtime 仍由外部环境负责运行和管理。\n\n当前仍有明确边界：Agent Profile Registry 由可信服务端注入，尚无完整的面向用户 Profile 管理界面/API；Runtime 请求上下文目前是受限只读快照，不代表任意文件、仓库或凭据已自动开放；Worker 回报成功仅代表执行结果已回传，Task/Workflow 不会因此自动完成。Artifact 元数据进入独立人工审核流程，只有当前执行的有效 Artifact 全部获得人工批准，才具备继续推进的条件。生产接入仍需针对实际 Runtime 完成配置、身份授权、网络、超时、故障恢复和端到端验收。
 
 ### 节点类型与执行配置（Schema 阶段）
 
@@ -98,7 +98,7 @@ Workflow 节点配置使用版本化、严格字段校验的声明式 Schema。�
 
 每个节点可声明输入和输出产物（名称、产物类型、是否必需及说明），并包含有界的超时、重试次数和重试间隔配置。Schema 版本当前为 1，未知字段会被拒绝。
 
-**当前边界：** 本阶段只建立并测试配置 Schema，不代表 Agent 调度、脚本运行、条件求值或子流程执行器已经启用。上述运行能力必须在后续阶段接入受控运行时，并补齐租户隔离、权限校验、审计、超时和资源限制后才能投入使用。旧配置缺少节点类型时按 `MANUAL` 解释，不要求立即迁移已有项目。
+**当前边界：** `AGENT` 已具备 Worker 到外部 Runtime 的可选执行适配，但真实 Runtime 是否可用取决于部署配置和外部服务状态；`SCRIPT`、`CONDITION`、`SUBWORKFLOW` 仍只有声明式配置与 Orchestrator 阻塞判断，尚未形成可投入生产的完整执行器。旧配置缺少节点类型时按 `MANUAL` 解释，不要求立即迁移已有项目。
  
 ### 系统治理约束
 
@@ -117,7 +117,7 @@ Workflow 节点配置使用版本化、严格字段校验的声明式 Schema。�
 
 ### SLA 当前边界
 
-当前版本保存并展示 SLA 时限，但尚未实现自动超时升级、超时通知或后台 SLA 扫描。SLA 目前是流程配置和人工跟踪依据，不应视为自动告警或强制阻断机制。
+Workflow 阶段 SLA 已保存并展示，执行中心也提供阶段耗时与超时观测；但这不等同于完整的阶段 SLA 自动治理。阶段级后台扫描、自动升级、通知策略及超时后的强制阻断/恢复闭环仍需单独实现。执行队列中的租约过期、执行超时和心跳陈旧告警属于 Worker/Execution 运行告警，不应与 Workflow 阶段 SLA 混为一谈。
 
 ## English
 
@@ -149,4 +149,4 @@ Legacy tasks in `READY` remain compatible with configurations whose initial stag
 
 ### Current SLA limitation
 
-This release stores and displays SLA durations, but does not yet run automatic breach detection, escalation, notifications, or a background SLA scanner. SLA is currently configuration and manual tracking metadata, not an automatic alert or blocking mechanism.
+Workflow stage SLA durations are stored and displayed, and stage-duration observability is available. A complete stage-level SLA governance loop (background scanning, escalation, notification policy, and enforced blocking/recovery) is still pending. Worker lease-expiry, execution-timeout, and stale-heartbeat alerts are execution-runtime alerts, not Workflow stage SLA enforcement.
