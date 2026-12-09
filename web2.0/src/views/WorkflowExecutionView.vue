@@ -235,6 +235,7 @@ const executionEvents=ref<Record<string,AgentExecutionEvent[]>>({});
 const orchestrationDecision=ref<Record<string,any>|null>(null);
 const loadingExecutions=ref(false);
 const statusFilter=ref('');
+const runSearch=ref('');
 const stageFilter=ref('');
 const error=ref('');
 const projectId=computed(()=>appState.selectedProjectId);
@@ -686,7 +687,7 @@ async function openRun(run:RunItem){
   }catch(e){showToast(e instanceof Error?e.message:'加载执行轨迹失败','error');}
   finally{loadingExecutions.value=false;}
 }
-watch([projectId,statusFilter,stageFilter,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];selectedRunAuditEvents.value=[];executionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
+watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];selectedRunAuditEvents.value=[];executionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
 onMounted(load);
 </script>
 
@@ -1247,8 +1248,12 @@ onMounted(load);
     </div>
     <div class="grid xl:grid-cols-[minmax(0,1fr)_minmax(340px,.9fr)] gap-4 items-start">
       <section class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest overflow-hidden">
-        <div class="p-4 border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-3"><h2 class="font-semibold text-sm">执行实例</h2>
-          <select v-model="statusFilter" class="h-9 rounded border border-light-outline-variant bg-transparent px-2 text-sm"><option value="">全部状态</option><option value="ACTIVE">执行中</option><option value="COMPLETED">已完成</option><option value="CANCELLED">已取消</option></select></div>
+        <div class="p-4 border-b border-light-outline-variant space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-3"><h2 class="font-semibold text-sm">执行实例</h2>
+            <select v-model="statusFilter" class="h-9 rounded border border-light-outline-variant bg-transparent px-2 text-sm"><option value="">全部状态</option><option value="ACTIVE">执行中</option><option value="COMPLETED">已完成</option><option value="CANCELLED">已取消</option></select></div>
+          <input v-model="runSearch" maxlength="200" class="h-9 w-full rounded border border-light-outline-variant bg-transparent px-3 text-sm" placeholder="搜索 Run ID、Task ID、任务名称或需求名称" />
+          <p class="text-[11px] text-light-on-surface-variant">关键词与状态、当前阶段筛选组合生效；修改条件后从第一页重新查询。</p>
+        </div>
         <div v-if="loading" class="p-8 text-center text-sm text-light-on-surface-variant">正在加载…</div>
         <div v-else-if="!runs.length" class="p-8 text-center text-sm text-light-on-surface-variant">没有符合条件的执行实例。</div>
         <button v-for="run in runs" :key="run.id" class="w-full text-left p-4 border-b border-light-outline-variant/70 hover:bg-light-surface-container-low"
