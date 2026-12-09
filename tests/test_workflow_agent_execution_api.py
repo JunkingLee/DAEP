@@ -1685,7 +1685,7 @@ def test_worker_token_rotation_revocation_maintenance_and_health():
 def test_manager_must_confirm_runtime_stopped_before_reclaiming_expired_lease():
     c = _setup()
     record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
-    stamps = iter(["2026-12-07T00:01:00+00:00", "2026-12-07T00:01:11+00:00", "2026-12-07T00:01:12+00:00", "2026-12-07T00:01:13+00:00"])
+    stamps = iter(["2026-12-07T00:01:00+00:00", "2026-12-07T00:01:11+00:00", "2026-12-07T00:01:12+00:00", "2026-12-07T00:01:13+00:00", "2026-12-07T00:01:14+00:00"])
     def require_worker(authorization):
         if authorization != "Bearer worker-secret": raise HTTPException(401, "invalid worker")
     manager = {"id":"member-b","tenant_id":"tenant-a","role":"manager","actor_type":"MEMBER"}
