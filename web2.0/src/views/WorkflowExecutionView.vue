@@ -945,21 +945,32 @@ async function loadMoreExecutionEvents(executionId:string){
   finally{loadingExecutionEvents.value={...loadingExecutionEvents.value,[executionId]:false};}
 }
 watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];taskHistoryExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
-onMounted(async()=>{
-  await load();
-  const target=appState.workflowExecutionTarget;
-  if(!target)return;
-  await openQueueRun(target.runId);
-  await nextTick();
-  const exists=selectedExecutions.value.some(item=>item.id===target.executionId)||taskHistoryExecutions.value.some(item=>item.id===target.executionId);
-  if(exists){
-    highlightedExecutionId.value=target.executionId;
+let viewMounted=false;
+let consumingExecutionTarget=false;
+async function consumeExecutionTarget(target:{runId:string;executionId:string}|null){
+  if(!target||consumingExecutionTarget)return;
+  consumingExecutionTarget=true;
+  try{
+    await openQueueRun(target.runId);
     await nextTick();
-    document.getElementById('workflow-execution-'+target.executionId)?.scrollIntoView({behavior:'smooth',block:'center'});
-  }else{
-    showToast('已打开对应 Workflow Run，但未找到目标 Execution；请检查执行记录是否已归档或被过滤。','error');
-  }
-  appState.workflowExecutionTarget=null;
+    const exists=selectedExecutions.value.some(item=>item.id===target.executionId)||taskHistoryExecutions.value.some(item=>item.id===target.executionId);
+    if(exists){
+      highlightedExecutionId.value=target.executionId;
+      await nextTick();
+      document.getElementById('workflow-execution-'+target.executionId)?.scrollIntoView({behavior:'smooth',block:'center'});
+    }else{
+      showToast('已打开对应 Workflow Run，但未找到目标 Execution；请检查执行记录是否已归档或被过滤。','error');
+    }
+    if(appState.workflowExecutionTarget===target)appState.workflowExecutionTarget=null;
+  }finally{consumingExecutionTarget=false;}
+}
+watch(()=>appState.workflowExecutionTarget,target=>{
+  if(viewMounted&&target)void consumeExecutionTarget(target);
+});
+onMounted(async()=>{
+  viewMounted=true;
+  await load();
+  await consumeExecutionTarget(appState.workflowExecutionTarget);
 });
 </script>
 
