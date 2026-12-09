@@ -298,10 +298,18 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
 
 
     @app.get("/api/v1/projects/{project_id}/workflow-runs/quality")
-    def workflow_run_quality(project_id: str, days: int = 30, authorization: str = Header(None)):
-        """Read-only quality analytics grouped by immutable Workflow structure and actual execution reports."""
+    def workflow_run_quality(
+        project_id: str, days: int = 30, execution_offset: int = 0,
+        artifact_review_offset: int = 0, detail_limit: int = 100,
+        authorization: str = Header(None),
+    ):
+        """Read-only quality analytics with independently paginated traceability records."""
         if days not in (7, 30, 90):
             raise HTTPException(422, "days must be one of 7, 30, or 90")
+        if execution_offset < 0 or artifact_review_offset < 0:
+            raise HTTPException(422, "traceability offsets must be non-negative")
+        if detail_limit < 1 or detail_limit > 100:
+            raise HTTPException(422, "detail_limit must be between 1 and 100")
         with conn() as c:
             _, tenant_id = project_context(c, project_id, authorization)
             stamp = now()
@@ -566,12 +574,18 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             "workflow_structures": template_metrics,
             "daily_trends": daily_trends,
             "traceability": {
-                "execution_records": execution_records[:100],
+                "execution_records": execution_records[execution_offset:execution_offset + detail_limit],
                 "execution_records_total": len(execution_records),
-                "execution_records_truncated": len(execution_records) > 100,
-                "artifact_review_records": artifact_review_records[:100],
+                "execution_records_offset": execution_offset,
+                "execution_records_limit": detail_limit,
+                "execution_records_has_more": execution_offset + detail_limit < len(execution_records),
+                "execution_records_truncated": execution_offset + detail_limit < len(execution_records),
+                "artifact_review_records": artifact_review_records[artifact_review_offset:artifact_review_offset + detail_limit],
                 "artifact_review_records_total": len(artifact_review_records),
-                "artifact_review_records_truncated": len(artifact_review_records) > 100,
+                "artifact_review_records_offset": artifact_review_offset,
+                "artifact_review_records_limit": detail_limit,
+                "artifact_review_records_has_more": artifact_review_offset + detail_limit < len(artifact_review_records),
+                "artifact_review_records_truncated": artifact_review_offset + detail_limit < len(artifact_review_records),
             },
             "stage_quality": stage_metrics,
             "agent_profiles": finish_execution_buckets(profile_buckets),
