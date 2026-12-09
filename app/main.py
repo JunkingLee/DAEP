@@ -3005,7 +3005,18 @@ def transition_task_workflow_endpoint(tid:str,b:dict,authorization:str=Header(No
         if scoped_key:
             # The transition event itself is the idempotent record; attach a unique companion event only when needed.
             c.execute('UPDATE events SET idempotency_key=?,payload=? WHERE id=? AND idempotency_key IS NULL',(scoped_key,json.dumps({'target_stage':target,'comment':comment}),eid))
-        return {'task_id':tid,'status':target,'event_id':eid}
+        run_row=c.execute("""SELECT id FROM workflow_runs
+            WHERE project_id=? AND task_id=? ORDER BY updated_at DESC,started_at DESC LIMIT 1""",
+            (pid,tid)).fetchone()
+        orchestration=None
+        if run_row:
+            from app.workflow_agent_execution_api import _completion_orchestration_decision
+            project_tenant=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
+            orchestration=_completion_orchestration_decision(
+                c,tenant_id=project_tenant['tenant_id'],project_id=pid,
+                task_id=tid,workflow_run_id=run_row['id'])
+        return {'task_id':tid,'status':target,'event_id':eid,
+                'orchestration':orchestration,'stage_advanced':True}
 
 
 
