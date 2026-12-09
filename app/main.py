@@ -2634,6 +2634,41 @@ def enforce_agent_execution_acceptance(c,pid,tid):
         })
 
 
+def record_task_review_stage(c,pid,tid,actor_member_id,stamp,comment=''):
+    """Move the owning Workflow Run into REVIEW when a Task requests human review."""
+    project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
+    if not project:
+        raise HTTPException(404,'Project not found')
+    active_run=c.execute("""SELECT id,current_stage_key,workflow_snapshot_json FROM workflow_runs
+        WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
+        ORDER BY started_at DESC LIMIT 1""",(project['tenant_id'],pid,tid)).fetchone()
+    if active_run:
+        try:
+            stages=json.loads(active_run['workflow_snapshot_json'] or '[]')
+        except (TypeError,ValueError):
+            raise HTTPException(409,detail={'message':'Cannot request review because the active Workflow Run snapshot is invalid','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID'})
+        if not isinstance(stages,list) or not stages:
+            raise HTTPException(409,detail={'message':'Cannot request review because the active Workflow Run has no valid stage snapshot','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID'})
+        current_key=str(active_run['current_stage_key'] or '').upper()
+        if current_key=='REVIEW':
+            return active_run['id']
+        by_key={str(item.get('key') or '').upper():item for item in stages if isinstance(item,dict)}
+        current=by_key.get(current_key)
+        if not current:
+            raise HTTPException(409,detail={'message':'Current Workflow Run stage is missing from its snapshot','gate_key':'WORKFLOW_RUN_STAGE_MISMATCH','workflow_run_stage':current_key})
+        allowed=[str(key).upper() for key in current.get('next_keys',[]) if isinstance(key,str)]
+        if 'REVIEW' not in allowed and not (current_key=='READY'):
+            raise HTTPException(409,detail={'message':'Workflow Run cannot enter REVIEW from its current stage','gate_key':'WORKFLOW_RUN_TRANSITION_INVALID','workflow_run_stage':current_key,'allowed_next_stages':allowed})
+    else:
+        stages=project_workflow_config(c,pid).get('stages',[])
+    from app.workflow_run_store import record_workflow_transition
+    return record_workflow_transition(
+        c,tenant_id=project['tenant_id'],project_id=pid,task_id=tid,
+        from_stage=str(active_run['current_stage_key']) if active_run else 'READY',
+        to_stage='REVIEW',actor_member_id=actor_member_id,
+        actor_type='MEMBER',comment=comment,stages=stages,stamp=stamp)
+
+
 def record_human_task_completion(c,pid,tid,actor_member_id,stamp,comment=''):
     """Synchronize a human-approved Task completion with its owning Workflow Run."""
     project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
@@ -2983,9 +3018,10 @@ def progress(tid:str,b:ProgressIn,authorization:str=Header(None),idempotency_key
                 raise HTTPException(403,'Agent cannot request task review')
         else:
             require_task_access(c,tid,a,assigned_only=True)
+        pid=task_project(c,tid)
         current_status=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status']
         if b.progress==100:
-            enforce_workflow_transition(c,task_project(c,tid),current_status,'REVIEW')
+            enforce_workflow_transition(c,pid,current_status,'REVIEW')
             enforce_task_review_request(c,tid,a)
             enforce_task_quality_stage(c,tid,'REVIEW')
             active_packages=c.execute("SELECT w.child_task_id,t.status FROM task_work_packages w JOIN tasks t ON t.id=w.child_task_id WHERE w.parent_task_id=? AND w.status='ACTIVE'",(tid,)).fetchall()
@@ -3006,7 +3042,10 @@ def progress(tid:str,b:ProgressIn,authorization:str=Header(None),idempotency_key
                 prior_payload.pop('actor_type',None); prior_payload.pop('agent_id',None)
                 if prior_payload != b.model_dump(): raise HTTPException(409,'Idempotency-Key was already used with a different payload')
                 return {'event_id':prior['id'],'task_id':tid,'progress':b.progress,'idempotent_replay':True}
-        c.execute('UPDATE tasks SET progress=?,status=?,updated_at=? WHERE id=?',(b.progress,'REVIEW' if b.progress==100 else ('IN_PROGRESS' if b.progress>0 else 'READY'),now(),tid))
+        stamp=now()
+        c.execute('UPDATE tasks SET progress=?,status=?,updated_at=? WHERE id=?',(b.progress,'REVIEW' if b.progress==100 else ('IN_PROGRESS' if b.progress>0 else 'READY'),stamp,tid))
+        if b.progress==100:
+            record_task_review_stage(c,pid,tid,a['id'],stamp,str(b.note or '')[:4000])
         if a.get('actor_type')!='AGENT':
             sync_work_package_parent(c,tid,a['id'],'progress_updated')
         eid=event(c,'task.progress.updated',a['id'],tid,b.model_dump(),scoped_key)
@@ -5071,7 +5110,7 @@ def report_work_result(tid:str,b:WorkResultIn,authorization:str=Header(None)):
     with conn() as c:
         begin_serialized_write(c)
         require_task_access(c,tid,a,assigned_only=True)
-        package_sql='SELECT id,parent_task_id,status,correlation_id,assignee_member_id FROM task_work_packages WHERE child_task_id=?'
+        package_sql='SELECT w.id,w.parent_task_id,w.status,w.correlation_id,w.assignee_member_id,t.status AS task_status FROM task_work_packages w JOIN tasks t ON t.id=w.child_task_id WHERE w.child_task_id=?'
         if DATABASE_URL.startswith(('postgresql://','postgres://')): package_sql += ' FOR UPDATE'
         package=c.execute(package_sql,(tid,)).fetchone()
         if not package: raise HTTPException(404,'Task is not a registered work package')
@@ -5089,10 +5128,14 @@ def report_work_result(tid:str,b:WorkResultIn,authorization:str=Header(None)):
         if b.outcome=='COMPLETE':
             count=c.execute('SELECT COUNT(*) AS n FROM artifacts WHERE task_id=?',(tid,)).fetchone()['n']
             if count<1: raise HTTPException(409,'Submit at least one artifact before reporting completion')
+            enforce_workflow_transition(c,task_project(c,tid),package['task_status'],'REVIEW')
             status='REVIEW'; progress=100
         else:
             status='BLOCKED'; progress=0
-        c.execute('UPDATE tasks SET status=?,progress=?,updated_at=? WHERE id=?',(status,progress,now(),tid))
+        stamp=now()
+        c.execute('UPDATE tasks SET status=?,progress=?,updated_at=? WHERE id=?',(status,progress,stamp,tid))
+        if b.outcome=='COMPLETE':
+            record_task_review_stage(c,task_project(c,tid),tid,a['id'],stamp,b.summary[:4000])
         sync_work_package_parent(c,tid,package['assignee_member_id'],'work_result_reported')
         eid=event(c,'task.work_package.reported',a['id'],tid,payload,key)
     return {'task_id':tid,'status':status,'event_id':eid,'outcome':b.outcome}
