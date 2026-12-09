@@ -793,7 +793,7 @@ def register_workflow_agent_execution_routes(
             project = _project_context(c, project_id, current)
             rows = c.execute("""SELECT id,task_id,workflow_run_id,stage_key,profile_key,
                     worker_id,lease_expires_at,heartbeat_at,worker_started_at,
-                    attempt_count,max_retries,lease_recovery_state,lease_recovery_detected_at,
+                    attempt_count,max_retries,CASE WHEN lease_recovery_state='NONE' THEN 'REQUIRED' ELSE lease_recovery_state END AS lease_recovery_state,lease_recovery_detected_at,
                     created_at
                 FROM workflow_agent_executions
                 WHERE tenant_id=? AND project_id=? AND status='PLANNED'
@@ -836,8 +836,11 @@ def register_workflow_agent_execution_routes(
                 raise HTTPException(409, "Execution has no expired Worker lease")
             if row["lease_expires_at"] > stamp:
                 raise HTTPException(409, "Worker lease has not expired")
-            if row["lease_recovery_state"] != "REQUIRED":
-                raise HTTPException(409, "Lease recovery has not been detected; ask a Worker to refresh the queue")
+            if row["lease_recovery_state"] not in ("REQUIRED", "NONE"):
+                raise HTTPException(409, "Lease recovery is not pending")
+            if row["lease_recovery_state"] == "NONE":
+                c.execute("UPDATE workflow_agent_executions SET lease_recovery_state='REQUIRED',lease_recovery_detected_at=?,updated_at=? WHERE id=? AND tenant_id=?", (stamp, stamp, execution_id, project["tenant_id"]))
+                _worker_event(c, execution_id, project["tenant_id"], row["worker_id"], "workflow.agent_execution.lease_recovery_required", {"detected_by_member_id": current["id"], "warning": "Lease expiry does not prove the external Runtime has stopped"}, stamp)
             exhausted = int(row["attempt_count"] or 0) > int(row["max_retries"] or 0)
             if exhausted:
                 c.execute("""UPDATE workflow_agent_executions
