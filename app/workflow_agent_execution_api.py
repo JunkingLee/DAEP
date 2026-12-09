@@ -496,6 +496,8 @@ def register_workflow_agent_execution_routes(
             active = c.execute("""SELECT COUNT(*) AS n FROM workflow_agent_executions
                 WHERE worker_id=? AND status='PLANNED' AND worker_outcome IS NULL AND lease_expires_at>?""",
                 (worker_id, stamp)).fetchone()["n"]
+            _worker_audit(c, worker_id, row["tenant_id"], row["project_id"], current["id"],
+                          "DRAIN_REQUESTED", stamp, {"reason": reason, "active_executions": int(active)})
         return {"worker_id": worker_id, "status": "DRAINING", "active_executions": int(active),
                 "new_claims_allowed": False, "reason": reason}
 
@@ -510,6 +512,8 @@ def register_workflow_agent_execution_routes(
             _worker_admin_context(c, row["project_id"], current)
             if row["status"] == "REVOKED": raise HTTPException(409, "Revoked Worker requires re-registration")
             c.execute("UPDATE workflow_workers SET status='ACTIVE',updated_at=? WHERE id=?", (stamp, worker_id))
+            _worker_audit(c, worker_id, row["tenant_id"], row["project_id"], current["id"],
+                          "RESUMED", stamp, {"previous_status": row["status"]})
         return {"worker_id": worker_id, "status": "ACTIVE"}
 
     @app.post("/api/v1/workflow-workers/{worker_id}/rotate-token")
