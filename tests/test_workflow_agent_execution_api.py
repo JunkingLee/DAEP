@@ -782,6 +782,7 @@ def test_rejected_artifact_retry_creates_new_execution_and_passes_review_feedbac
     assert retry_payload["retry_of_execution_id"] == record["id"]
     assert retry_payload["source_artifacts"][0]["artifact_id"] == "artifact-rejected"
     assert retry_payload["source_artifacts"][0]["review_comment"] == "缺少异常处理和对应测试"
+    assert retry_payload["lineage_chain"] == [{"execution_id": record["id"], "source_artifacts": retry_payload["source_artifacts"]}]
 
     old = c.execute(
         "SELECT superseded_by_execution_id FROM workflow_agent_executions WHERE id=?",
@@ -814,6 +815,8 @@ def test_rejected_artifact_retry_creates_new_execution_and_passes_review_feedbac
     assert context["execution"]["retry_feedback"][0]["artifact_key"] == "commit-main"
     assert context["execution"]["retry_feedback"][0]["review_comment"] == "缺少异常处理和对应测试"
     assert context["execution"]["retry_feedback"][0]["reviewed_by_member_id"] == "member-a"
+    assert context["execution"]["retry_lineage"][0]["execution_id"] == record["id"]
+    assert context["execution"]["retry_lineage"][0]["source_artifacts"][0]["artifact_id"] == "artifact-rejected"
     assert "lease_token" not in json.dumps(context)
 
     # A successful rework submission creates a distinct, pending Artifact.
@@ -2083,3 +2086,68 @@ def test_workflow_alert_feed_correlates_queue_recovery_and_worker_health_read_on
     with pytest.raises(HTTPException) as cross_project:
         route("project-b", authorization="Bearer member")
     assert cross_project.value.status_code == 404
+
+
+def test_multi_round_rework_preserves_root_artifact_lineage():
+    from app.workflow_agent_execution_store import create_retry_execution
+
+    c = _setup()
+    original, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_runs
+           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]',
+                  '2026-12-07T00:00:00+00:00','2026-12-07T00:00:00+00:00')"""
+    )
+    for artifact_id, execution_id, title, comment, stamp in [
+        ("artifact-round-1", original["id"], "Original delivery", "初始版本缺少测试", "2026-12-07T00:01:00+00:00"),
+    ]:
+        c.execute(
+            """INSERT INTO workflow_agent_execution_artifacts
+               (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,title,uri,
+                review_status,review_comment,reviewed_by_member_id,reviewed_at,created_at)
+               VALUES(?, 'tenant-a', ?, 'project-a', 'task-a', 'commit', 'git_commit', ?,
+                      'https://git.example/commit', 'REJECTED', ?, 'member-a', ?, ?)""",
+            (artifact_id, execution_id, title, comment, stamp, stamp),
+        )
+    first = create_retry_execution(
+        c, tenant_id="tenant-a", project_id="project-a", execution_id=original["id"],
+        actor_member_id="member-a", reason="第一轮返工", timestamp="2026-12-07T00:02:00+00:00",
+    )
+    assert first is not None
+    c.execute(
+        """INSERT INTO workflow_agent_execution_artifacts
+           (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,title,uri,
+            review_status,review_comment,reviewed_by_member_id,reviewed_at,created_at)
+           VALUES('artifact-round-2','tenant-a',?,'project-a','task-a','commit','git_commit',
+                  'First rework delivery','https://git.example/rework-1','REJECTED',
+                  '仍缺少边界场景','member-b','2026-12-07T00:03:00+00:00',
+                  '2026-12-07T00:02:30+00:00')""",
+        (first["id"],),
+    )
+    second = create_retry_execution(
+        c, tenant_id="tenant-a", project_id="project-a", execution_id=first["id"],
+        actor_member_id="member-b", reason="第二轮返工", timestamp="2026-12-07T00:04:00+00:00",
+    )
+    assert second is not None
+    assert second["retry_of_execution_id"] == first["id"]
+    assert [item["execution_id"] for item in second["lineage_chain"]] == [
+        original["id"], first["id"],
+    ]
+    assert [item["source_artifacts"][0]["artifact_id"] for item in second["lineage_chain"]] == [
+        "artifact-round-1", "artifact-round-2",
+    ]
+    second_event = c.execute(
+        """SELECT payload_json FROM workflow_agent_execution_events
+           WHERE execution_id=? AND event_type='workflow.agent_execution.retry_created'""",
+        (second["id"],),
+    ).fetchone()
+    payload = json.loads(second_event["payload_json"])
+    assert payload["lineage_chain"] == second["lineage_chain"]
+    historical = c.execute(
+        "SELECT review_status,review_comment,reviewed_by_member_id FROM workflow_agent_execution_artifacts WHERE id='artifact-round-1'"
+    ).fetchone()
+    assert dict(historical) == {
+        "review_status": "REJECTED", "review_comment": "初始版本缺少测试",
+        "reviewed_by_member_id": "member-a",
+    }
+
