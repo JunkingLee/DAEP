@@ -22,6 +22,16 @@ type ProjectExecution = {
   retry_of_execution_id:string|null; superseded_by_execution_id:string|null;
   artifacts:Array<{id:string;title?:string;review_status?:string;review_comment?:string;reviewed_at?:string|null}>;
 };
+type ProjectIntervention = {
+  execution_id:string; task_id:string; task_title:string; stage_key:string;
+  intervention_status:'OPEN'|'IN_PROGRESS'|'RESOLVED'; processing_status:'ASSIGNED'|'UNASSIGNED';
+  assignee_name:string|null; age_hours:number; intervention_resolution_note:string|null;
+  intervention_root_cause_category:string|null; intervention_root_cause_note:string|null;
+  intervention_corrective_action:string|null; rejected_artifacts:Array<{id:string;title:string;review_comment:string|null}>;
+};
+const projectInterventions = ref<ProjectIntervention[]>([]);
+const projectInterventionError = ref('');
+const interventionByExecutionId = computed(()=>new Map(projectInterventions.value.map(item=>[item.execution_id,item])));
 const projectExecutions = ref<ProjectExecution[]>([]);
 const projectQualityRange = ref<7|30|90>(30);
 const loadingProjectExecutions = ref(false);
@@ -125,7 +135,19 @@ async function loadProjectExecutions(projectId:string){
       offset+=page.items?.length||0;
       if(!page.has_more||!page.items?.length)break;
     }while(offset<total);
-    if(request===projectExecutionRequest)projectExecutions.value=collected;
+    if(request===projectExecutionRequest){
+      projectExecutions.value=collected;
+      try{
+        const interventions=await api<{items:ProjectIntervention[]}>('/api/v1/projects/'+projectId+'/workflow-agent-executions/interventions?limit=100&offset=0');
+        if(request===projectExecutionRequest)projectInterventions.value=interventions.items||[];
+        projectInterventionError.value='';
+      }catch(error){
+        if(request===projectExecutionRequest){
+          projectInterventions.value=[];
+          projectInterventionError.value=error instanceof Error?error.message:'加载人工干预状态失败';
+        }
+      }
+    }
   }catch(error){
     if(request===projectExecutionRequest)projectExecutionError.value=error instanceof Error?error.message:'加载 Workflow 执行指标失败';
   }finally{
@@ -134,7 +156,7 @@ async function loadProjectExecutions(projectId:string){
 }
 watch(()=>currentProject.value?.id,(projectId)=>{
   if(projectId)void loadProjectExecutions(projectId);
-  else{projectExecutionRequest++;projectExecutions.value=[];loadingProjectExecutions.value=false;}
+  else{projectExecutionRequest++;projectExecutions.value=[];projectInterventions.value=[];projectInterventionError.value='';loadingProjectExecutions.value=false;}
 },{immediate:true});
 
 const lifecycleOpen = ref<'close' | 'reopen' | null>(null);
@@ -385,7 +407,20 @@ async function submitLifecycle() {
             <div class="mt-2 flex flex-wrap gap-3 text-[11px] text-light-on-surface-variant"><span>阶段：{{execution.stage_key}}</span><span>Worker：{{execution.worker_outcome||'暂无回报'}}</span><span>状态：{{execution.status}}</span><span v-if="execution.retry_of_execution_id">返工来源：{{execution.retry_of_execution_id}}</span></div>
             <div v-if="execution.artifacts?.length" class="mt-2 space-y-1"><div v-for="artifact in execution.artifacts" :key="artifact.id" class="rounded bg-light-surface-container-low p-2 text-[11px]"><div class="flex justify-between gap-2"><span>{{artifact.title||artifact.id}}</span><span>{{artifact.review_status||'PENDING'}}</span></div><p v-if="artifact.review_comment" class="mt-1 text-light-on-surface-variant break-words">审核意见：{{artifact.review_comment}}</p></div></div>
             <p v-else class="mt-2 text-[10px] text-light-on-surface-variant">该执行尚无 Artifact 记录。</p>
+            <div v-if="interventionByExecutionId.get(execution.id)" class="mt-3 rounded border border-light-warning/30 bg-light-surface-container-low p-3 text-[11px]">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <strong>人工干预 · {{interventionByExecutionId.get(execution.id)?.intervention_status==='IN_PROGRESS'?'处理中':'待处理'}}</strong>
+                <span>{{interventionByExecutionId.get(execution.id)?.assignee_name||'尚未指派'}}</span>
+              </div>
+              <p class="mt-1 text-light-on-surface-variant">异常持续 {{interventionByExecutionId.get(execution.id)?.age_hours??0}} 小时 · {{interventionByExecutionId.get(execution.id)?.processing_status==='ASSIGNED'?'已指派':'待指派'}}</p>
+              <p v-if="interventionByExecutionId.get(execution.id)?.rejected_artifacts?.length" class="mt-1">关联驳回 Artifact：{{interventionByExecutionId.get(execution.id)?.rejected_artifacts.map(a=>a.title||a.id).join('、')}}</p>
+              <p class="mt-2 text-light-on-surface-variant">请在 Workflow 执行中心完成责任人指派、接单和根因分析；此处仅展示追溯信息，不直接改变执行状态。</p>
+            </div>
+            <div v-else-if="execution.worker_outcome==='FAILED'||execution.artifacts?.some(a=>a.review_status==='REJECTED')" class="mt-3 rounded border border-light-outline-variant p-3 text-[11px] text-light-on-surface-variant">
+              尚未匹配到当前活动 Workflow Run 中的待处理人工干预事项。可能尚未进入干预队列，或已不属于当前活动 Run。
+            </div>
           </article></div>
+          <p v-if="projectInterventionError" class="mt-2 text-[10px] text-light-error">人工干预状态加载失败：{{projectInterventionError}}</p>
         </div>
         <div v-if="projectExecutionMetrics.rejectionReasons.length" class="rounded border border-light-outline-variant p-3">
           <h3 class="text-xs font-semibold text-light-on-surface">高频 Artifact 驳回意见 · Top 5</h3>
