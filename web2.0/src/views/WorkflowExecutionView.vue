@@ -440,7 +440,7 @@ async function loadOlderEvents(){
     const page=await api<{items:RunEvent[];has_more:boolean;before_sequence:number|null}>(`/api/v1/projects/${projectId.value}/workflow-runs/${selected.value.id}/events?before_sequence=${selected.value.events_before_sequence}&limit=50`);
     selected.value={...selected.value,events:[...page.items,...selected.value.events],
       events_has_more:page.has_more,events_before_sequence:page.before_sequence};
-  }catch(e){showToast(e instanceof Error?e.message:'加载后续执行事件失败','error');}
+  }catch(e){showToast(e instanceof Error?e.message:'加载更早的执行事件失败','error');}
   finally{loadingOlderEvents.value=false;}
 }
 async function terminateRun(){
@@ -701,7 +701,7 @@ async function loadMoreExecutionEvents(executionId:string){
     const page=await api<{items:AgentExecutionEvent[];total:number;has_more:boolean;offset:number}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${executionId}/events?limit=30&offset=${meta.offset}`);
     executionEvents.value={...executionEvents.value,[executionId]:[...(executionEvents.value[executionId]||[]),...(page.items||[])]};
     executionEventMeta.value={...executionEventMeta.value,[executionId]:{total:page.total||meta.total,has_more:!!page.has_more,offset:(page.offset||meta.offset)+(page.items||[]).length}};
-  }catch(e){showToast(e instanceof Error?e.message:'加载更早的执行事件失败','error');}
+  }catch(e){showToast(e instanceof Error?e.message:'加载后续执行事件失败','error');}
   finally{loadingExecutionEvents.value={...loadingExecutionEvents.value,[executionId]:false};}
 }
 watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];selectedRunAuditEvents.value=[];executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
@@ -1377,7 +1377,7 @@ onMounted(load);
                     </div>
                   </div>
                   <div v-if="executionEventMeta[execution.id]?.has_more" class="mt-2">
-                    <button class="h-7 px-2 rounded border border-light-outline-variant text-[11px]" :disabled="!!loadingExecutionEvents[execution.id]" @click="loadMoreExecutionEvents(execution.id)">{{loadingExecutionEvents[execution.id]?'正在加载…':'加载更早的执行事件'}}</button>
+                    <button class="h-7 px-2 rounded border border-light-outline-variant text-[11px]" :disabled="!!loadingExecutionEvents[execution.id]" @click="loadMoreExecutionEvents(execution.id)">{{loadingExecutionEvents[execution.id]?'正在加载…':'加载后续执行事件'}}</button>
                   </div>
                 </div>
                 <div v-if="execution.artifacts?.length" class="mt-3 border-t border-light-outline-variant pt-3">
