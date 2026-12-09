@@ -2471,6 +2471,13 @@ def register_workflow_agent_execution_routes(
             ).fetchone()
             if not artifact:
                 raise HTTPException(404, "Agent execution artifact not found")
+            execution = c.execute(
+                """SELECT workflow_run_id FROM workflow_agent_executions
+                   WHERE tenant_id=? AND project_id=? AND id=? AND task_id=?""",
+                (project["tenant_id"], project_id, execution_id, artifact["task_id"]),
+            ).fetchone()
+            if not execution:
+                raise HTTPException(404, "Workflow Agent execution not found")
 
             is_platform_admin = (
                 current.get("role") == "admin"
@@ -2517,6 +2524,10 @@ def register_workflow_agent_execution_routes(
                     stamp,
                 ),
             )
+            orchestration = _completion_orchestration_decision(
+                c, tenant_id=project["tenant_id"], project_id=project_id,
+                task_id=artifact["task_id"], workflow_run_id=execution["workflow_run_id"],
+            )
             return {
                 "artifact_id": artifact_id,
                 "execution_id": execution_id,
@@ -2524,6 +2535,8 @@ def register_workflow_agent_execution_routes(
                 "reviewed_by_member_id": current["id"],
                 "reviewed_at": stamp,
                 "event_id": event_id,
+                "orchestration": orchestration,
+                "stage_advanced": False,
             }
 
     @app.get("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/events")
