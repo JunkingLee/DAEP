@@ -396,7 +396,7 @@ function auditEventLabel(event:AuditEvent){
     'workflow.agent_execution.intervention_unassigned':'取消异常处理责任人指派',
     'workflow.agent_execution.context_accessed':'Worker 获取执行上下文',
     'workflow.agent_execution.cancelled':'执行已取消',
-    'workflow.agent_execution.artifact_reviewed':'人工审核交付物'
+    'workflow.agent_execution.artifact_submitted':'Worker 提交交付物',\n    'workflow.agent_execution.artifact_reviewed':'人工审核交付物'
   };
   return labels[event.event_type]||event.event_type;
 }
@@ -613,7 +613,7 @@ function executionEventLabel(event:AgentExecutionEvent){
     'workflow.agent_execution.failed':'Worker 回报失败',
     'workflow.agent_execution.retry_scheduled':'系统安排自动重试',
     'workflow.agent_execution.retry_created':'负责人创建人工返工',
-    'workflow.agent_execution.artifact_reviewed':'人工审核交付物',
+    'workflow.agent_execution.artifact_submitted':'Worker 提交交付物',\n    'workflow.agent_execution.artifact_reviewed':'人工审核交付物',
     'workflow.agent_execution.intervention_assigned':'指派异常处理责任人',
     'workflow.agent_execution.intervention_unassigned':'取消异常处理责任人指派',
     'workflow.agent_execution.context_accessed':'Worker 获取执行上下文',
