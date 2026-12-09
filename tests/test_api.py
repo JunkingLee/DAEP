@@ -158,6 +158,56 @@ def setup_project_task():
     return pid,mid,token,t.json()['id']
 
 
+def test_task_review_cannot_bypass_current_workflow_agent_artifact_acceptance():
+    from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
+    ensure_workflow_agent_execution_schema(main_module.conn)
+    pid, developer_id, developer_token, tid = setup_project_task()
+    reviewer = client.post('/api/v1/members', headers=ADMIN, json={'name':'Agent Artifact Reviewer'}).json()
+    added = client.post(f'/api/v1/projects/{pid}/members', headers=ADMIN, json={
+        'member_id': reviewer['id'], 'role': 'reviewer'})
+    assert added.status_code == 200, added.text
+
+    with main_module.conn() as c:
+        project = c.execute('SELECT tenant_id FROM projects WHERE id=?', (pid,)).fetchone()
+        run = c.execute("""SELECT id FROM workflow_runs
+            WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
+            ORDER BY started_at DESC LIMIT 1""", (project['tenant_id'], pid, tid)).fetchone()
+        assert run, 'Task creation must create its active Workflow Run'
+        stamp = '2026-12-09T00:00:00+00:00'
+        c.execute("""INSERT INTO workflow_agent_executions
+            (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
+             initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
+             retry_delay_seconds,result_json,created_at,updated_at,worker_outcome)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ('wfexec_review_gate', project['tenant_id'], pid, tid, run['id'], 'IMPLEMENT',
+             'default', developer_id, 'review-gate-test', 'PLANNED', 300, 0, 0, '{}',
+             stamp, stamp, 'SUCCEEDED'))
+        c.execute("""INSERT INTO workflow_agent_execution_artifacts
+            (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,
+             title,uri,metadata_json,review_status,created_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ('wfart_review_gate', project['tenant_id'], 'wfexec_review_gate', pid, tid,
+             'delivery', 'test_report', 'Agent test report',
+             'https://example.invalid/agent-report', '{}', 'PENDING', stamp))
+        c.execute("UPDATE tasks SET status='REVIEW',progress=100 WHERE id=?", (tid,))
+
+    reviewer_headers = {'Authorization': 'Bearer ' + reviewer['token']}
+    blocked = client.post(f'/api/v1/tasks/{tid}/review', headers=reviewer_headers,
+                          json={'decision':'APPROVE','comment':'Must respect Agent artifact gate'})
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()['detail']['gate_key'] == 'AGENT_EXECUTION_ACCEPTANCE'
+    assert blocked.json()['detail']['blockers'][0]['pending_artifact_ids'] == ['wfart_review_gate']
+
+    artifact_review = client.post(
+        f'/api/v1/projects/{pid}/workflow-agent-executions/wfexec_review_gate/artifacts/wfart_review_gate/review',
+        headers=reviewer_headers, json={'decision':'APPROVE','comment':'Human verified'})
+    assert artifact_review.status_code == 200, artifact_review.text
+    approved = client.post(f'/api/v1/tasks/{tid}/review', headers=reviewer_headers,
+                           json={'decision':'APPROVE','comment':'Agent deliverable accepted'})
+    assert approved.status_code == 200, approved.text
+    assert approved.json()['status'] == 'DONE'
+
+
 def test_agent_cannot_review_accept_or_close_and_disable_revokes_grants():
     from app.agent_identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
