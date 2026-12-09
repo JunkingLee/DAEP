@@ -1327,6 +1327,92 @@ def register_workflow_agent_execution_routes(
                 "queued_items_limit": limit,
             }
 
+    @app.get("/api/v1/projects/{project_id}/workflow-alerts")
+    def list_workflow_alerts(
+        project_id: str,
+        alert_type: str | None = None,
+        severity: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+        authorization: str = Header(None),
+    ):
+        """Read-only correlated alert feed. Alerts are derived from current operational state."""
+        current = _member_actor(authorization)
+        if limit < 1 or limit > 200:
+            raise HTTPException(422, "limit must be between 1 and 200")
+        if offset < 0:
+            raise HTTPException(422, "offset must be non-negative")
+        if severity is not None and severity not in ("HIGH", "MEDIUM", "LOW"):
+            raise HTTPException(422, "severity must be HIGH, MEDIUM, or LOW")
+        if alert_type is not None and (not alert_type.strip() or len(alert_type) > 80):
+            raise HTTPException(422, "alert_type is invalid")
+
+        queue = get_workflow_agent_execution_queue(
+            project_id, limit=50, authorization=authorization
+        )
+        recovery = list_workflow_agent_execution_recovery(
+            project_id, limit=100, authorization=authorization
+        )
+        workers = list_workflow_workers(project_id, authorization=authorization)
+        alerts = []
+        for item in queue["alerts"]:
+            alerts.append({
+                "id": f"execution:{item['execution_id']}:{item['type']}",
+                "type": item["type"], "severity": item["severity"],
+                "source": "EXECUTION_QUEUE", "message": item["message"],
+                "detected_at": item["detected_at"], "deadline_at": item.get("deadline_at"),
+                "worker_id": item.get("worker_id"), "execution_id": item["execution_id"],
+                "workflow_run_id": item["workflow_run_id"], "task_id": item["task_id"],
+                "requires_human_review": True,
+            })
+        for item in recovery["items"]:
+            alerts.append({
+                "id": f"execution:{item['id']}:LEASE_RECOVERY_REQUIRED",
+                "type": "LEASE_RECOVERY_REQUIRED", "severity": "HIGH",
+                "source": "LEASE_RECOVERY", "message": "租约已过期，等待负责人确认旧 Runtime 已停止",
+                "detected_at": item.get("lease_recovery_detected_at") or recovery["as_of"],
+                "deadline_at": item.get("lease_expires_at"), "worker_id": item.get("worker_id"),
+                "execution_id": item["id"], "workflow_run_id": item["workflow_run_id"],
+                "task_id": item["task_id"], "requires_human_review": True,
+            })
+        for worker in workers["items"]:
+            if worker.get("health") == "STALE":
+                alerts.append({
+                    "id": f"worker:{worker['id']}:HEARTBEAT_STALE",
+                    "type": "WORKER_HEARTBEAT_STALE", "severity": "MEDIUM",
+                    "source": "WORKER_HEALTH",
+                    "message": "Worker 实例心跳超过阈值；这不能证明外部 Runtime 进程已停止",
+                    "detected_at": workers["as_of"], "deadline_at": worker.get("last_seen_at"),
+                    "worker_id": worker["id"], "execution_id": None,
+                    "workflow_run_id": None, "task_id": None,
+                    "requires_human_review": True,
+                })
+
+        priority = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
+        alerts.sort(key=lambda item: (
+            priority.get(item["severity"], 9), item.get("detected_at") or "", item["id"]
+        ))
+        if alert_type:
+            alerts = [item for item in alerts if item["type"] == alert_type]
+        if severity:
+            alerts = [item for item in alerts if item["severity"] == severity]
+        total = len(alerts)
+        counts = {}
+        for item in alerts:
+            counts[item["type"]] = counts.get(item["type"], 0) + 1
+        items = alerts[offset:offset + limit]
+        return {
+            "project_id": project_id, "as_of": queue["as_of"],
+            "items": items, "total": total, "limit": limit, "offset": offset,
+            "has_more": offset + len(items) < total, "counts_by_type": counts,
+            "read_only": True, "persisted": False, "runtime_health": "UNKNOWN",
+            "safety_note": (
+                "告警由当前队列、租约恢复和 Worker 实例心跳状态实时推导，不是持久化事件；"
+                "Worker 心跳、执行租约均不能证明外部 Agent Runtime 进程健康或已停止。"
+                "查询不会自动重试、撤销凭证、恢复租约或推进 Workflow。"
+            ),
+        }
+
     @app.post("/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/dispatch-control")
     def control_workflow_agent_execution_dispatch(
         project_id: str, execution_id: str, payload: dict = Body(default={}),
