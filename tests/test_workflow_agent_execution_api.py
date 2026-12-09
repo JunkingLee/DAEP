@@ -1649,6 +1649,13 @@ def test_worker_token_rotation_revocation_maintenance_and_health():
         "project-a", {"name": "worker-secure"}, authorization="Bearer member"
     )
     worker_id = create["id"]
+    drained = app.routes["/api/v1/workflow-workers/{worker_id}/drain"](
+        worker_id, {"reason": "planned worker maintenance"}, authorization="Bearer member"
+    )
+    assert drained["status"] == "DRAINING"
+    app.routes["/api/v1/workflow-workers/{worker_id}/resume"](
+        worker_id, authorization="Bearer member"
+    )
     listed = app.routes["/api/v1/projects/{project_id}/workflow-workers/list"](
         "project-a", authorization="Bearer member"
     )
@@ -1676,6 +1683,10 @@ def test_worker_token_rotation_revocation_maintenance_and_health():
     events = c.execute("SELECT event_type FROM workflow_worker_events WHERE worker_id=?",
                        (worker_id,)).fetchall()
     assert any(event["event_type"] == "TOKEN_ROTATED" for event in events)
+    assert any(event["event_type"] == "DRAIN_REQUESTED" for event in events)
+    assert any(event["event_type"] == "RESUMED" for event in events)
+    assert any(event["event_type"] == "MAINTENANCE_ENABLED" for event in events)
+    assert any(event["event_type"] == "MAINTENANCE_DISABLED" for event in events)
 
     revoked = app.routes["/api/v1/workflow-workers/{worker_id}/revoke"](
         worker_id, {"reason": "credential exposure"}, authorization="Bearer member"
