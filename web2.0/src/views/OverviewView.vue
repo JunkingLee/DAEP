@@ -29,7 +29,7 @@ type ProjectIntervention = {
   failure_message:string|null; worker_summary:string; retry_of_execution_id:string|null;
   intervention_status:'OPEN'|'IN_PROGRESS'|'RESOLVED'; processing_status:'ASSIGNED'|'UNASSIGNED';
   assignee_name:string|null; age_hours:number; intervention_since:string;
-  intervention_resolution_note:string|null; intervention_root_cause_category:string|null;
+  intervention_resolution_note:string|null; intervention_verification_evidence:string|null; intervention_root_cause_category:string|null;
   intervention_root_cause_note:string|null; intervention_corrective_action:string|null;
   rejected_artifacts:Array<{id:string;title:string;review_comment:string|null;artifact_key:string}>;
 };
@@ -502,6 +502,7 @@ async function submitLifecycle() {
                 <p v-if="item.intervention_root_cause_note" class="mt-1 whitespace-pre-wrap break-words text-[10px]">根因说明：{{item.intervention_root_cause_note}}</p>
                 <p v-if="item.intervention_corrective_action" class="mt-1 whitespace-pre-wrap break-words text-[10px]">纠正措施：{{item.intervention_corrective_action}}</p>
                 <p v-if="item.intervention_resolution_note" class="mt-1 whitespace-pre-wrap break-words text-[10px]">关闭说明：{{item.intervention_resolution_note}}</p>
+                 <p v-if="item.intervention_verification_evidence" class="mt-1 whitespace-pre-wrap break-words text-[10px]">验证证据：{{item.intervention_verification_evidence}}</p>
                 <p v-if="!item.intervention_root_cause_note&&!item.intervention_corrective_action&&!item.intervention_resolution_note" class="mt-1 text-[10px] text-light-on-surface-variant">尚无根因分析或纠正措施记录。</p>
               </div>
             </div>

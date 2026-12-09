@@ -106,6 +106,7 @@ interface InterventionItem {
   assignee_name:string|null; processing_status:'ASSIGNED'|'UNASSIGNED'; intervention_since:string; age_hours:number;
   intervention_status:'OPEN'|'IN_PROGRESS'|'RESOLVED'; intervention_acknowledged_at:string|null;
   intervention_resolved_at:string|null; intervention_resolution_note:string|null;
+  intervention_verification_evidence:string|null;
   intervention_root_cause_category:string|null; intervention_root_cause_note:string|null;
   intervention_corrective_action:string|null; intervention_feedback_stage_key:string|null;
 }
@@ -797,12 +798,13 @@ async function updateInterventionLifecycle(item:InterventionItem,status:'IN_PROG
   const rootCauseCategory=status==='RESOLVED'?(window.prompt('根因类别：REQUIREMENT / DESIGN / DEVELOPMENT / TESTING / DEPLOYMENT / ENVIRONMENT / AGENT_RUNTIME / PROCESS / OTHER')||'').trim().toUpperCase():'';
   const rootCauseNote=status==='RESOLVED'?(window.prompt('根因分析（必填）')||'').trim():'';
   const correctiveAction=status==='RESOLVED'?(window.prompt('纠正措施（必填）')||'').trim():'';
+  const verificationEvidence=status==='RESOLVED'?(window.prompt('验证证据（必填）：测试报告、CI 链接、Commit 或人工复核记录')||'').trim():'';
   const feedbackStageKey=status==='RESOLVED'?(window.prompt('需要回溯的 SDLC 阶段 Key（可留空）')||'').trim():'';
-  if(status==='RESOLVED'&&(!note||!rootCauseCategory||!rootCauseNote||!correctiveAction))return;
+  if(status==='RESOLVED'&&(!note||!rootCauseCategory||!rootCauseNote||!correctiveAction||!verificationEvidence))return;
   assigningExecutionId.value=item.execution_id;
   try{
     await api('/api/v1/projects/'+projectId.value+'/workflow-agent-executions/'+item.execution_id+'/intervention-lifecycle',{
-      method:'POST',body:JSON.stringify({status,note,root_cause_category:rootCauseCategory,root_cause_note:rootCauseNote,corrective_action:correctiveAction,feedback_stage_key:feedbackStageKey})
+      method:'POST',body:JSON.stringify({status,note,root_cause_category:rootCauseCategory,root_cause_note:rootCauseNote,corrective_action:correctiveAction,verification_evidence:verificationEvidence,feedback_stage_key:feedbackStageKey})
     });
     showToast(status==='RESOLVED'?'异常已标记为解决':'已确认接单，异常进入处理中','success');
     await load();
@@ -1442,6 +1444,7 @@ onMounted(async()=>{
                 <p v-if="item.intervention_resolution_note" class="mt-1 text-xs text-light-on-surface-variant">解决说明：{{item.intervention_resolution_note}}</p>
                 <p v-if="item.intervention_root_cause_category" class="mt-1 text-xs text-light-on-surface-variant">根因：{{item.intervention_root_cause_category}} · {{item.intervention_root_cause_note}}</p>
                 <p v-if="item.intervention_corrective_action" class="mt-1 text-xs text-light-on-surface-variant">纠正措施：{{item.intervention_corrective_action}}</p>
+                <p v-if="item.intervention_verification_evidence" class="mt-1 text-xs text-light-on-surface-variant">验证证据：{{item.intervention_verification_evidence}}</p>
                 <p v-if="item.intervention_feedback_stage_key" class="mt-1 text-xs text-light-on-surface-variant">SDLC 回溯阶段：{{stageName(item.intervention_feedback_stage_key)}}</p>
               </div>
               <span class="text-[11px] text-light-on-surface-variant">开始 {{formatTime(item.intervention_since)}}</span>
