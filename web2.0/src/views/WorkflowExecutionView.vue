@@ -251,6 +251,25 @@ const retryStateLabel=(execution:AgentExecution)=>{
   if(execution.retry_of_execution_id)return '返工执行已创建 · 等待 Worker 领取';
   return '';
 };
+const artifactReviewSummary=(execution:AgentExecution)=>{
+  const artifacts=execution.artifacts||[];
+  return {
+    total:artifacts.length,
+    approved:artifacts.filter(item=>item.review_status==='APPROVED').length,
+    rejected:artifacts.filter(item=>item.review_status==='REJECTED').length,
+    pending:artifacts.filter(item=>item.review_status==='PENDING'||!item.review_status).length,
+  };
+};
+const executionDiagnosis=(execution:AgentExecution)=>{
+  const review=artifactReviewSummary(execution);
+  if(execution.worker_outcome==='FAILED')return 'Worker 已明确回报失败；请结合回报摘要、事件记录和重试额度判断处理方式。';
+  if(execution.status==='FAILED')return '执行记录处于失败终态；若没有 Worker 失败回报，不能据此推断外部 Runtime 的具体退出原因。';
+  if(review.rejected>0)return '存在被人工驳回的交付物；需要根据审核意见决定是否返工。';
+  if(review.pending>0)return '仍有交付物等待人工审核；Worker 成功回报不等于 Task 验收完成。';
+  if(review.total>0&&review.approved===review.total)return '当前交付物均已人工批准；后续状态仍以 Workflow/Task 实际状态为准。';
+  if(execution.status==='PLANNED'&&!execution.worker_id)return '执行仍处于计划/排队阶段；尚无证据表明 Worker 已领取。';
+  return '请结合 Worker 租约、执行事件和交付物审核记录判断当前状态。';
+};
 const workerLeaseLabel=(execution:AgentExecution)=>{
   if(execution.status==='CANCELLED')return '已由成员取消 · Worker 租约已撤销';
   if(execution.worker_outcome==='SUCCEEDED')return 'Worker 已回报成功 · 待业务验收';
@@ -1330,6 +1349,16 @@ onMounted(load);
                 </div>
                 <p class="text-[11px] text-light-on-surface-variant mt-2">Execution {{execution.id}} · 创建 {{formatTime(execution.created_at)}} · 更新 {{formatTime(execution.updated_at)}}</p>
                 <p class="text-[11px] text-light-on-surface-variant mt-1">{{workerLeaseLabel(execution)}}<span v-if="execution.worker_id"> · {{execution.worker_id}}</span><span v-if="execution.attempt_count!==undefined"> · 尝试 {{execution.attempt_count}} / {{execution.max_retries||0}} 次重试额度</span><span v-if="execution.heartbeat_at"> · 心跳 {{formatTime(execution.heartbeat_at)}}</span></p>
+                <div class="mt-3 rounded-md border border-light-outline-variant bg-light-surface-container-low p-3">
+                  <p class="text-xs font-medium">执行诊断摘要</p>
+                  <p class="mt-1 text-[11px] text-light-on-surface-variant">{{executionDiagnosis(execution)}}</p>
+                  <div class="mt-2 grid grid-cols-2 gap-2 text-[11px]">
+                    <div><span class="text-light-on-surface-variant">执行记录</span><p class="font-medium">{{execution.status}}</p></div>
+                    <div><span class="text-light-on-surface-variant">Worker 回报</span><p class="font-medium">{{execution.worker_outcome||'暂无回报'}}</p></div>
+                    <div><span class="text-light-on-surface-variant">Runtime 进程健康</span><p class="font-medium">UNKNOWN · 未接入进程级健康证明</p></div>
+                    <div><span class="text-light-on-surface-variant">交付物审核</span><p class="font-medium">{{artifactReviewSummary(execution).approved}} 通过 / {{artifactReviewSummary(execution).rejected}} 驳回 / {{artifactReviewSummary(execution).pending}} 待审（共 {{artifactReviewSummary(execution).total}}）</p></div>
+                  </div>
+                </div>
                 <div v-if="execution.status==='PLANNED'&&!execution.worker_outcome&&(isManager||isReviewer)" class="mt-3 rounded-md border border-light-outline-variant p-3">
                   <p class="text-xs font-medium">单独取消此 Agent 执行</p>
                   <p class="text-[11px] text-light-on-surface-variant mt-1">只取消当前 Execution，不终止整个 Workflow Run。取消后会撤销 Worker 租约，旧执行记录仍保留。</p>
