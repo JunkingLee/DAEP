@@ -1306,6 +1306,12 @@ def test_intervention_lifecycle_requires_human_resolution_note_and_closes_queue(
     with pytest.raises(HTTPException) as missing_note:
         update("project-a", record["id"], {"status": "RESOLVED"}, authorization="Bearer member")
     assert missing_note.value.status_code == 422
+    with pytest.raises(HTTPException) as missing_evidence:
+        update("project-a", record["id"], {
+            "status": "RESOLVED", "note": "已处理", "root_cause_category": "DEVELOPMENT",
+            "root_cause_note": "边界条件遗漏", "corrective_action": "补充回归",
+        }, authorization="Bearer member")
+    assert missing_evidence.value.status_code == 422
 
     acknowledged = update(
         "project-a", record["id"], {"status": "IN_PROGRESS"},
@@ -1323,6 +1329,7 @@ def test_intervention_lifecycle_requires_human_resolution_note_and_closes_queue(
         {
             "status": "RESOLVED",
             "note": "已由人工修复并完成复核",
+            "verification_evidence": "回归测试通过：CI run #123；人工复核 commit abc123",
             "root_cause_category": "DEVELOPMENT",
             "root_cause_note": "代码边界条件遗漏",
             "corrective_action": "补充边界校验并增加回归测试",
@@ -1333,7 +1340,7 @@ def test_intervention_lifecycle_requires_human_resolution_note_and_closes_queue(
     assert resolved["intervention_status"] == "RESOLVED"
     row = c.execute(
         """SELECT intervention_status,intervention_resolved_at,intervention_resolution_note,
-                  intervention_root_cause_category,intervention_root_cause_note,
+                  intervention_verification_evidence,intervention_root_cause_category,intervention_root_cause_note,
                   intervention_corrective_action,intervention_feedback_stage_key
            FROM workflow_agent_executions WHERE id=?""",
         (record["id"],),
@@ -1341,6 +1348,7 @@ def test_intervention_lifecycle_requires_human_resolution_note_and_closes_queue(
     assert row["intervention_status"] == "RESOLVED"
     assert row["intervention_resolved_at"]
     assert row["intervention_resolution_note"] == "已由人工修复并完成复核"
+    assert row["intervention_verification_evidence"] == "回归测试通过：CI run #123；人工复核 commit abc123"
     assert row["intervention_root_cause_category"] == "DEVELOPMENT"
     assert row["intervention_root_cause_note"] == "代码边界条件遗漏"
     assert row["intervention_corrective_action"] == "补充边界校验并增加回归测试"
@@ -1383,6 +1391,7 @@ def test_resolved_intervention_creates_human_managed_sdlc_feedback_item():
     result = resolve("project-a", record["id"], {
         "status": "RESOLVED",
         "note": "已定位并处理",
+        "verification_evidence": "人工复核回归结果：全部通过",
         "root_cause_category": "TESTING",
         "root_cause_note": "测试阶段未覆盖边界条件",
         "corrective_action": "补充回归用例并更新测试策略",

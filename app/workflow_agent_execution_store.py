@@ -112,6 +112,7 @@ def ensure_workflow_agent_execution_schema(conn) -> None:
             ("intervention_acknowledged_at", "TEXT"),
             ("intervention_resolved_at", "TEXT"),
             ("intervention_resolution_note", "TEXT"),
+            ("intervention_verification_evidence", "TEXT"),
             ("intervention_root_cause_category", "TEXT"),
             ("intervention_root_cause_note", "TEXT"),
             ("intervention_corrective_action", "TEXT"),

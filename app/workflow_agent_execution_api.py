@@ -1564,7 +1564,8 @@ def register_workflow_agent_execution_routes(
                            e.assigned_to_member_id,e.assigned_by_member_id,e.assigned_at,
                            e.intervention_status,e.intervention_acknowledged_at,
                            e.intervention_resolved_at,e.intervention_resolution_note,
-                           e.intervention_root_cause_category,e.intervention_root_cause_note,
+                            e.intervention_verification_evidence,
+                            e.intervention_root_cause_category,e.intervention_root_cause_note,
                            e.intervention_corrective_action,e.intervention_feedback_stage_key,
                            assignee.name AS assignee_name,
                            t.title AS task_title,r.id AS requirement_id,r.title AS requirement_title,
@@ -1662,6 +1663,7 @@ def register_workflow_agent_execution_routes(
                     "intervention_acknowledged_at": row["intervention_acknowledged_at"],
                     "intervention_resolved_at": row["intervention_resolved_at"],
                     "intervention_resolution_note": row["intervention_resolution_note"],
+                    "intervention_verification_evidence": row["intervention_verification_evidence"],
                     "intervention_root_cause_category": row["intervention_root_cause_category"],
                     "intervention_root_cause_note": row["intervention_root_cause_note"],
                     "intervention_corrective_action": row["intervention_corrective_action"],
@@ -1798,6 +1800,7 @@ def register_workflow_agent_execution_routes(
         current = _member_actor(authorization)
         status = str(payload.get("status") or "").strip().upper()
         note = str(payload.get("note") or "").strip()
+        verification_evidence = str(payload.get("verification_evidence") or "").strip()
         root_cause_category = str(payload.get("root_cause_category") or "").strip().upper()
         root_cause_note = str(payload.get("root_cause_note") or "").strip()
         corrective_action = str(payload.get("corrective_action") or "").strip()
@@ -1809,11 +1812,11 @@ def register_workflow_agent_execution_routes(
         if status not in ("IN_PROGRESS", "RESOLVED"):
             raise HTTPException(422, "status must be IN_PROGRESS or RESOLVED")
         if status == "RESOLVED":
-            if not note or not corrective_action or not root_cause_note:
-                raise HTTPException(422, "Resolution note, root cause and corrective action are required")
+            if not note or not corrective_action or not root_cause_note or not verification_evidence:
+                raise HTTPException(422, "Resolution note, root cause, corrective action and verification evidence are required")
             if root_cause_category not in allowed_root_causes:
                 raise HTTPException(422, "A valid root cause category is required")
-        if len(note) > 2000 or len(root_cause_note) > 2000 or len(corrective_action) > 2000:
+        if any(len(value) > 2000 for value in (note, root_cause_note, corrective_action, verification_evidence)):
             raise HTTPException(422, "Resolution fields must be at most 2000 characters")
         if len(feedback_stage_key) > 120:
             raise HTTPException(422, "feedback_stage_key must be at most 120 characters")
@@ -1854,6 +1857,7 @@ def register_workflow_agent_execution_routes(
                        intervention_acknowledged_at=COALESCE(intervention_acknowledged_at,?),
                        intervention_resolved_at=?,
                        intervention_resolution_note=CASE WHEN ?='RESOLVED' THEN ? ELSE intervention_resolution_note END,
+                       intervention_verification_evidence=CASE WHEN ?='RESOLVED' THEN ? ELSE intervention_verification_evidence END,
                        intervention_root_cause_category=CASE WHEN ?='RESOLVED' THEN ? ELSE intervention_root_cause_category END,
                        intervention_root_cause_note=CASE WHEN ?='RESOLVED' THEN ? ELSE intervention_root_cause_note END,
                        intervention_corrective_action=CASE WHEN ?='RESOLVED' THEN ? ELSE intervention_corrective_action END,
@@ -1861,6 +1865,7 @@ def register_workflow_agent_execution_routes(
                        updated_at=?
                    WHERE id=? AND tenant_id=? AND project_id=?""",
                 (status, acknowledged_at, resolved_at, status, note or None,
+                 status, verification_evidence or None,
                  status, root_cause_category or None, status, root_cause_note or None,
                  status, corrective_action or None, status, feedback_stage_key or None, stamp,
                  execution_id, project["tenant_id"], project_id),
@@ -1876,6 +1881,7 @@ def register_workflow_agent_execution_routes(
                 (event_id, execution_id, project["tenant_id"], event_type, current["id"],
                  json.dumps({
                      "status": status, "note": note,
+                     "verification_evidence": verification_evidence or None,
                      "root_cause_category": root_cause_category or None,
                      "root_cause_note": root_cause_note or None,
                      "corrective_action": corrective_action or None,
@@ -1925,6 +1931,7 @@ def register_workflow_agent_execution_routes(
         return {"execution_id": execution_id, "intervention_status": status,
                 "acknowledged_at": acknowledged_at or stamp if status == "IN_PROGRESS" else None,
                 "resolved_at": resolved_at, "resolution_note": note or None,
+                "verification_evidence": verification_evidence or None,
                 "root_cause_category": root_cause_category or None,
                 "root_cause_note": root_cause_note or None,
                 "corrective_action": corrective_action or None,
