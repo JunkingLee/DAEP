@@ -1883,6 +1883,18 @@ def test_unified_worker_audit_query_combines_sources_filters_and_redacts_secrets
     assert filtered["total"] == 1
     assert filtered["items"][0]["execution_id"] == record["id"]
 
+    run_filtered = route(
+        "project-a", limit=10, offset=0, workflow_run_id="run-a",
+        authorization="Bearer member",
+    )
+    assert run_filtered["total"] == 3
+    assert all(item["workflow_run_id"] == "run-a" for item in run_filtered["items"])
+    no_match = route(
+        "project-a", limit=10, offset=0, workflow_run_id="run-other",
+        authorization="Bearer member",
+    )
+    assert no_match["total"] == 0
+
     paged = route("project-a", limit=1, offset=1, authorization="Bearer member")
     assert paged["total"] == 4
     assert len(paged["items"]) == 1
