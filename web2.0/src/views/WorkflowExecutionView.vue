@@ -161,6 +161,36 @@ async function loadMoreQualityTraceability(kind:'executions'|'artifacts'){
     qualityTraceabilityLoading.value=false;
   }
 }
+function exportQualityTraceability(kind:'executions'|'artifacts'){
+  const trace=workflowQuality.value.traceability;
+  const rows=kind==='executions'
+    ? trace.execution_records.map(item=>[
+        item.execution_id,item.workflow_run_id,item.task_id,item.task_title,item.stage_key,
+        item.agent_profile,item.worker_id,item.status,item.worker_outcome,
+        item.worker_started_at,item.worker_finished_at,item.retry_of_execution_id,
+        item.is_actual_report?'是':'否'
+      ])
+    : trace.artifact_review_records.map(item=>[
+        item.artifact_id,item.artifact_key,item.title,item.execution_id,item.workflow_run_id,
+        item.task_id,item.task_title,item.stage_key,item.agent_profile,item.review_status,
+        item.review_comment,item.reviewed_at
+      ]);
+  const headers=kind==='executions'
+    ? ['Execution ID','Workflow Run ID','Task ID','任务','阶段','Agent Profile','Worker ID','执行状态','Worker 回报','开始时间','完成时间','返工来源 Execution ID','真实终态回报']
+    : ['Artifact ID','Artifact Key','交付物','Execution ID','Workflow Run ID','Task ID','任务','阶段','Agent Profile','审核状态','审核意见','审核时间'];
+  const cell=(value:unknown)=>'"'+String(value??'').replace(/"/g,'""')+'"';
+  const csv='\\uFEFF'+[headers,...rows].map(row=>row.map(cell).join(',')).join('\\r\\n');
+  const blob=new Blob([csv],{type:'text/csv;charset=utf-8;'});
+  const url=URL.createObjectURL(blob);
+  const link=document.createElement('a');
+  link.href=url;
+  link.download='workflow-quality-'+kind+'-'+new Date().toISOString().slice(0,10)+'.csv';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+  showToast('已导出当前已加载的 '+rows.length+' 条记录','success');
+}
 const selectedRunAuditEvents=ref<AuditEvent[]>([]);
 const observabilityRunsForStage=computed(()=>workflowObservability.value.runs.filter(run=>run.stage_occurrences?.some(stage=>stage.stage_key===selectedObservabilityStage.value)));
 const workflowObservability=ref<WorkflowObservability>({days:30,generated_at:'',summary:{total_runs:0,active_runs:0,completed_runs:0,cancelled_runs:0,completion_rate:0,average_completed_run_duration_seconds:null,configured_sla_breaches:0},stage_metrics:[],execution_metrics:{reported:0,succeeded:0,failed:0,rework_attempts:0,artifacts:0,approved_artifacts:0,rejected_artifacts:0,pending_artifacts:0,success_rate:0,failure_rate:0,rework_rate:0},runs:[],runs_truncated:false,read_only:true,metric_notes:[]});
@@ -971,9 +1001,12 @@ onMounted(load);
                 </article>
                 <p v-if="!workflowQuality.traceability.execution_records.length" class="text-[10px] text-light-on-surface-variant">当前窗口暂无执行记录。</p>
               </div>
-              <div v-if="workflowQuality.traceability.execution_records_has_more" class="mt-2 flex items-center justify-between gap-2">
-                <p class="text-[10px] text-light-on-surface-variant">已显示 {{workflowQuality.traceability.execution_records.length}} / {{workflowQuality.traceability.execution_records_total}} 条</p>
-                <button class="rounded border border-light-outline-variant px-3 py-1 text-[10px] disabled:opacity-50" :disabled="qualityTraceabilityLoading" @click="loadMoreQualityTraceability('executions')">{{qualityTraceabilityLoading?'加载中…':'加载更多执行记录'}}</button>
+              <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <p class="text-[10px] text-light-on-surface-variant">已加载 {{workflowQuality.traceability.execution_records.length}} / {{workflowQuality.traceability.execution_records_total}} 条</p>
+                <div class="flex gap-2">
+                  <button v-if="workflowQuality.traceability.execution_records.length" class="rounded border border-light-outline-variant px-3 py-1 text-[10px]" @click="exportQualityTraceability('executions')">导出已加载 CSV</button>
+                  <button v-if="workflowQuality.traceability.execution_records_has_more" class="rounded border border-light-outline-variant px-3 py-1 text-[10px] disabled:opacity-50" :disabled="qualityTraceabilityLoading" @click="loadMoreQualityTraceability('executions')">{{qualityTraceabilityLoading?'加载中…':'加载更多执行记录'}}</button>
+                </div>
               </div>
             </details>
             <details class="mt-2 rounded-md border border-light-outline-variant p-2">
@@ -990,9 +1023,12 @@ onMounted(load);
                 </article>
                 <p v-if="!workflowQuality.traceability.artifact_review_records.length" class="text-[10px] text-light-on-surface-variant">当前窗口暂无 Artifact 记录。</p>
               </div>
-              <div v-if="workflowQuality.traceability.artifact_review_records_has_more" class="mt-2 flex items-center justify-between gap-2">
-                <p class="text-[10px] text-light-on-surface-variant">已显示 {{workflowQuality.traceability.artifact_review_records.length}} / {{workflowQuality.traceability.artifact_review_records_total}} 条</p>
-                <button class="rounded border border-light-outline-variant px-3 py-1 text-[10px] disabled:opacity-50" :disabled="qualityTraceabilityLoading" @click="loadMoreQualityTraceability('artifacts')">{{qualityTraceabilityLoading?'加载中…':'加载更多审核记录'}}</button>
+              <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <p class="text-[10px] text-light-on-surface-variant">已加载 {{workflowQuality.traceability.artifact_review_records.length}} / {{workflowQuality.traceability.artifact_review_records_total}} 条</p>
+                <div class="flex gap-2">
+                  <button v-if="workflowQuality.traceability.artifact_review_records.length" class="rounded border border-light-outline-variant px-3 py-1 text-[10px]" @click="exportQualityTraceability('artifacts')">导出已加载 CSV</button>
+                  <button v-if="workflowQuality.traceability.artifact_review_records_has_more" class="rounded border border-light-outline-variant px-3 py-1 text-[10px] disabled:opacity-50" :disabled="qualityTraceabilityLoading" @click="loadMoreQualityTraceability('artifacts')">{{qualityTraceabilityLoading?'加载中…':'加载更多审核记录'}}</button>
+                </div>
               </div>
             </details>
           </div>
