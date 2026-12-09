@@ -413,6 +413,34 @@ def register_workflow_agent_execution_routes(
                 item["actor_type"] = "MEMBER"
                 events.append(item)
 
+            run_events = c.execute(
+                """SELECT e.id,e.actor_member_id,e.actor_type,e.event_type,e.from_stage_key,
+                          e.to_stage_key,e.comment,e.stage_snapshot_json,e.sequence_no,e.created_at,
+                          e.workflow_run_id,e.task_id
+                   FROM workflow_run_events e
+                   JOIN workflow_runs r
+                     ON r.id=e.workflow_run_id AND r.tenant_id=e.tenant_id
+                   WHERE e.tenant_id=? AND e.project_id=?""",
+                (tenant_id, project_id),
+            ).fetchall()
+            for row in run_events:
+                item = dict(row)
+                stage_snapshot = item.pop("stage_snapshot_json")
+                try:
+                    stage_snapshot = json.loads(stage_snapshot or "{}")
+                except (TypeError, ValueError):
+                    stage_snapshot = {}
+                item["worker_id"] = None
+                item["execution_id"] = None
+                item["payload_json"] = json.dumps({
+                    "from_stage_key": item.pop("from_stage_key"),
+                    "to_stage_key": item.pop("to_stage_key"),
+                    "comment": item.pop("comment") or "",
+                    "stage_snapshot": stage_snapshot,
+                    "sequence_no": item.pop("sequence_no"),
+                }, ensure_ascii=False)
+                events.append(item)
+
             member_events = c.execute(
                 """SELECT e.id,x.worker_id,e.actor_member_id,e.event_type,e.payload_json,e.created_at,
                           e.execution_id,x.task_id,x.workflow_run_id
@@ -479,8 +507,8 @@ def register_workflow_agent_execution_routes(
             "project_id": project_id, "items": items, "total": total,
             "limit": limit, "offset": offset, "has_more": offset + len(items) < total,
             "read_only": True,
-            "sources": ["workflow_worker_events", "workflow_agent_execution_events",
-                        "workflow_agent_execution_worker_events"],
+            "sources": ["workflow_worker_events", "workflow_run_events",
+                        "workflow_agent_execution_events", "workflow_agent_execution_worker_events"],
         }
 
     @app.post("/api/v1/workflow-workers/{worker_id}/drain")
