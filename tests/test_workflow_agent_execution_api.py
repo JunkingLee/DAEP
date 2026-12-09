@@ -462,49 +462,28 @@ def test_worker_claim_respects_per_worker_concurrency_limit(monkeypatch):
     assert blocked["count"] == 0
     assert blocked["active_executions"] == 1
 
-def test_worker_expired_lease_retries_are_bounded_and_audited():
+def test_worker_expired_lease_is_quarantined_until_runtime_stop_confirmation():
     c = _setup()
     record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
     c.execute("UPDATE workflow_agent_executions SET max_retries=1 WHERE id=?", (record["id"],))
-    stamps = iter([
-        "2026-12-07T00:01:00+00:00",
-        "2026-12-07T00:01:11+00:00",
-        "2026-12-07T00:01:22+00:00",
-    ])
-
+    stamps = iter(["2026-12-07T00:01:00+00:00", "2026-12-07T00:01:11+00:00", "2026-12-07T00:01:22+00:00"])
     def require_worker(authorization):
-        if authorization != "Bearer worker-secret":
-            raise HTTPException(401, "invalid worker")
-
+        if authorization != "Bearer worker-secret": raise HTTPException(401, "invalid worker")
     routes = _routes(c, require_worker=require_worker, now=lambda: next(stamps))
     claim = routes["/internal/v1/workflow-agent-executions/claim"]
-    first = claim({"worker_id": "worker-a", "lease_seconds": 10, "limit": 1},
-                  authorization="Bearer worker-secret")
-    assert first["count"] == 1
-    assert first["items"][0]["attempt_count"] == 1
+    first = claim({"worker_id":"worker-a","lease_seconds":10,"limit":1}, authorization="Bearer worker-secret")
+    assert first["count"] == 1 and first["items"][0]["attempt_count"] == 1
+    second = claim({"worker_id":"worker-b","lease_seconds":10}, authorization="Bearer worker-secret")
+    assert second["count"] == 0
+    row = c.execute("SELECT status,attempt_count,lease_recovery_state,worker_id FROM workflow_agent_executions WHERE id=?", (record["id"],)).fetchone()
+    assert row["status"] == "PLANNED" and row["attempt_count"] == 1
+    assert row["lease_recovery_state"] == "REQUIRED" and row["worker_id"] == "worker-a"
+    blocked = claim({"worker_id":"worker-c","lease_seconds":10}, authorization="Bearer worker-secret")
+    assert blocked["count"] == 0
+    event = c.execute("SELECT event_type,payload_json FROM workflow_agent_execution_worker_events WHERE execution_id=? ORDER BY created_at DESC,id DESC LIMIT 1", (record["id"],)).fetchone()
+    assert event["event_type"] == "workflow.agent_execution.lease_recovery_required"
+    assert "does not prove" in json.loads(event["payload_json"])["warning"]
 
-    second = claim({"worker_id": "worker-b", "lease_seconds": 10},
-                   authorization="Bearer worker-secret")
-    assert second["count"] == 1
-    assert second["items"][0]["attempt_count"] == 2
-
-    exhausted = claim({"worker_id": "worker-c", "lease_seconds": 10},
-                      authorization="Bearer worker-secret")
-    assert exhausted["count"] == 0
-    row = c.execute(
-        "SELECT status,failure_code,attempt_count FROM workflow_agent_executions WHERE id=?",
-        (record["id"],),
-    ).fetchone()
-    assert row["status"] == "FAILED"
-    assert row["failure_code"] == "LEASE_EXPIRED_RETRIES_EXHAUSTED"
-    assert row["attempt_count"] == 2
-    event = c.execute(
-        """SELECT event_type,payload_json FROM workflow_agent_execution_worker_events
-           WHERE execution_id=? ORDER BY created_at DESC,id DESC LIMIT 1""",
-        (record["id"],),
-    ).fetchone()
-    assert event["event_type"] == "workflow.agent_execution.lease_exhausted"
-    assert json.loads(event["payload_json"])["max_retries"] == 1
 
 def test_worker_result_requires_live_lease_and_records_success_and_failure():
     from dataclasses import replace
