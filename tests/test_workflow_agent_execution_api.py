@@ -1849,6 +1849,14 @@ def test_unified_worker_audit_query_combines_sources_filters_and_redacts_secrets
         (record["id"],),
     )
     c.execute(
+        """INSERT INTO workflow_run_events
+           (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
+            actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
+           VALUES('run-event-1','tenant-a','run-a','project-a','task-a','STAGE_TRANSITIONED',
+                  'DESIGN','DEVELOPMENT','member-a','MEMBER','阶段审核通过',
+                  '{"key":"DEVELOPMENT","name":"研发"}','2026-12-08T00:01:30+00:00',2)"""
+    )
+    c.execute(
         """INSERT INTO workflow_agent_execution_worker_events
            (id,execution_id,tenant_id,worker_id,event_type,payload_json,created_at)
            VALUES('worker-1',?,'tenant-a','wkr-audit','workflow.agent_execution.claimed',
@@ -1861,7 +1869,7 @@ def test_unified_worker_audit_query_combines_sources_filters_and_redacts_secrets
     ]
     result = route("project-a", limit=10, offset=0, authorization="Bearer member")
     assert result["read_only"] is True
-    assert result["total"] == 4
+    assert result["total"] == 5
     assert {item["event_type"] for item in result["items"]} == {
         "workflow.agent_execution.planned",
         "TOKEN_ROTATED", "workflow.agent_execution.retry_created",
@@ -1874,6 +1882,12 @@ def test_unified_worker_audit_query_combines_sources_filters_and_redacts_secrets
     assert worker_event["actor_type"] == "WORKER"
     assert worker_event["workflow_run_id"] == "run-a"
     assert worker_event["task_id"] == "task-a"
+    run_event = next(item for item in result["items"] if item["id"] == "run-event-1")
+    assert run_event["workflow_run_id"] == "run-a"
+    assert run_event["task_id"] == "task-a"
+    assert run_event["execution_id"] is None
+    assert run_event["payload"]["from_stage_key"] == "DESIGN"
+    assert run_event["payload"]["to_stage_key"] == "DEVELOPMENT"
 
     filtered = route(
         "project-a", limit=10, offset=0, worker_id="wkr-audit",
