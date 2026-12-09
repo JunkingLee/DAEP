@@ -51,6 +51,22 @@ def test_agent_stage_waits_for_human_artifact_review():
     assert result["action"] == "REVIEW_AGENT_ARTIFACTS"
 
 
+
+def test_agent_stage_unknown_artifact_review_state_waits_for_human_acceptance():
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=_snapshot(),
+        current_stage_key="IMPLEMENT",
+        executions=[{
+            "id": "exec-unknown", "stage_key": "IMPLEMENT", "worker_outcome": "SUCCEEDED",
+            "artifacts": [{"id": "artifact-unknown", "review_status": None}],
+        }],
+    )
+    assert result["decision"] == "WAITING_FOR_HUMAN_ACCEPTANCE"
+    assert result["action"] == "REVIEW_AGENT_ARTIFACTS"
+    assert "ARTIFACT_REVIEW_STATUS_UNKNOWN" in result["blockers"][0]["reasons"]
+    assert result["blockers"][0]["unknown_review_artifact_ids"] == ["artifact-unknown"]
+
+
 def test_agent_stage_requires_rework_for_rejected_artifacts():
     result = evaluate_workflow_orchestration(
         workflow_snapshot=_snapshot(),
