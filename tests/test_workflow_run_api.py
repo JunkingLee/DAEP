@@ -538,3 +538,107 @@ def test_workflow_run_observability_reports_stage_sla_worker_outcomes_and_rework
         assert exc.status_code == 404
     else:
         raise AssertionError("cross-tenant observability access must be rejected")
+
+
+def test_workflow_run_quality_groups_snapshot_profiles_workers_and_human_reviews():
+    from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
+        CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL);
+        CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL);
+        INSERT INTO projects VALUES('p1','tenant-a');
+        INSERT INTO requirements VALUES('req1','p1','Requirement');
+        INSERT INTO tasks VALUES('task1','req1','Task');
+    """)
+    ensure_workflow_run_schema(lambda: db)
+    ensure_workflow_agent_execution_schema(lambda: db)
+    snapshot = [
+        {"key":"BUILD","name":"开发","node_config":{"node_type":"AGENT"}},
+        {"key":"REVIEW","name":"人工审核","node_config":{"node_type":"MANUAL"}},
+    ]
+    db.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+         started_at,updated_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+        ("run1","tenant-a","p1","task1","COMPLETED","REVIEW",json.dumps(snapshot),
+         "2026-12-08T00:00:00Z","2026-12-08T00:10:00Z","2026-12-08T00:10:00Z"))
+    base = ("tenant-a","p1","task1","run1","BUILD","engineering.default","member1")
+    rows = [
+        ("exec-failed",*base,"idem-failed","FAILED",120,1,30,"2026-12-08T00:01:00Z",
+         "2026-12-08T00:03:00Z","FAILED","worker-a","2026-12-08T00:01:00Z",
+         "2026-12-08T00:03:00Z",None),
+        ("exec-retry",*base,"idem-retry","FAILED",120,1,30,"2026-12-08T00:04:00Z",
+         "2026-12-08T00:06:00Z","SUCCEEDED","worker-b","2026-12-08T00:04:00Z",
+         "2026-12-08T00:06:00Z","exec-failed"),
+        ("exec-planned",*base,"idem-planned","PLANNED",120,1,30,"2026-12-08T00:07:00Z",
+         "2026-12-08T00:07:00Z",None,None,None,None,None),
+    ]
+    for item in rows:
+        db.execute("""INSERT INTO workflow_agent_executions
+            (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
+             initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
+             retry_delay_seconds,created_at,updated_at,worker_outcome,worker_id,
+             worker_started_at,worker_finished_at,retry_of_execution_id)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", item)
+    artifact_base = ("tenant-a","exec-failed","p1","task1")
+    db.execute("""INSERT INTO workflow_agent_execution_artifacts
+        (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,title,uri,
+         review_status,review_comment,reviewed_at,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        ("artifact-rejected",*artifact_base,"report","REPORT","报告",
+         "https://example.test/report","REJECTED","缺少异常场景说明","2026-12-08T00:04:00Z","2026-12-08T00:03:00Z"))
+    db.execute("""INSERT INTO workflow_agent_execution_artifacts
+        (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,title,uri,
+         review_status,review_comment,reviewed_at,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        ("artifact-approved","tenant-a","exec-retry","p1","task1","report2","REPORT","修订报告",
+         "https://example.test/report2","APPROVED","已补充","2026-12-08T00:07:00Z","2026-12-08T00:06:00Z"))
+    db.commit()
+
+    current = {"actor_type":"MEMBER","tenant_id":"tenant-a","role":"member"}
+    app = FakeApp()
+    register_workflow_run_routes(
+        app, lambda: db, lambda _: dict(current),
+        lambda _c, project_id, _actor: None if project_id == "p1" else
+            (_ for _ in ()).throw(HTTPException(404, "Project not found")),
+        lambda: "2026-12-09T00:00:00Z",
+    )
+    route = app.routes[("GET","/api/v1/projects/{project_id}/workflow-runs/quality")]
+    result = route("p1",days=7,authorization="member")
+
+    assert result["read_only"] is True
+    assert result["summary"]["total_runs"] == 1
+    assert result["summary"]["reported_executions"] == 2
+    assert result["summary"]["failed_executions"] == 1
+    assert result["summary"]["rework_executions"] == 1
+    assert result["summary"]["execution_failure_rate"] == 50.0
+    assert result["summary"]["artifact_reviews"] == 2
+    assert result["summary"]["artifact_rejection_rate"] == 50.0
+    assert len(result["workflow_structures"]) == 1
+    assert result["workflow_structures"][0]["runs"] == 1
+    profile = result["agent_profiles"][0]
+    assert profile["reported"] == 2
+    assert profile["failed"] == 1
+    assert profile["rework_attempts"] == 1
+    workers = {item["key"]: item for item in result["workers"]}
+    assert workers["worker-a"]["failed"] == 1
+    assert workers["worker-b"]["succeeded"] == 1
+    assert result["artifact_reviews"]["top_rejection_reasons"][0]["reason"] == "缺少异常场景说明"
+    assert all("PLANNED" not in note or "不统计" in note for note in result["metric_notes"])
+
+    current["tenant_id"] = "tenant-b"
+    try:
+        route("p1",days=7,authorization="other-tenant")
+    except HTTPException as exc:
+        assert exc.status_code == 404
+    else:
+        raise AssertionError("quality analytics must enforce tenant isolation")
+
+    try:
+        route("p1",days=14,authorization="member")
+    except HTTPException as exc:
+        assert exc.status_code == 422
+    else:
+        raise AssertionError("unsupported quality time window must be rejected")
