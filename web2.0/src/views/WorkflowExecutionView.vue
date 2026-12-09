@@ -263,6 +263,19 @@ const artifactReviewSummary=(execution:AgentExecution)=>{
   };
 };
 const retryParentExecution=(execution:AgentExecution)=>selectedExecutions.value.find(item=>item.id===execution.retry_of_execution_id);
+const retryLineageExecutions=(execution:AgentExecution)=>{
+  const chain:AgentExecution[]=[];
+  const seen=new Set<string>([execution.id]);
+  let parentId=execution.retry_of_execution_id||null;
+  while(parentId&&!seen.has(parentId)&&chain.length<50){
+    seen.add(parentId);
+    const parent=selectedExecutions.value.find(item=>item.id===parentId);
+    if(!parent)break;
+    chain.push(parent);
+    parentId=parent.retry_of_execution_id||null;
+  }
+  return chain.reverse();
+};
 const retryCreationReason=(execution:AgentExecution)=>{
   const parent=retryParentExecution(execution);
   if(!parent)return '';
@@ -1513,6 +1526,18 @@ onMounted(load);
                   <p class="mt-1 text-[10px] text-light-on-surface-variant">旧执行及其审核记录保留；新执行不会覆盖历史失败或驳回结论。</p>
                 </div>
                 <div v-if="execution.retry_of_execution_id&&retryParentExecution(execution)" class="mt-3 rounded-md border border-light-outline-variant bg-light-surface-container-low p-3">
+                <div v-if="execution.retry_of_execution_id&&retryLineageExecutions(execution).length" class="mt-3 rounded-md border border-light-outline-variant bg-light-surface-container-low p-3">
+                  <p class="text-xs font-medium">完整返工来源链（由最初交付物至直接上游）</p>
+                  <div v-for="ancestor in retryLineageExecutions(execution)" :key="ancestor.id" class="mt-2 border-l-2 border-light-outline pl-2">
+                    <p class="text-[10px] font-medium">Execution：{{ancestor.id}}</p>
+                    <div v-for="artifact in (ancestor.artifacts||[]).filter(item=>item.review_status==='REJECTED')" :key="String(artifact.id)" class="mt-1 rounded border border-light-error/20 p-2">
+                      <p class="text-[11px] font-medium">{{artifact.title}}</p>
+                      <p class="text-[10px] text-light-on-surface-variant">Artifact：{{artifact.id}} · 审核人：{{artifact.reviewed_by_member_id||'未记录'}}</p>
+                      <p class="text-[11px] text-light-on-surface-variant">审核意见：{{artifact.review_comment||'未记录具体驳回意见'}}</p>
+                    </div>
+                  </div>
+                  <p class="mt-2 text-[10px] text-light-on-surface-variant">链路仅展示历史记录；任何一轮的 Artifact 和人工审核结论都不会被新一轮返工覆盖。</p>
+                </div>
                   <p class="text-xs font-medium">本次返工的来源与反馈</p>
                   <p class="mt-1 text-[10px] text-light-on-surface-variant">上游执行：{{retryParentExecution(execution)?.id}}</p>
                   <p v-if="retryCreationReason(execution)" class="mt-2 text-[11px]">人工重新执行原因：{{retryCreationReason(execution)}}</p>
