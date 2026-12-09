@@ -35,6 +35,11 @@ interface WorkerInstance {
   id:string; project_id:string; name:string; status:'ACTIVE'|'DRAINING'|'OFFLINE'|'MAINTENANCE'|'REVOKED'; health?:'HEALTHY'|'STALE'|'UNKNOWN'|'ACTIVE'|'DRAINING'|'OFFLINE'|'MAINTENANCE'|'REVOKED';
   capabilities:string[]; max_concurrency:number; created_at:string; updated_at:string; last_seen_at:string|null;
 }
+interface AuditEvent {
+  id:string; event_type:string; actor_type:'MEMBER'|'WORKER'; actor_member_id:string|null;
+  worker_id:string|null; execution_id:string|null; workflow_run_id:string|null; task_id:string|null;
+  payload:Record<string,unknown>; created_at:string;
+}
 interface WorkerMetrics {
   days:number; generated_at:string; metric_scope:string;
   totals:{total:number;succeeded:number;failed:number;success_rate:number;failure_rate:number;average_duration_seconds:number|null};
@@ -77,6 +82,11 @@ const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,st
 const runs=ref<RunItem[]>([]);
 const executionQueue=ref<ExecutionQueue>({as_of:'',worker_max_concurrency:5,alert_summary:{LEASE_EXPIRED:0,EXECUTION_TIMEOUT:0,HEARTBEAT_STALE:0,QUEUE_WAIT_LONG:0,total:0},alerts:[],summary:{queued:0,leased:0,delayed:0,expired:0,paused:0,failed:0,cancelled:0,total:0,active_workers:0},workers:[],queued_items:[],paused_items:[]});
 const workerInstances=ref<WorkerInstance[]>([]);
+const auditEvents=ref<AuditEvent[]>([]);
+const auditTotal=ref(0);
+const auditWorkerFilter=ref('');
+const auditEventFilter=ref('');
+const auditLoading=ref(false);
 const workerMetricsDays=ref(30);
 const workerMetrics=ref<WorkerMetrics>({days:30,generated_at:'',metric_scope:'',totals:{total:0,succeeded:0,failed:0,success_rate:0,failure_rate:0,average_duration_seconds:null},workers:[]});
 const leaseRecoveries=ref<LeaseRecoveryItem[]>([]);
@@ -188,11 +198,44 @@ async function load(){
       api<{items:WorkerInstance[]}>(`/api/v1/projects/${projectId.value}/workflow-workers/list`).catch(()=>({items:[]})),
       api<WorkerMetrics>(`/api/v1/projects/${projectId.value}/workflow-workers/metrics?days=${workerMetricsDays.value}`).catch(()=>workerMetrics.value)
     ]);
-    summary.value=s;executionQueue.value=queue;leaseRecoveries.value=recovery.items||[];runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
+    summary.value=s;executionQueue.value=queue;await loadAudit();leaseRecoveries.value=recovery.items||[];runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
     interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];workerInstances.value=workers.items||[];workerMetrics.value=workerPerf;
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];}
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
   finally{loading.value=false;}
+}
+async function loadAudit(){
+  if(!projectId.value||auditLoading.value)return;
+  auditLoading.value=true;
+  try{
+    const qs=new URLSearchParams({limit:'50',offset:'0'});
+    if(auditWorkerFilter.value.trim())qs.set('worker_id',auditWorkerFilter.value.trim());
+    if(auditEventFilter.value.trim())qs.set('event_type',auditEventFilter.value.trim());
+    const result=await api<{items:AuditEvent[];total:number}>(`/api/v1/projects/${projectId.value}/workflow-audit-events?${qs.toString()}`);
+    auditEvents.value=result.items||[];auditTotal.value=result.total||0;
+  }catch(e){showToast(e instanceof Error?e.message:'加载审计记录失败','error');}
+  finally{auditLoading.value=false;}
+}
+function auditEventLabel(event:AuditEvent){
+  const labels:Record<string,string>={
+    TOKEN_ROTATED:'Worker Token 已轮换',REVOKED:'Worker 凭证已撤销',
+    MAINTENANCE_ENABLED:'进入维护模式',MAINTENANCE_DISABLED:'退出维护模式',
+    DRAINED:'Worker 已进入排空',RESUMED:'Worker 已恢复',
+    'workflow.agent_execution.claimed':'Worker 领取执行',
+    'workflow.agent_execution.heartbeat':'执行租约心跳',
+    'workflow.agent_execution.succeeded':'Worker 回报成功',
+    'workflow.agent_execution.failed':'Worker 回报失败',
+    'workflow.agent_execution.retry_created':'人工创建返工执行',
+    'workflow.agent_execution.cancelled':'执行已取消',
+    'workflow.agent_execution.artifact_reviewed':'人工审核交付物'
+  };
+  return labels[event.event_type]||event.event_type;
+}
+function auditEventSummary(event:AuditEvent){
+  const payload=event.payload||{};
+  const reason=typeof payload.reason==='string'?payload.reason:'';
+  const outcome=typeof payload.outcome==='string'?payload.outcome:'';
+  return [reason,outcome?('结果：'+outcome):''].filter(Boolean).join(' · ');
 }
 async function registerWorker(){
   if(!projectId.value||!workerName.value.trim()||registeringWorker.value)return;
@@ -647,6 +690,30 @@ onMounted(load);
                 <button v-if="worker.status!=='REVOKED'" class="h-8 rounded border border-red-300 px-2 text-[11px] text-red-700 disabled:opacity-50" :disabled="workerActionId===worker.id" @click="workerLifecycleAction(worker,'revoke')">撤销凭证</button>
               </div>
             </div>
+          </article>
+        </div>
+      </div>
+      <div class="border-t border-light-outline-variant p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div><p class="text-xs font-medium">Worker 审计记录</p><p class="text-[11px] text-light-on-surface-variant mt-1">统一查询 Worker 生命周期、执行回报与人工操作事件；仅供追溯，不会改变执行状态。</p></div>
+          <span class="text-[10px] text-light-on-surface-variant">共 {{auditTotal}} 条 · 最近 50 条</span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 mb-3">
+          <input v-model="auditWorkerFilter" class="h-8 min-w-0 rounded border border-light-outline-variant bg-light-surface px-2 text-[11px]" placeholder="按 Worker ID 筛选" />
+          <input v-model="auditEventFilter" class="h-8 min-w-0 rounded border border-light-outline-variant bg-light-surface px-2 text-[11px]" placeholder="按事件类型筛选" />
+          <button class="h-8 rounded border border-light-outline-variant px-3 text-[11px] disabled:opacity-50" :disabled="auditLoading" @click="loadAudit">{{auditLoading?'查询中…':'查询审计'}}</button>
+        </div>
+        <div v-if="!auditEvents.length" class="rounded-lg bg-light-surface-container-low p-3 text-xs text-light-on-surface-variant">暂无匹配的审计事件。</div>
+        <div v-else class="space-y-2">
+          <article v-for="event in auditEvents" :key="event.id" class="rounded-lg border border-light-outline-variant p-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-xs font-medium">{{auditEventLabel(event)}}</p>
+              <span class="text-[10px] text-light-on-surface-variant">{{formatTime(event.created_at)}}</span>
+            </div>
+            <p class="mt-1 text-[10px] text-light-on-surface-variant">{{event.actor_type==='WORKER'?'Worker':'成员'}} {{event.actor_member_id||event.worker_id||'系统'}} · {{event.event_type}}</p>
+            <p v-if="event.workflow_run_id||event.task_id||event.execution_id" class="mt-1 break-all text-[10px] text-light-on-surface-variant">Run {{event.workflow_run_id||'—'}} · Task {{event.task_id||'—'}} · Execution {{event.execution_id||'—'}}</p>
+            <p v-if="auditEventSummary(event)" class="mt-1 text-[11px]">{{auditEventSummary(event)}}</p>
+            <p v-if="event.worker_id" class="mt-1 break-all text-[10px] text-light-on-surface-variant">Worker {{event.worker_id}}</p>
           </article>
         </div>
       </div>
