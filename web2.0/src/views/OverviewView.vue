@@ -112,6 +112,43 @@ function openIssueTrace(title:string,key:string,label:string){
   if(title.includes('Task'))selectedIssueTrace.value={kind:'task',key,label};
   else if(title.includes('Agent Profile'))selectedIssueTrace.value={kind:'profile',key,label};
 }
+function executionRetryLineage(execution:ProjectExecution){
+  const byId=new Map(projectExecutions.value.map(item=>[item.id,item]));
+  const ancestors:ProjectExecution[]=[];
+  const seen=new Set<string>([execution.id]);
+  let parentId=execution.retry_of_execution_id;
+  while(parentId&&!seen.has(parentId)){
+    seen.add(parentId);
+    const parent=byId.get(parentId);
+    if(!parent)break;
+    ancestors.unshift(parent);
+    parentId=parent.retry_of_execution_id;
+  }
+  const descendants:ProjectExecution[]=[];
+  let frontier=[execution.id];
+  while(frontier.length){
+    const children=projectExecutions.value.filter(item=>item.retry_of_execution_id&&frontier.includes(item.retry_of_execution_id)&&!seen.has(item.id));
+    if(!children.length)break;
+    for(const child of children){seen.add(child.id);descendants.push(child);}
+    frontier=children.map(item=>item.id);
+  }
+  return [...ancestors,execution,...descendants];
+}
+function issueResolutionEvidence(execution:ProjectExecution){
+  const lineage=executionRetryLineage(execution);
+  const latest=lineage[lineage.length-1];
+  if(latest.id===execution.id){
+    if(execution.artifacts?.some(item=>item.review_status==='REJECTED'))return '仍未解决：当前交付物存在人工驳回，尚未发现后续返工执行。';
+    if(execution.worker_outcome==='FAILED'||execution.status==='FAILED')return '仍未解决：当前执行失败，尚未发现后续返工执行。';
+    return '暂无后续返工记录；不能据此判定问题已解决。';
+  }
+  if(latest.worker_outcome==='FAILED'||latest.status==='FAILED')return '仍未解决：最新返工执行失败。';
+  const artifacts=latest.artifacts||[];
+  if(artifacts.length&&artifacts.every(item=>item.review_status==='APPROVED'))return '返工交付物已全部通过人工审核；Task 是否完成仍以任务状态和 Workflow 门禁为准。';
+  if(artifacts.some(item=>item.review_status==='REJECTED'))return '仍未解决：最新返工交付物仍有驳回项。';
+  if(artifacts.some(item=>item.review_status==='PENDING'||!item.review_status))return '处理中：最新返工交付物仍待人工审核。';
+  return '已有后续返工执行，但尚无足够的人工验收证据确认解决。';
+}
 function formatExecutionDuration(seconds:number|null){
   if(seconds===null||!Number.isFinite(seconds))return '暂无样本';
   const minutes=Math.round(seconds/60);
@@ -407,6 +444,21 @@ async function submitLifecycle() {
             <div class="mt-2 flex flex-wrap gap-3 text-[11px] text-light-on-surface-variant"><span>阶段：{{execution.stage_key}}</span><span>Worker：{{execution.worker_outcome||'暂无回报'}}</span><span>状态：{{execution.status}}</span><span v-if="execution.retry_of_execution_id">返工来源：{{execution.retry_of_execution_id}}</span></div>
             <div v-if="execution.artifacts?.length" class="mt-2 space-y-1"><div v-for="artifact in execution.artifacts" :key="artifact.id" class="rounded bg-light-surface-container-low p-2 text-[11px]"><div class="flex justify-between gap-2"><span>{{artifact.title||artifact.id}}</span><span>{{artifact.review_status||'PENDING'}}</span></div><p v-if="artifact.review_comment" class="mt-1 text-light-on-surface-variant break-words">审核意见：{{artifact.review_comment}}</p></div></div>
             <p v-else class="mt-2 text-[10px] text-light-on-surface-variant">该执行尚无 Artifact 记录。</p>
+            <div class="mt-3 rounded border border-light-outline-variant p-3 text-[11px]">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <strong>问题解决证据</strong>
+                <span class="text-light-on-surface-variant">{{executionRetryLineage(execution).length}} 轮执行记录</span>
+              </div>
+              <p class="mt-1 text-light-on-surface-variant">{{issueResolutionEvidence(execution)}}</p>
+              <div v-if="executionRetryLineage(execution).length>1" class="mt-2 space-y-1">
+                <div v-for="(step,index) in executionRetryLineage(execution)" :key="step.id" class="flex flex-wrap items-center gap-2 rounded bg-light-surface-container-low px-2 py-1.5">
+                  <span class="font-medium">{{index===0?'原始执行':index===executionRetryLineage(execution).length-1?'最新返工':'第 '+index+' 轮返工'}}</span>
+                  <span class="font-mono break-all">{{step.id}}</span>
+                  <span>{{step.worker_outcome||step.status}}</span>
+                  <span v-if="step.artifacts?.length">Artifact：{{step.artifacts.map(a=>a.review_status||'PENDING').join(' / ')}}</span>
+                </div>
+              </div>
+            </div>
             <div v-if="interventionByExecutionId.get(execution.id)" class="mt-3 rounded border border-light-warning/30 bg-light-surface-container-low p-3 text-[11px]">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <strong>人工干预 · {{interventionByExecutionId.get(execution.id)?.intervention_status==='IN_PROGRESS'?'处理中':'待处理'}}</strong>
