@@ -10,6 +10,7 @@ from app.workflow_agent_execution_store import (
     create_or_get_execution,
     create_or_get_orchestrated_execution,
     ensure_workflow_agent_execution_schema,
+    report_execution_result,
 )
 from app.workflow_agent_runtime import AgentExecutionContext, AgentProfile, AgentProfileRegistry, plan_agent_execution
 
@@ -813,6 +814,67 @@ def test_rejected_artifact_retry_creates_new_execution_and_passes_review_feedbac
     assert context["execution"]["retry_feedback"][0]["review_comment"] == "缺少异常处理和对应测试"
     assert context["execution"]["retry_feedback"][0]["reviewed_by_member_id"] == "member-a"
     assert "lease_token" not in json.dumps(context)
+
+    # A successful rework submission creates a distinct, pending Artifact.
+    report = report_execution_result(
+        c, tenant_id="tenant-a", execution_id=new_execution["id"],
+        worker_id="worker-retry", lease_token=lease["lease_token"],
+        outcome="SUCCEEDED", summary="已补齐异常处理和测试",
+        timestamp="2026-12-07T00:03:00+00:00",
+        artifacts=[{
+            "artifact_key": "commit-rework",
+            "artifact_type": "git_commit",
+            "title": "Reworked implementation",
+            "uri": "https://git.example/commit/rework",
+            "commit_sha": "rework123",
+        }],
+    )
+    assert report["worker_outcome"] == "SUCCEEDED"
+    new_artifact = c.execute(
+        "SELECT id,review_status FROM workflow_agent_execution_artifacts WHERE execution_id=?",
+        (new_execution["id"],),
+    ).fetchone()
+    assert new_artifact["id"] != "artifact-rejected"
+    assert new_artifact["review_status"] == "PENDING"
+    old_artifact = c.execute(
+        "SELECT review_status,review_comment,reviewed_by_member_id FROM workflow_agent_execution_artifacts WHERE id='artifact-rejected'"
+    ).fetchone()
+    assert dict(old_artifact) == {
+        "review_status": "REJECTED",
+        "review_comment": "缺少异常处理和对应测试",
+        "reviewed_by_member_id": "member-a",
+    }
+
+    blockers = __import__(
+        "app.workflow_agent_execution_store", fromlist=["task_execution_acceptance_blockers"]
+    ).task_execution_acceptance_blockers(
+        c, tenant_id="tenant-a", project_id="project-a", task_id="task-a"
+    )
+    assert len(blockers) == 1
+    assert blockers[0]["execution_id"] == new_execution["id"]
+    assert "ARTIFACTS_PENDING_REVIEW" in blockers[0]["reasons"]
+
+    reviewed = routes[
+        "/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/artifacts/{artifact_id}/review"
+    ](
+        "project-a", new_execution["id"], new_artifact["id"],
+        {"decision": "APPROVE", "comment": "复核通过"},
+        authorization="Bearer member",
+    )
+    assert reviewed["review_status"] == "APPROVED"
+    assert reviewed["reviewed_by_member_id"] == "member-a"
+    assert __import__(
+        "app.workflow_agent_execution_store", fromlist=["task_execution_acceptance_blockers"]
+    ).task_execution_acceptance_blockers(
+        c, tenant_id="tenant-a", project_id="project-a", task_id="task-a"
+    ) == []
+    old_artifact_after = c.execute(
+        "SELECT review_status,review_comment FROM workflow_agent_execution_artifacts WHERE id='artifact-rejected'"
+    ).fetchone()
+    assert dict(old_artifact_after) == {
+        "review_status": "REJECTED",
+        "review_comment": "缺少异常处理和对应测试",
+    }
 
 
 
@@ -1945,7 +2007,7 @@ def test_unified_worker_audit_query_combines_sources_filters_and_redacts_secrets
         "project-a", limit=10, offset=0, workflow_run_id="run-a",
         authorization="Bearer member",
     )
-    assert run_filtered["total"] == 3
+    assert run_filtered["total"] == 4
     assert all(item["workflow_run_id"] == "run-a" for item in run_filtered["items"])
     no_match = route(
         "project-a", limit=10, offset=0, workflow_run_id="run-other",
