@@ -109,6 +109,7 @@ def _public_execution(row: dict, artifacts: Optional[list] = None) -> dict:
         "dispatch_paused_by": row.get("dispatch_paused_by"),
         "dispatch_pause_reason": row.get("dispatch_pause_reason"),
         "superseded_by_execution_id": row.get("superseded_by_execution_id"),
+        "source_artifacts": row.get("source_artifacts") or [],
         "artifacts": artifacts or [],
     }
 
@@ -975,8 +976,8 @@ def register_workflow_agent_execution_routes(
             retry_feedback = []
             if row["retry_of_execution_id"]:
                 rejected_rows = c.execute(
-                    """SELECT artifact_key,artifact_type,title,uri,commit_sha,metadata_json,
-                              review_comment,reviewed_at
+                    """SELECT id,artifact_key,artifact_type,title,uri,commit_sha,metadata_json,
+                              review_comment,reviewed_by_member_id,reviewed_at
                        FROM workflow_agent_execution_artifacts
                        WHERE tenant_id=? AND execution_id=? AND review_status='REJECTED'
                        ORDER BY created_at,id""",
@@ -984,6 +985,7 @@ def register_workflow_agent_execution_routes(
                 ).fetchall()
                 retry_feedback = [
                     {
+                        "artifact_id": item["id"],
                         "artifact_key": item["artifact_key"],
                         "artifact_type": item["artifact_type"],
                         "title": item["title"],
@@ -991,6 +993,7 @@ def register_workflow_agent_execution_routes(
                         "commit_sha": item["commit_sha"],
                         "metadata": json.loads(item["metadata_json"] or "{}"),
                         "review_comment": item["review_comment"] or "",
+                        "reviewed_by_member_id": item["reviewed_by_member_id"],
                         "reviewed_at": item["reviewed_at"],
                     }
                     for item in rejected_rows
