@@ -2736,12 +2736,27 @@ def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
     eid=event(c,'task.workflow.transitioned',actor_member_id,tid,{'from_status':task['status'],'to_status':target_stage,'comment':comment})
     from app.workflow_run_store import record_workflow_transition
     project_row=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
-    workflow_config=project_workflow_config(c,pid)
+    active_run=c.execute("""SELECT workflow_snapshot_json FROM workflow_runs
+        WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
+        ORDER BY started_at DESC LIMIT 1""",
+        (project_row['tenant_id'],pid,tid)).fetchone()
+    workflow_stages=[]
+    if active_run:
+        try:
+            snapshot=json.loads(active_run['workflow_snapshot_json'] or '[]')
+            if isinstance(snapshot,list):
+                workflow_stages=snapshot
+        except (TypeError,ValueError):
+            workflow_stages=[]
+    # Preserve the Run's immutable stage definitions; only legacy Tasks without
+    # a Run are initialized from the project's current Workflow configuration.
+    if not workflow_stages:
+        workflow_stages=project_workflow_config(c,pid).get('stages',[])
     record_workflow_transition(
         c,tenant_id=project_row['tenant_id'],project_id=pid,task_id=tid,
         from_stage=task['status'],to_stage=target_stage,actor_member_id=actor_member_id,
         actor_type='AGENT' if _agent_ctx.get() else 'MEMBER',comment=comment,
-        stages=workflow_config.get('stages',[]),stamp=stamp)
+        stages=workflow_stages,stamp=stamp)
     return eid
 
 @app.get('/api/v1/projects/{pid}/audit')
