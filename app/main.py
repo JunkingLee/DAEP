@@ -2617,6 +2617,23 @@ def enforce_task_review_request(c,tid,a):
         return
     enforce_workflow_stage(c,pid,'REVIEW',a['id'],tid)
 
+def enforce_agent_execution_acceptance(c,pid,tid):
+    """Require every current-Run Agent execution to succeed and every artifact to be human-approved."""
+    project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
+    if not project:
+        raise HTTPException(404,'Project not found')
+    from app.workflow_agent_execution_store import task_execution_acceptance_blockers
+    blockers=task_execution_acceptance_blockers(
+        c,tenant_id=project['tenant_id'],project_id=pid,task_id=tid)
+    if blockers:
+        raise HTTPException(409,detail={
+            'message':'Agent execution deliverables must be completed and human-approved before this Task can enter DONE',
+            'gate_key':'AGENT_EXECUTION_ACCEPTANCE',
+            'task_id':tid,
+            'blockers':blockers,
+        })
+
+
 def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
     begin_serialized_write(c)
     _lock_agent_policy_task(c,tid)
@@ -2627,18 +2644,7 @@ def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
     enforce_workflow_transition(c,pid,task['status'],target_stage)
     enforce_workflow_stage(c,pid,target_stage,actor_member_id,tid)
     if target_stage == 'DONE':
-        project_tenant = c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
-        if project_tenant:
-            from app.workflow_agent_execution_store import task_execution_acceptance_blockers
-            blockers = task_execution_acceptance_blockers(
-                c, tenant_id=project_tenant['tenant_id'], project_id=pid, task_id=tid)
-            if blockers:
-                raise HTTPException(409,detail={
-                    'message':'Agent execution deliverables must be completed and human-approved before this Task can enter DONE',
-                    'gate_key':'AGENT_EXECUTION_ACCEPTANCE',
-                    'task_id':tid,
-                    'blockers':blockers,
-                })
+        enforce_agent_execution_acceptance(c,pid,tid)
     progress=100 if target_stage=='DONE' else (100 if target_stage=='REVIEW' else task['progress'])
     stamp=now()
     c.execute('UPDATE tasks SET status=?,progress=?,updated_at=? WHERE id=?',(target_stage,progress,stamp,tid))
@@ -3719,6 +3725,7 @@ def review_task(tid:str,b:dict,authorization:str=Header(None)):
             enforce_task_quality_stage(c,tid,'DONE')
         if decision=='APPROVE':
             enforce_task_risk_resolution(c,tid)
+            enforce_agent_execution_acceptance(c,pid,tid)
             enforce_workflow_transition(c,pid,task['status'],'DONE')
             enforce_workflow_exit(c,pid,task['status'],a['id'])
             enforce_workflow_stage(c,pid,'DONE',a['id'],tid)
@@ -3783,6 +3790,7 @@ def review_work_package(package_id:str,b:dict,authorization:str=Header(None)):
             if not latest_version or selected_version['id']!=latest_version['id']:
                 raise HTTPException(409,'Work package review must target the latest submitted artifact version')
         if decision=='APPROVE':
+            enforce_agent_execution_acceptance(c,pid,package['child_task_id'])
             enforce_workflow_transition(c,pid,package['task_status'],'DONE')
             enforce_task_quality_stage(c,package['child_task_id'],'DONE')
             enforce_workflow_exit(c,pid,package['task_status'],a['id'])
