@@ -563,7 +563,7 @@ def test_workflow_run_quality_groups_snapshot_profiles_workers_and_human_reviews
         (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
          started_at,updated_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?)""",
         ("run1","tenant-a","p1","task1","COMPLETED","REVIEW",json.dumps(snapshot),
-         "2026-12-08T00:00:00Z","2026-12-08T00:10:00Z","2026-12-08T00:10:00Z"))
+         "2026-12-08T00:00:00Z","2026-12-09T00:10:00Z","2026-12-09T00:10:00Z"))
     base = ("tenant-a","p1","task1","run1","BUILD","engineering.default","member1")
     rows = [
         ("exec-failed",*base,"idem-failed","FAILED",120,1,30,"2026-12-08T00:01:00Z",
@@ -630,7 +630,7 @@ def test_workflow_run_quality_groups_snapshot_profiles_workers_and_human_reviews
     assert len(result["daily_trends"]) == 7
     trend = next(item for item in result["daily_trends"] if item["date"] == "2026-12-08")
     assert trend["runs_started"] == 1
-    assert trend["runs_completed"] == 1
+    assert trend["runs_completed"] == 0
     assert trend["actual_executions"] == 2
     assert trend["failed_executions"] == 1
     assert trend["rework_executions"] == 1
@@ -638,9 +638,11 @@ def test_workflow_run_quality_groups_snapshot_profiles_workers_and_human_reviews
     assert trend["artifact_reviews"] == 2
     assert trend["artifacts_rejected"] == 1
     assert trend["artifact_rejection_rate"] == 50.0
-    empty_day = next(item for item in result["daily_trends"] if item["date"] == "2026-12-09")
-    assert empty_day["execution_failure_rate"] is None
-    assert empty_day["artifact_rejection_rate"] is None
+    completion_day = next(item for item in result["daily_trends"] if item["date"] == "2026-12-09")
+    assert completion_day["runs_started"] == 0
+    assert completion_day["runs_completed"] == 1
+    assert completion_day["execution_failure_rate"] is None
+    assert completion_day["artifact_rejection_rate"] is None
 
     current["tenant_id"] = "tenant-b"
     try:
