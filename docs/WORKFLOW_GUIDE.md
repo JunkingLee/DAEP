@@ -83,7 +83,9 @@ Agent 节点运行时第一阶段提供服务端受控 Profile Registry、执行
 - 执行计划生成稳定幂等键，绑定租户、项目、任务、Workflow Run、阶段和 Profile，供后续真实执行器去重。
 - Dry Run 只返回经过校验的执行计划元数据，不调用 Agent、不读取凭据、不写入任务或 Artifact，也不产生外部副作用。
 
-当前 Worker 已具备可选的外部 Agent Runtime HTTP 适配能力：配置 `DAEP_AGENT_RUNTIME_URL` 和独立的 `DAEP_AGENT_RUNTIME_TOKEN` 后，Worker 可领取执行、获取租约范围内的任务上下文、调用外部 Runtime、续租并回传执行结果及 Artifact 元数据。未配置 Runtime URL 时，Agent 执行轮询保持关闭。该适配器不代表 DAEP 托管或启动 Agent Runtime；Runtime 仍由外部环境负责运行和管理。\n\n当前仍有明确边界：Agent Profile Registry 由可信服务端注入，尚无完整的面向用户 Profile 管理界面/API；Runtime 请求上下文目前是受限只读快照，不代表任意文件、仓库或凭据已自动开放；Worker 回报成功仅代表执行结果已回传，Task/Workflow 不会因此自动完成。Artifact 元数据进入独立人工审核流程，只有当前执行的有效 Artifact 全部获得人工批准，才具备继续推进的条件。生产接入仍需针对实际 Runtime 完成配置、身份授权、网络、超时、故障恢复和端到端验收。
+当前 Worker 已具备可选的外部 Agent Runtime HTTP 适配能力：配置 `DAEP_AGENT_RUNTIME_URL` 和独立的 `DAEP_AGENT_RUNTIME_TOKEN` 后，Worker 可领取执行、获取租约范围内的任务上下文、调用外部 Runtime、续租并回传执行结果及 Artifact 元数据。未配置 Runtime URL 时，Agent 执行轮询保持关闭。该适配器不代表 DAEP 托管或启动 Agent Runtime；Runtime 仍由外部环境负责运行和管理。
+
+当前仍有明确边界：Agent Profile Registry 由可信服务端注入，尚无完整的面向用户 Profile 管理界面/API；Runtime 请求上下文目前是受限只读快照，不代表任意文件、仓库或凭据已自动开放；Worker 回报成功仅代表执行结果已回传，Task/Workflow 不会因此自动完成。Artifact 元数据进入独立人工审核流程，只有当前执行的有效 Artifact 全部获得人工批准，才具备继续推进的条件。生产接入仍需针对实际 Runtime 完成配置、身份授权、网络、超时、故障恢复和端到端验收。
 
 ### 节点类型与执行配置（Schema 阶段）
 
