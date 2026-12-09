@@ -190,6 +190,7 @@ def test_task_review_cannot_bypass_current_workflow_agent_artifact_acceptance():
              'delivery', 'test_report', 'Agent test report',
              'https://example.invalid/agent-report', '{}', 'PENDING', stamp))
         c.execute("UPDATE tasks SET status='REVIEW',progress=100 WHERE id=?", (tid,))
+        main_module.record_task_review_stage(c,pid,tid,reviewer['id'],stamp,'test fixture review request')
 
     reviewer_headers = {'Authorization': 'Bearer ' + reviewer['token']}
     blocked = client.post(f'/api/v1/tasks/{tid}/review', headers=reviewer_headers,
@@ -4016,6 +4017,7 @@ def test_project_artifact_quality_policy_is_scoped_and_snapshotted():
         except sqlite3.IntegrityError:
             pass
         c.execute("UPDATE tasks SET status='REVIEW',progress=90 WHERE id=?",(tid,))
+        main_module.record_task_review_stage(c,pid,tid,owner_id,main_module.now(),'test fixture review request')
     approved=client.post(f'/api/v1/tasks/{tid}/review',headers=ADMIN,json={
         'decision':'APPROVE','comment':'Approved against immutable submission policy'})
     assert approved.status_code==200,approved.text

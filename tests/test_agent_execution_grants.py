@@ -226,6 +226,7 @@ def test_execution_grant_is_completed_when_task_review_is_approved():
 
     with main_module.conn() as db:
         db.execute("UPDATE tasks SET status='REVIEW', progress=100 WHERE id=?", (task_id,))
+        main_module.record_task_review_stage(db,project_id,task_id,reviewer.json()["id"],main_module.now(),"test fixture review request")
         row = db.execute(
             "SELECT status FROM agent_task_grants WHERE id=?", (grant_id,)
         ).fetchone()

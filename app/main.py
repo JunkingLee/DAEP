@@ -2657,7 +2657,7 @@ def record_task_review_stage(c,pid,tid,actor_member_id,stamp,comment=''):
         if not current:
             raise HTTPException(409,detail={'message':'Current Workflow Run stage is missing from its snapshot','gate_key':'WORKFLOW_RUN_STAGE_MISMATCH','workflow_run_stage':current_key})
         allowed=[str(key).upper() for key in current.get('next_keys',[]) if isinstance(key,str)]
-        if 'REVIEW' not in allowed and not (current_key=='READY'):
+        if 'REVIEW' not in allowed and current_key not in ('READY','OPEN'):
             raise HTTPException(409,detail={'message':'Workflow Run cannot enter REVIEW from its current stage','gate_key':'WORKFLOW_RUN_TRANSITION_INVALID','workflow_run_stage':current_key,'allowed_next_stages':allowed})
     else:
         stages=project_workflow_config(c,pid).get('stages',[])
