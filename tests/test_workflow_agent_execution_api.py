@@ -1812,3 +1812,75 @@ def test_manager_must_confirm_runtime_stopped_before_reclaiming_expired_lease():
     reclaimed = claim({"worker_id":"worker-b","limit":1,"lease_seconds":10}, authorization="Bearer worker-secret")
     assert reclaimed["count"] == 1 and reclaimed["items"][0]["attempt_count"] == 2
 
+
+
+def test_unified_worker_audit_query_combines_sources_filters_and_redacts_secrets():
+    c = _setup()
+    record, _ = create_or_get_execution(c, _plan(), "2026-12-08T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_workers
+           (id,tenant_id,project_id,name,status,token_hash,capabilities_json,max_concurrency,
+            created_by_member_id,created_at,updated_at)
+           VALUES('wkr-audit','tenant-a','project-a','audit-worker','ACTIVE','hash','[]',5,
+                  'member-a','2026-12-08T00:00:00+00:00','2026-12-08T00:00:00+00:00')"""
+    )
+    c.execute(
+        """INSERT INTO workflow_worker_events
+           (id,worker_id,tenant_id,project_id,actor_member_id,event_type,details_json,created_at)
+           VALUES('life-1','wkr-audit','tenant-a','project-a','member-a','TOKEN_ROTATED',
+                  '{"token":"should-not-leak","reason":"planned rotation"}','2026-12-08T00:01:00+00:00')"""
+    )
+    c.execute(
+        """INSERT INTO workflow_agent_execution_events
+           (id,execution_id,tenant_id,event_type,actor_member_id,payload_json,created_at)
+           VALUES('member-1',?,'tenant-a','workflow.agent_execution.retry_created','member-b',
+                  '{"reason":"manual retry"}','2026-12-08T00:02:00+00:00')""",
+        (record["id"],),
+    )
+    c.execute(
+        """INSERT INTO workflow_agent_execution_worker_events
+           (id,execution_id,tenant_id,worker_id,event_type,payload_json,created_at)
+           VALUES('worker-1',?,'tenant-a','wkr-audit','workflow.agent_execution.claimed',
+                  '{"lease_token":"sensitive","attempt":1}','2026-12-08T00:03:00+00:00')""",
+        (record["id"],),
+    )
+    c.commit()
+    route = _routes(c)[
+        "/api/v1/projects/{project_id}/workflow-audit-events"
+    ]
+    result = route("project-a", limit=10, offset=0, authorization="Bearer member")
+    assert result["read_only"] is True
+    assert result["total"] == 3
+    assert {item["event_type"] for item in result["items"]} == {
+        "TOKEN_ROTATED", "workflow.agent_execution.retry_created",
+        "workflow.agent_execution.claimed",
+    }
+    lifecycle = next(item for item in result["items"] if item["id"] == "life-1")
+    worker_event = next(item for item in result["items"] if item["id"] == "worker-1")
+    assert lifecycle["payload"]["token"] == "[REDACTED]"
+    assert worker_event["payload"]["lease_token"] == "[REDACTED]"
+    assert worker_event["actor_type"] == "WORKER"
+    assert worker_event["workflow_run_id"] == "run-a"
+    assert worker_event["task_id"] == "task-a"
+
+    filtered = route(
+        "project-a", limit=10, offset=0, worker_id="wkr-audit",
+        event_type="workflow.agent_execution.claimed",
+        authorization="Bearer member",
+    )
+    assert filtered["total"] == 1
+    assert filtered["items"][0]["execution_id"] == record["id"]
+
+    paged = route("project-a", limit=1, offset=1, authorization="Bearer member")
+    assert paged["total"] == 3
+    assert len(paged["items"]) == 1
+    assert paged["has_more"] is True
+
+    with pytest.raises(HTTPException) as invalid_range:
+        route("project-a", since="2026-12-09T00:00:00Z",
+              until="2026-12-08T00:00:00Z", authorization="Bearer member")
+    assert invalid_range.value.status_code == 422
+
+    with pytest.raises(HTTPException) as cross_project:
+        route("project-b", authorization="Bearer member")
+    assert cross_project.value.status_code == 404
