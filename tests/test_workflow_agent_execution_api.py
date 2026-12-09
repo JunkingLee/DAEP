@@ -113,11 +113,11 @@ def _plan():
     )
 
 
-def _routes(c, *, require_worker=None, now=None, enqueue_notification=None, tapd_client_factory=None):
+def _routes(c, *, require_worker=None, now=None, enqueue_notification=None, tapd_client_factory=None, actor_override=None):
     app = FakeApp()
 
     def actor(_authorization):
-        return {
+        return actor_override or {
             "id": "member-a",
             "tenant_id": "tenant-a",
             "role": "developer",
