@@ -516,6 +516,14 @@ def test_workflow_run_observability_reports_stage_sla_worker_outcomes_and_rework
     assert result["execution_metrics"]["rejected_artifacts"] == 1
     assert result["execution_metrics"]["success_rate"] == 0.0
     assert any("PLANNED" in note for note in result["metric_notes"])
+    occurrences = result["runs"][0]["stage_occurrences"]
+    assert [item["stage_key"] for item in occurrences] == ["DESIGN", "BUILD"]
+    assert occurrences[0]["duration_seconds"] == 120.0
+    assert occurrences[0]["sla_breached"] is True
+    assert occurrences[0]["active"] is False
+    assert occurrences[1]["duration_seconds"] == 180.0
+    assert occurrences[1]["sla_breached"] is True
+    assert occurrences[1]["active"] is True
 
     try:
         route("p1",days=14,authorization="member")
