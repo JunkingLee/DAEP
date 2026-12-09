@@ -60,6 +60,16 @@ interface WorkflowObservability {
   runs_truncated:boolean; read_only:boolean; metric_notes:string[];
 }
 
+interface WorkflowQuality {
+  days:number; generated_at:string; read_only:boolean;
+  summary:{total_runs:number;completed_runs:number;active_runs:number;cancelled_runs:number;reported_executions:number;failed_executions:number;rework_executions:number;execution_failure_rate:number;artifact_reviews:number;artifact_rejection_rate:number};
+  workflow_structures:Array<{template_key:string;template_label:string;stage_keys:string[];runs:number;completed:number;active:number;cancelled:number;completion_rate:number;average_completed_duration_seconds:number|null;duration_sample_count:number}>;
+  stage_quality:Array<{key:string;label:string;reported:number;succeeded:number;failed:number;rework_attempts:number;success_rate:number;failure_rate:number;rework_rate:number;average_duration_seconds:number|null;duration_sample_count:number}>;
+  agent_profiles:Array<{key:string;label:string;reported:number;succeeded:number;failed:number;rework_attempts:number;success_rate:number;failure_rate:number;rework_rate:number;average_duration_seconds:number|null;duration_sample_count:number}>;
+  workers:Array<{key:string;label:string;reported:number;succeeded:number;failed:number;rework_attempts:number;success_rate:number;failure_rate:number;rework_rate:number;average_duration_seconds:number|null;duration_sample_count:number}>;
+  artifact_reviews:{total:number;approved:number;rejected:number;pending:number;reviewed:number;rejection_rate:number;top_rejection_reasons:Array<{reason:string;count:number;stage_key:string}>};
+  metric_notes:string[];
+}
 interface RunDetail extends RunItem {
   workflow_snapshot:Array<Record<string,unknown>>;
   events:RunEvent[]; events_total:number; events_has_more:boolean; events_before_sequence:number|null;
@@ -109,6 +119,14 @@ const auditEventFilter=ref('');
 const auditLoading=ref(false);
 const workerMetricsDays=ref(30);
 const workerMetrics=ref<WorkerMetrics>({days:30,generated_at:'',metric_scope:'',totals:{total:0,succeeded:0,failed:0,success_rate:0,failure_rate:0,average_duration_seconds:null},workers:[]});
+const workflowQuality=ref<WorkflowQuality>({
+  days:30,generated_at:'',read_only:true,
+  summary:{total_runs:0,completed_runs:0,active_runs:0,cancelled_runs:0,reported_executions:0,failed_executions:0,rework_executions:0,execution_failure_rate:0,artifact_reviews:0,artifact_rejection_rate:0},
+  workflow_structures:[],stage_quality:[],agent_profiles:[],workers:[],
+  artifact_reviews:{total:0,approved:0,rejected:0,pending:0,reviewed:0,rejection_rate:0,top_rejection_reasons:[]},
+  metric_notes:[]
+});
+
 const selectedObservabilityStage=ref('');
 const selectedRunAuditEvents=ref<AuditEvent[]>([]);
 const observabilityRunsForStage=computed(()=>workflowObservability.value.runs.filter(run=>run.stage_occurrences?.some(stage=>stage.stage_key===selectedObservabilityStage.value)));
@@ -202,7 +220,7 @@ async function load(){
     const interventionQs=new URLSearchParams({limit:'100',offset:'0'});
     if(interventionCategoryFilter.value)interventionQs.set('category',interventionCategoryFilter.value);
     if(stageFilter.value)interventionQs.set('stage_key',stageFilter.value);
-    const [queue,recovery,s,l,q,assignees,metrics,feedback,workers,workerPerf,workflowObs]=await Promise.all([
+    const [queue,recovery,s,l,q,assignees,metrics,feedback,workers,workerPerf,workflowObs,workflowQualityData]=await Promise.all([
       api<ExecutionQueue>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/queue?limit=10`),
       api<{items:LeaseRecoveryItem[]}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/recovery?limit=50`).catch(()=>({items:[]})),
       api<typeof summary.value & {project_id:string}>(`/api/v1/projects/${projectId.value}/workflow-runs/summary`),
@@ -221,10 +239,11 @@ async function load(){
         : Promise.resolve({items:[]}),
       api<{items:WorkerInstance[]}>(`/api/v1/projects/${projectId.value}/workflow-workers/list`).catch(()=>({items:[]})),
       api<WorkerMetrics>(`/api/v1/projects/${projectId.value}/workflow-workers/metrics?days=${workerMetricsDays.value}`).catch(()=>workerMetrics.value),
-      api<WorkflowObservability>(`/api/v1/projects/${projectId.value}/workflow-runs/observability?days=${workerMetricsDays.value}`).catch(()=>workflowObservability.value)
+      api<WorkflowObservability>(`/api/v1/projects/${projectId.value}/workflow-runs/observability?days=${workerMetricsDays.value}`).catch(()=>workflowObservability.value),
+      api<WorkflowQuality>(`/api/v1/projects/${projectId.value}/workflow-runs/quality?days=${workerMetricsDays.value}`).catch(()=>workflowQuality.value)
     ]);
     summary.value=s;executionQueue.value=queue;await Promise.all([loadAudit(),loadWorkflowAlerts()]);leaseRecoveries.value=recovery.items||[];runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
-    interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];workerInstances.value=workers.items||[];workerMetrics.value=workerPerf;workflowObservability.value=workflowObs;
+    interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];workerInstances.value=workers.items||[];workerMetrics.value=workerPerf;workflowObservability.value=workflowObs;workflowQuality.value=workflowQualityData;
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];}
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
   finally{loading.value=false;}
@@ -812,6 +831,73 @@ onMounted(load);
             <span>待审核 {{workflowObservability.execution_metrics.pending_artifacts}}</span>
           </div>
           <p v-for="note in workflowObservability.metric_notes.slice(0,4)" :key="note" class="mt-1 text-[10px] text-light-on-surface-variant">· {{note}}</p>
+        </div>
+
+
+        <div class="mt-3 rounded-lg border border-light-outline-variant p-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div><p class="text-xs font-medium">Workflow 运行质量分析</p><p class="text-[10px] text-light-on-surface-variant mt-1">从流程结构、阶段、Agent Profile、Worker 和人工验收五个维度定位质量问题；仅分析所选时间窗口。</p></div>
+            <span class="text-[10px] text-light-on-surface-variant">近 {{workflowQuality.days}} 天 · 只读</span>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3">
+            <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">实际执行失败率</p><p class="text-lg font-semibold tabular-nums">{{workflowQuality.summary.execution_failure_rate}}%</p><p class="text-[10px] text-light-on-surface-variant">{{workflowQuality.summary.failed_executions}} / {{workflowQuality.summary.reported_executions}} 次</p></div>
+            <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">返工执行</p><p class="text-lg font-semibold tabular-nums">{{workflowQuality.summary.rework_executions}}</p><p class="text-[10px] text-light-on-surface-variant">按 retry lineage 计数</p></div>
+            <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">人工审核驳回率</p><p class="text-lg font-semibold tabular-nums">{{workflowQuality.summary.artifact_rejection_rate}}%</p><p class="text-[10px] text-light-on-surface-variant">{{workflowQuality.artifact_reviews.rejected}} / {{workflowQuality.summary.artifact_reviews}} 已审核</p></div>
+            <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">样本 Workflow Runs</p><p class="text-lg font-semibold tabular-nums">{{workflowQuality.summary.total_runs}}</p><p class="text-[10px] text-light-on-surface-variant">完成 {{workflowQuality.summary.completed_runs}} · 活动 {{workflowQuality.summary.active_runs}}</p></div>
+          </div>
+          <div class="mt-4">
+            <p class="text-[11px] font-medium mb-2">流程结构对比</p>
+            <div v-if="workflowQuality.workflow_structures.length" class="space-y-2">
+              <article v-for="item in workflowQuality.workflow_structures.slice(0,5)" :key="item.template_key" class="rounded-md bg-light-surface-container-low p-2">
+                <p class="text-xs font-medium break-words">{{item.template_label}}</p>
+                <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-light-on-surface-variant"><span>{{item.runs}} 个 Run</span><span>完成率 {{item.completion_rate}}%</span><span>完成 {{item.completed}}</span><span>平均耗时 {{item.average_completed_duration_seconds===null?'—':Math.round(item.average_completed_duration_seconds/60)+' 分钟'}}</span></div>
+              </article>
+            </div>
+            <p v-else class="text-[11px] text-light-on-surface-variant">当前窗口暂无 Workflow Run 样本。</p>
+          </div>
+          <div class="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div>
+              <p class="text-[11px] font-medium mb-2">阶段质量（按失败 / 返工排序）</p>
+              <div v-if="workflowQuality.stage_quality.length" class="space-y-2">
+                <article v-for="item in workflowQuality.stage_quality.slice(0,5)" :key="item.key" class="rounded-md border border-light-outline-variant p-2">
+                  <div class="flex justify-between gap-2"><span class="text-xs font-medium">{{item.label}}</span><span class="text-[10px] text-light-on-surface-variant">{{item.reported}} 次实际回报</span></div>
+                  <div class="mt-1 flex flex-wrap gap-x-3 text-[10px] text-light-on-surface-variant"><span>失败 {{item.failed}}</span><span>返工 {{item.rework_attempts}}</span><span>失败率 {{item.failure_rate}}%</span><span>平均 {{item.average_duration_seconds===null?'—':Math.round(item.average_duration_seconds/60)+' 分钟'}}</span></div>
+                </article>
+              </div>
+              <p v-else class="text-[11px] text-light-on-surface-variant">暂无 Worker 终态回报样本。</p>
+            </div>
+            <div>
+              <p class="text-[11px] font-medium mb-2">Agent Profile 执行质量</p>
+              <div v-if="workflowQuality.agent_profiles.length" class="space-y-2">
+                <article v-for="item in workflowQuality.agent_profiles.slice(0,5)" :key="item.key" class="rounded-md border border-light-outline-variant p-2">
+                  <div class="flex justify-between gap-2"><span class="text-xs font-medium break-all">{{item.label}}</span><span class="text-[10px] text-light-on-surface-variant">{{item.reported}} 次</span></div>
+                  <div class="mt-1 text-[10px] text-light-on-surface-variant">成功率 {{item.success_rate}}% · 失败 {{item.failed}} · 返工 {{item.rework_attempts}} · 平均 {{item.average_duration_seconds===null?'—':Math.round(item.average_duration_seconds/60)+' 分钟'}}</div>
+                </article>
+              </div>
+              <p v-else class="text-[11px] text-light-on-surface-variant">暂无 Agent Profile 实际执行样本。</p>
+            </div>
+          </div>
+          <div class="mt-4">
+            <p class="text-[11px] font-medium mb-2">Worker 执行质量</p>
+            <div v-if="workflowQuality.workers.length" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <article v-for="item in workflowQuality.workers.slice(0,6)" :key="item.key" class="rounded-md bg-light-surface-container-low p-2">
+                <p class="text-xs font-medium break-all">{{workerInstances.find(w=>w.id===item.key)?.name||item.label}}</p>
+                <p class="mt-1 text-[10px] text-light-on-surface-variant">{{item.reported}} 次 · 成功率 {{item.success_rate}}% · 失败 {{item.failed}} · 返工 {{item.rework_attempts}}</p>
+              </article>
+            </div>
+            <p v-else class="text-[11px] text-light-on-surface-variant">暂无关联 Worker 的终态回报。</p>
+          </div>
+          <div class="mt-4 border-t border-light-outline-variant pt-3">
+            <div class="flex flex-wrap items-center justify-between gap-2"><p class="text-[11px] font-medium">人工审核与驳回原因</p><span class="text-[10px] text-light-on-surface-variant">已批准 {{workflowQuality.artifact_reviews.approved}} · 已驳回 {{workflowQuality.artifact_reviews.rejected}} · 待审核 {{workflowQuality.artifact_reviews.pending}}</span></div>
+            <div v-if="workflowQuality.artifact_reviews.top_rejection_reasons.length" class="mt-2 space-y-1">
+              <div v-for="reason in workflowQuality.artifact_reviews.top_rejection_reasons" :key="reason.reason" class="flex items-start justify-between gap-3 rounded-md bg-light-surface-container-low p-2">
+                <div class="min-w-0"><p class="text-xs break-words">{{reason.reason}}</p><p class="text-[10px] text-light-on-surface-variant mt-1">阶段 {{reason.stage_key}}</p></div>
+                <span class="shrink-0 text-xs font-semibold tabular-nums">{{reason.count}} 次</span>
+              </div>
+            </div>
+            <p v-else class="mt-2 text-[11px] text-light-on-surface-variant">当前窗口没有已记录的驳回意见。</p>
+          </div>
+          <p v-for="note in workflowQuality.metric_notes" :key="note" class="mt-2 text-[10px] text-light-on-surface-variant">· {{note}}</p>
         </div>
 
         <div v-if="!workerInstances.length" class="rounded-lg bg-light-surface-container-low p-3 text-xs text-light-on-surface-variant">当前项目尚未注册 Worker 实例。</div>
