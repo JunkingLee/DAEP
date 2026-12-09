@@ -232,6 +232,8 @@ const advancingWorkflow=ref(false);
 const selected=ref<RunDetail|null>(null);
 const selectedExecutions=ref<AgentExecution[]>([]);
 const executionEvents=ref<Record<string,AgentExecutionEvent[]>>({});
+const executionEventMeta=ref<Record<string,{total:number;has_more:boolean;offset:number}>>({});
+const loadingExecutionEvents=ref<Record<string,boolean>>({});
 const orchestrationDecision=ref<Record<string,any>|null>(null);
 const loadingExecutions=ref(false);
 const statusFilter=ref('');
@@ -681,15 +683,28 @@ async function openRun(run:RunItem){
     selectedRunAuditEvents.value=runAudit.items||[];
     executionEvents.value={};
     const eventResults=await Promise.all((executions.items||[]).map(async execution=>{
-      const response=await api<{items:AgentExecutionEvent[]}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${execution.id}/events?limit=30&offset=0`).catch(()=>({items:[]}));
-      return [execution.id,response.items||[]] as const;
+      const response=await api<{items:AgentExecutionEvent[];total:number;has_more:boolean;offset:number}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${execution.id}/events?limit=30&offset=0`).catch(()=>({items:[],total:0,has_more:false,offset:0}));
+      return {id:execution.id,response};
     }));
-    executionEvents.value=Object.fromEntries(eventResults);
+    executionEvents.value=Object.fromEntries(eventResults.map(({id,response})=>[id,response.items||[]]));
+    executionEventMeta.value=Object.fromEntries(eventResults.map(({id,response})=>[id,{total:response.total||0,has_more:!!response.has_more,offset:(response.offset||0)+(response.items||[]).length}]));
+    loadingExecutionEvents.value={};
     orchestrationDecision.value=decision;
   }catch(e){showToast(e instanceof Error?e.message:'加载执行轨迹失败','error');}
   finally{loadingExecutions.value=false;}
 }
-watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];selectedRunAuditEvents.value=[];executionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
+async function loadMoreExecutionEvents(executionId:string){
+  const meta=executionEventMeta.value[executionId];
+  if(!meta?.has_more||loadingExecutionEvents.value[executionId]||!projectId.value)return;
+  loadingExecutionEvents.value={...loadingExecutionEvents.value,[executionId]:true};
+  try{
+    const page=await api<{items:AgentExecutionEvent[];total:number;has_more:boolean;offset:number}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/${executionId}/events?limit=30&offset=${meta.offset}`);
+    executionEvents.value={...executionEvents.value,[executionId]:[...(executionEvents.value[executionId]||[]),...(page.items||[])]};
+    executionEventMeta.value={...executionEventMeta.value,[executionId]:{total:page.total||meta.total,has_more:!!page.has_more,offset:(page.offset||meta.offset)+(page.items||[]).length}};
+  }catch(e){showToast(e instanceof Error?e.message:'加载更早的执行事件失败','error');}
+  finally{loadingExecutionEvents.value={...loadingExecutionEvents.value,[executionId]:false};}
+}
+watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];selectedRunAuditEvents.value=[];executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
 onMounted(load);
 </script>
 
@@ -1304,7 +1319,7 @@ onMounted(load);
           </div>
           <div class="mt-5 border-t border-light-outline-variant pt-4">
             <div class="flex items-center justify-between gap-2"><h3 class="text-sm font-semibold">关联 Agent 执行记录</h3><span class="text-xs text-light-on-surface-variant">{{selectedExecutions.length}} 条</span></div>
-            <p class="text-xs text-light-on-surface-variant mt-1">按 Workflow Run ID 关联。Worker 回报成功仅代表 Worker 报告完成，不代表产物已通过业务验收；Dry Run 不代表真实 Agent 已运行。</p>
+            <p class="text-xs text-light-on-surface-variant mt-1">按 Workflow Run ID 关联。Worker 回报成功仅代表 Worker 报告完成，不代表产物已通过业务验收；真实 Agent 执行取决于外部 Runtime 是否已配置并成功连接。</p>
             <p v-if="loadingExecutions" class="text-xs text-light-on-surface-variant py-4">正在加载 Agent 执行记录…</p>
             <p v-else-if="!selectedExecutions.length" class="text-xs text-light-on-surface-variant py-4">该 Run 暂无关联的 Agent 执行记录。</p>
             <div v-else class="mt-3 space-y-2">
@@ -1347,7 +1362,10 @@ onMounted(load);
                   </div>
                 </div>
                 <div v-if="executionEvents[execution.id]?.length" class="mt-3 border-t border-light-outline-variant pt-3">
-                  <p class="text-xs font-medium mb-2">执行与人工决策记录</p>
+                  <div class="flex items-center justify-between gap-2 mb-2">
+                    <p class="text-xs font-medium">执行与人工决策记录</p>
+                    <span class="text-[10px] text-light-on-surface-variant">已加载 {{executionEvents[execution.id].length}} / {{executionEventMeta[execution.id]?.total||executionEvents[execution.id].length}} 条</span>
+                  </div>
                   <div class="space-y-2">
                     <div v-for="event in executionEvents[execution.id]" :key="event.event_type+event.created_at" class="flex gap-2 text-[11px]">
                       <span class="mt-1 w-1.5 h-1.5 shrink-0 rounded-full bg-light-primary"></span>
@@ -1357,6 +1375,9 @@ onMounted(load);
                         <p v-if="executionEventDescription(event)" class="mt-0.5 text-light-on-surface-variant break-words">{{executionEventDescription(event)}}</p>
                       </div>
                     </div>
+                  </div>
+                  <div v-if="executionEventMeta[execution.id]?.has_more" class="mt-2">
+                    <button class="h-7 px-2 rounded border border-light-outline-variant text-[11px]" :disabled="!!loadingExecutionEvents[execution.id]" @click="loadMoreExecutionEvents(execution.id)">{{loadingExecutionEvents[execution.id]?'正在加载…':'加载更早的执行事件'}}</button>
                   </div>
                 </div>
                 <div v-if="execution.artifacts?.length" class="mt-3 border-t border-light-outline-variant pt-3">
