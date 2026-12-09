@@ -639,6 +639,24 @@ def test_workflow_run_quality_groups_snapshot_profiles_workers_and_human_reviews
     assert review_records["artifact-approved"]["review_status"] == "APPROVED"
     assert traceability["execution_records_truncated"] is False
     assert traceability["artifact_review_records_truncated"] is False
+    first_page = route("p1",days=7,execution_offset=0,artifact_review_offset=0,detail_limit=1,authorization="member")["traceability"]
+    second_execution_page = route("p1",days=7,execution_offset=1,artifact_review_offset=0,detail_limit=1,authorization="member")["traceability"]
+    final_execution_page = route("p1",days=7,execution_offset=2,artifact_review_offset=0,detail_limit=1,authorization="member")["traceability"]
+    assert len(first_page["execution_records"]) == 1
+    assert first_page["execution_records_has_more"] is True
+    assert len(second_execution_page["execution_records"]) == 1
+    assert second_execution_page["execution_records"][0]["execution_id"] != first_page["execution_records"][0]["execution_id"]
+    assert final_execution_page["execution_records_has_more"] is False
+    assert len(final_execution_page["execution_records"]) == 1
+    first_review_page = route("p1",days=7,execution_offset=0,artifact_review_offset=0,detail_limit=1,authorization="member")["traceability"]
+    second_review_page = route("p1",days=7,execution_offset=0,artifact_review_offset=1,detail_limit=1,authorization="member")["traceability"]
+    assert first_review_page["artifact_review_records_has_more"] is True
+    assert second_review_page["artifact_review_records_has_more"] is False
+    assert first_review_page["artifact_review_records"][0]["artifact_id"] != second_review_page["artifact_review_records"][0]["artifact_id"]
+    with pytest.raises(HTTPException):
+        route("p1",days=7,execution_offset=-1,authorization="member")
+    with pytest.raises(HTTPException):
+        route("p1",days=7,detail_limit=101,authorization="member")
     assert all("PLANNED" not in note or "不统计" in note for note in result["metric_notes"])
     assert len(result["daily_trends"]) == 7
     trend = next(item for item in result["daily_trends"] if item["date"] == "2026-12-08")
