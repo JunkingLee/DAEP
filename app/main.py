@@ -2634,6 +2634,19 @@ def enforce_agent_execution_acceptance(c,pid,tid):
         })
 
 
+def record_human_task_completion(c,pid,tid,actor_member_id,stamp,comment=''):
+    """Synchronize a human-approved Task completion with its owning Workflow Run."""
+    project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
+    if not project:
+        raise HTTPException(404,'Project not found')
+    stages=project_workflow_config(c,pid).get('stages',[])
+    from app.workflow_run_store import record_workflow_transition
+    record_workflow_transition(
+        c,tenant_id=project['tenant_id'],project_id=pid,task_id=tid,
+        from_stage='REVIEW',to_stage='DONE',actor_member_id=actor_member_id,
+        actor_type='MEMBER',comment=comment,stages=stages,stamp=stamp)
+
+
 def enforce_orchestrated_stage_exit(c,pid,tid,target_stage):
     """An AGENT stage may exit only when the owning active Run says it is ready."""
     project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
@@ -3810,6 +3823,7 @@ def review_task(tid:str,b:dict,authorization:str=Header(None)):
         if updated.rowcount != 1: raise HTTPException(409,'Task is no longer awaiting review')
         if decision=='APPROVE':
             _close_task_agent_grants(c,tid,'DONE',a['id'],stamp)
+            record_human_task_completion(c,pid,tid,a['id'],stamp,str(b.get('comment',''))[:4000])
         version_status=latest_version['review_status'] if latest_version else None
         if latest_version and latest_version['review_status']=='PENDING':
             version_status='APPROVED' if decision=='APPROVE' else 'REJECTED'
@@ -3886,6 +3900,7 @@ def review_work_package(package_id:str,b:dict,authorization:str=Header(None)):
         if updated.rowcount != 1: raise HTTPException(409,'Work package task is no longer awaiting review')
         if decision=='APPROVE':
             _close_task_agent_grants(c,package['child_task_id'],'DONE',a['id'],stamp)
+            record_human_task_completion(c,pid,package['child_task_id'],a['id'],stamp,comment)
             c.execute("UPDATE agent_task_assignments SET status='COMPLETED',updated_at=? WHERE task_id=? AND status='ACCEPTED'",(stamp,package['child_task_id']))
         sync_work_package_parent(c,package['child_task_id'],a['id'],'work_package_review_'+decision.lower())
         eid=event(c,'task.work_package.reviewed',a['id'],package['child_task_id'],{
