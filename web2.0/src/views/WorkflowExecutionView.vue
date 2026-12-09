@@ -440,7 +440,7 @@ async function loadOlderEvents(){
     const page=await api<{items:RunEvent[];has_more:boolean;before_sequence:number|null}>(`/api/v1/projects/${projectId.value}/workflow-runs/${selected.value.id}/events?before_sequence=${selected.value.events_before_sequence}&limit=50`);
     selected.value={...selected.value,events:[...page.items,...selected.value.events],
       events_has_more:page.has_more,events_before_sequence:page.before_sequence};
-  }catch(e){showToast(e instanceof Error?e.message:'加载更早的执行事件失败','error');}
+  }catch(e){showToast(e instanceof Error?e.message:'加载后续执行事件失败','error');}
   finally{loadingOlderEvents.value=false;}
 }
 async function terminateRun(){
