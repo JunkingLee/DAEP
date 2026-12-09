@@ -35,6 +35,11 @@ interface WorkerInstance {
   id:string; project_id:string; name:string; status:'ACTIVE'|'DRAINING'|'OFFLINE'|'MAINTENANCE'|'REVOKED'; health?:'HEALTHY'|'STALE'|'UNKNOWN'|'ACTIVE'|'DRAINING'|'OFFLINE'|'MAINTENANCE'|'REVOKED';
   capabilities:string[]; max_concurrency:number; created_at:string; updated_at:string; last_seen_at:string|null;
 }
+interface WorkerMetrics {
+  days:number; generated_at:string; metric_scope:string;
+  totals:{total:number;succeeded:number;failed:number;success_rate:number;failure_rate:number;average_duration_seconds:number|null};
+  workers:Array<{worker_id:string;total:number;succeeded:number;failed:number;success_rate:number;failure_rate:number;average_duration_seconds:number|null;first_finished_at:string|null;last_finished_at:string|null}>;
+}
 interface RunDetail extends RunItem {
   workflow_snapshot:Array<Record<string,unknown>>;
   events:RunEvent[]; events_total:number; events_has_more:boolean; events_before_sequence:number|null;
@@ -72,6 +77,8 @@ const summary=ref({active:0,completed:0,cancelled:0,total:0,untracked_tasks:0,st
 const runs=ref<RunItem[]>([]);
 const executionQueue=ref<ExecutionQueue>({as_of:'',worker_max_concurrency:5,alert_summary:{LEASE_EXPIRED:0,EXECUTION_TIMEOUT:0,HEARTBEAT_STALE:0,QUEUE_WAIT_LONG:0,total:0},alerts:[],summary:{queued:0,leased:0,delayed:0,expired:0,paused:0,failed:0,cancelled:0,total:0,active_workers:0},workers:[],queued_items:[],paused_items:[]});
 const workerInstances=ref<WorkerInstance[]>([]);
+const workerMetricsDays=ref(30);
+const workerMetrics=ref<WorkerMetrics>({days:30,generated_at:'',metric_scope:'',totals:{total:0,succeeded:0,failed:0,success_rate:0,failure_rate:0,average_duration_seconds:null},workers:[]});
 const leaseRecoveries=ref<LeaseRecoveryItem[]>([]);
 const workerName=ref('');
 const workerConcurrency=ref(5);
@@ -161,7 +168,7 @@ async function load(){
     const interventionQs=new URLSearchParams({limit:'100',offset:'0'});
     if(interventionCategoryFilter.value)interventionQs.set('category',interventionCategoryFilter.value);
     if(stageFilter.value)interventionQs.set('stage_key',stageFilter.value);
-    const [queue,recovery,s,l,q,assignees,metrics,feedback,workers]=await Promise.all([
+    const [queue,recovery,s,l,q,assignees,metrics,feedback,workers,workerPerf]=await Promise.all([
       api<ExecutionQueue>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/queue?limit=10`),
       api<{items:LeaseRecoveryItem[]}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions/recovery?limit=50`).catch(()=>({items:[]})),
       api<typeof summary.value & {project_id:string}>(`/api/v1/projects/${projectId.value}/workflow-runs/summary`),
@@ -178,10 +185,11 @@ async function load(){
       canReviewInterventions.value
         ? api<{items:FeedbackItem[]}>(`/api/v1/projects/${projectId.value}/workflow-feedback-items`)
         : Promise.resolve({items:[]}),
-      api<{items:WorkerInstance[]}>(`/api/v1/projects/${projectId.value}/workflow-workers/list`).catch(()=>({items:[]}))
+      api<{items:WorkerInstance[]}>(`/api/v1/projects/${projectId.value}/workflow-workers/list`).catch(()=>({items:[]})),
+      api<WorkerMetrics>(`/api/v1/projects/${projectId.value}/workflow-workers/metrics?days=${workerMetricsDays.value}`).catch(()=>workerMetrics.value)
     ]);
     summary.value=s;executionQueue.value=queue;leaseRecoveries.value=recovery.items||[];runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
-    interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];workerInstances.value=workers.items||[];
+    interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];workerInstances.value=workers.items||[];workerMetrics.value=workerPerf;
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];}
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
   finally{loading.value=false;}
@@ -597,6 +605,29 @@ onMounted(load);
           <p class="mt-1 break-all font-mono text-[11px] select-all">{{newlyIssuedWorkerToken}}</p>
           <p class="mt-1 text-[10px] text-light-on-surface-variant">请复制到 Worker 的安全密钥管理系统。不要提交到代码仓库或日志。</p>
           <button class="mt-2 h-7 rounded border border-light-outline-variant px-2 text-[11px]" @click="newlyIssuedWorkerToken=''">已安全保存，关闭</button>
+        </div>
+        <div class="mb-3 rounded-lg bg-light-surface-container-low p-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div><p class="text-xs font-medium">Worker 执行效能</p><p class="text-[10px] text-light-on-surface-variant mt-1">仅统计 Worker 实际回报的成功/失败结果；每次重试作为独立执行尝试。</p></div>
+            <select v-model.number="workerMetricsDays" class="h-8 rounded border border-light-outline-variant bg-light-surface px-2 text-[11px]" @change="load">
+              <option :value="7">近 7 天</option><option :value="30">近 30 天</option><option :value="90">近 90 天</option>
+            </select>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 mt-3">
+            <div><p class="text-[10px] text-light-on-surface-variant">实际执行次数</p><p class="text-lg font-semibold tabular-nums">{{workerMetrics.totals.total}}</p></div>
+            <div><p class="text-[10px] text-light-on-surface-variant">成功</p><p class="text-lg font-semibold tabular-nums">{{workerMetrics.totals.succeeded}}</p></div>
+            <div><p class="text-[10px] text-light-on-surface-variant">失败</p><p class="text-lg font-semibold tabular-nums">{{workerMetrics.totals.failed}}</p></div>
+            <div><p class="text-[10px] text-light-on-surface-variant">成功率</p><p class="text-lg font-semibold tabular-nums">{{workerMetrics.totals.success_rate}}%</p></div>
+            <div><p class="text-[10px] text-light-on-surface-variant">平均耗时</p><p class="text-lg font-semibold tabular-nums">{{workerMetrics.totals.average_duration_seconds===null?'—':Math.round(workerMetrics.totals.average_duration_seconds)+'s'}}</p></div>
+          </div>
+          <div v-if="workerMetrics.workers.length" class="mt-3 space-y-2">
+            <div v-for="metric in workerMetrics.workers" :key="metric.worker_id" class="flex flex-wrap items-center justify-between gap-2 border-t border-light-outline-variant pt-2 text-[11px]">
+              <span class="font-medium">{{workerInstances.find(w=>w.id===metric.worker_id)?.name||metric.worker_id}}</span>
+              <span class="text-light-on-surface-variant">{{metric.total}} 次 · 成功率 {{metric.success_rate}}% · 失败 {{metric.failed}} · 平均 {{metric.average_duration_seconds===null?'—':Math.round(metric.average_duration_seconds)+'s'}}</span>
+            </div>
+          </div>
+          <p v-else class="mt-2 text-[11px] text-light-on-surface-variant">所选时间范围内暂无已完成的 Worker 执行结果。</p>
+          <p class="mt-2 text-[10px] text-light-on-surface-variant">平均耗时只使用 Worker 开始执行至回报结束的时间戳；未接入实际 Runtime 的计划记录不计入统计。</p>
         </div>
         <div v-if="!workerInstances.length" class="rounded-lg bg-light-surface-container-low p-3 text-xs text-light-on-surface-variant">当前项目尚未注册 Worker 实例。</div>
         <div v-else class="space-y-2">
