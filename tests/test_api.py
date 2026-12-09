@@ -208,6 +208,65 @@ def test_task_review_cannot_bypass_current_workflow_agent_artifact_acceptance():
     assert approved.json()['status'] == 'DONE'
 
 
+
+def test_orchestrated_agent_stage_exit_requires_success_and_human_approved_artifacts():
+    from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
+    from app.workflow_run_store import ensure_workflow_run_schema
+    from fastapi import HTTPException
+
+    pid, developer_id, _, tid = setup_project_task()
+    ensure_workflow_run_schema(main_module.conn)
+    ensure_workflow_agent_execution_schema(main_module.conn)
+    snapshot = [
+        {'key':'OPEN','name':'Agent 执行','order':1,'approval_role':'none',
+         'next_keys':['REVIEW'],'node_config':{'node_type':'AGENT'}},
+        {'key':'REVIEW','name':'人工审核','order':2,'approval_role':'reviewer',
+         'next_keys':['DONE']},
+        {'key':'DONE','name':'完成','order':3,'approval_role':'none','next_keys':[]},
+    ]
+    stamp = '2026-12-09T00:00:00+00:00'
+    with main_module.conn() as c:
+        project = c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
+        c.execute("""INSERT INTO workflow_runs
+            (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?)""",
+            ('wfr_orchestrator_gate',project['tenant_id'],pid,tid,'ACTIVE','OPEN',
+             json.dumps(snapshot,ensure_ascii=False),stamp,stamp))
+        c.execute("""INSERT INTO workflow_agent_executions
+            (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
+             initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
+             retry_delay_seconds,result_json,created_at,updated_at,worker_outcome)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ('wfexec_orchestrator_gate',project['tenant_id'],pid,tid,'wfr_orchestrator_gate',
+             'OPEN','engineering.default',developer_id,'orchestrator-gate','SUCCEEDED',
+             300,0,0,'{}',stamp,stamp,'SUCCEEDED'))
+        c.execute("""INSERT INTO workflow_agent_execution_artifacts
+            (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,
+             title,uri,metadata_json,review_status,created_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ('wfart_orchestrator_gate',project['tenant_id'],'wfexec_orchestrator_gate',
+             pid,tid,'delivery','test_report','Agent test report',
+             'https://example.invalid/orchestrator-report','{}','PENDING',stamp))
+
+        with pytest.raises(HTTPException) as blocked:
+            main_module.enforce_orchestrated_stage_exit(c,pid,tid,'REVIEW')
+        assert blocked.value.status_code == 409
+        assert blocked.value.detail['gate_key'] == 'WORKFLOW_ORCHESTRATION'
+        assert blocked.value.detail['orchestration']['decision'] == 'WAITING_FOR_HUMAN_ACCEPTANCE'
+
+        c.execute("UPDATE workflow_agent_execution_artifacts SET review_status='APPROVED' WHERE id=?",
+                  ('wfart_orchestrator_gate',))
+        ready = main_module.enforce_orchestrated_stage_exit(c,pid,tid,'REVIEW')
+        assert ready['decision'] == 'READY_FOR_NEXT_STAGE'
+        assert ready['next_stage_key'] == 'REVIEW'
+        assert ready['stage_advanced'] if 'stage_advanced' in ready else True
+
+        with pytest.raises(HTTPException) as wrong_target:
+            main_module.enforce_orchestrated_stage_exit(c,pid,tid,'DONE')
+        assert wrong_target.value.status_code == 409
+        assert wrong_target.value.detail['expected_target_stage'] == 'REVIEW'
+
+
 def test_agent_cannot_review_accept_or_close_and_disable_revokes_grants():
     from app.agent_identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
