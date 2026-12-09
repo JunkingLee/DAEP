@@ -36,6 +36,7 @@ interface AppState {
   me: UserProfile | null;
   activePage: NavPageId;
   searchQuery: string;
+  workflowExecutionTarget: {runId:string;executionId:string}|null;
   toast: { visible: boolean; message: string; tone: 'neutral' | 'error' | 'success' };
 
   projects: ProjectItem[];
@@ -122,6 +123,7 @@ export const appState = reactive<AppState>({
   me: null,
   activePage: 'overview',
   searchQuery: '',
+  workflowExecutionTarget: null,
   toast: { visible: false, message: '', tone: 'neutral' },
 
   projects: [],
