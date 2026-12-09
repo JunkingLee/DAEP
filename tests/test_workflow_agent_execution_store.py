@@ -125,6 +125,18 @@ def test_task_acceptance_gate_requires_worker_success_and_all_current_run_artifa
     assert task_execution_acceptance_blockers(
         c, tenant_id="tenant-a", project_id="project-a", task_id="task-a") == []
 
+    # Unknown or missing review states are not equivalent to human approval.
+    c.execute(
+        "UPDATE workflow_agent_execution_artifacts SET review_status='UNKNOWN' WHERE id='artifact-a'"
+    )
+    blockers = task_execution_acceptance_blockers(
+        c, tenant_id="tenant-a", project_id="project-a", task_id="task-a")
+    assert blockers[0]["reasons"] == ["ARTIFACT_REVIEW_STATUS_UNKNOWN"]
+    assert blockers[0]["unknown_review_artifact_ids"] == ["artifact-a"]
+    c.execute(
+        "UPDATE workflow_agent_execution_artifacts SET review_status='APPROVED' WHERE id='artifact-a'"
+    )
+
     # A historical execution from a closed Run must not block a reopened Task.
     c.execute("UPDATE workflow_runs SET status='COMPLETED' WHERE id='run-a'")
     c.execute(
