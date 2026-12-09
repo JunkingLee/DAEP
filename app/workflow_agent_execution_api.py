@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import Body, Header, HTTPException
 
-from app.workflow_agent_execution_store import list_execution_artifacts, _worker_event
+from app.workflow_agent_execution_store import list_execution_artifacts, _worker_event, _retry_artifact_lineage
 from app.tapd_integration import TapdApiError, TapdClient, TapdConfig
 
 
@@ -110,6 +110,7 @@ def _public_execution(row: dict, artifacts: Optional[list] = None) -> dict:
         "dispatch_pause_reason": row.get("dispatch_pause_reason"),
         "superseded_by_execution_id": row.get("superseded_by_execution_id"),
         "source_artifacts": row.get("source_artifacts") or [],
+        "lineage_chain": row.get("lineage_chain") or [],
         "artifacts": artifacts or [],
     }
 
@@ -974,7 +975,12 @@ def register_workflow_agent_execution_routes(
                 if isinstance(item, (str, int, float)) and str(item).strip()
             ]
             retry_feedback = []
+            retry_lineage = []
             if row["retry_of_execution_id"]:
+                retry_lineage = _retry_artifact_lineage(
+                    c, tenant_id=row["tenant_id"], project_id=row["project_id"],
+                    execution_id=row["retry_of_execution_id"],
+                )
                 rejected_rows = c.execute(
                     """SELECT id,artifact_key,artifact_type,title,uri,commit_sha,metadata_json,
                               review_comment,reviewed_by_member_id,reviewed_at
@@ -1007,7 +1013,7 @@ def register_workflow_agent_execution_routes(
                     execution_id, row["tenant_id"], worker_id,
                     "workflow.agent_execution.context_accessed",
                     json.dumps({"project_id": row["project_id"], "task_id": row["task_id"],
-                                "fields": ["project", "task", "requirement", "acceptance_criteria", "retry_feedback"]},
+                                "fields": ["project", "task", "requirement", "acceptance_criteria", "retry_feedback", "retry_lineage"]},
                                sort_keys=True, separators=(",", ":")),
                     stamp,
                 ),
@@ -1029,6 +1035,7 @@ def register_workflow_agent_execution_routes(
                     "stage_key": row["stage_key"], "profile_key": row["profile_key"],
                     "retry_of_execution_id": row["retry_of_execution_id"],
                     "retry_feedback": retry_feedback,
+                    "retry_lineage": retry_lineage,
                 },
             }
 
