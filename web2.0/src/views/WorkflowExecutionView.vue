@@ -959,7 +959,7 @@ async function loadMoreExecutionEvents(executionId:string){
   finally{loadingExecutionEvents.value={...loadingExecutionEvents.value,[executionId]:false};}
 }
 watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];taskHistoryExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
-let viewMounted=false;
+let viewReady=false;
 let consumingExecutionTarget=false;
 async function consumeExecutionTarget(target:{runId:string;executionId:string}|null){
   if(!target||consumingExecutionTarget)return;
@@ -976,14 +976,18 @@ async function consumeExecutionTarget(target:{runId:string;executionId:string}|n
       showToast('已打开对应 Workflow Run，但未找到目标 Execution；请检查执行记录是否已归档或被过滤。','error');
     }
     if(appState.workflowExecutionTarget===target)appState.workflowExecutionTarget=null;
-  }finally{consumingExecutionTarget=false;}
+  }finally{
+    consumingExecutionTarget=false;
+    const pending=appState.workflowExecutionTarget;
+    if(viewReady&&pending&&pending!==target)void consumeExecutionTarget(pending);
+  }
 }
 watch(()=>appState.workflowExecutionTarget,target=>{
-  if(viewMounted&&target)void consumeExecutionTarget(target);
+  if(viewReady&&target)void consumeExecutionTarget(target);
 });
 onMounted(async()=>{
-  viewMounted=true;
   await load();
+  viewReady=true;
   await consumeExecutionTarget(appState.workflowExecutionTarget);
 });
 </script>
