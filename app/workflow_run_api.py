@@ -68,6 +68,218 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                     "total":totals["total"] or 0,"untracked_tasks":untracked,
                     "stage_distribution":[dict(x) for x in stages]}
 
+
+    @app.get("/api/v1/projects/{project_id}/workflow-runs/observability")
+    def workflow_run_observability(
+        project_id: str, days: int = 30, authorization: str = Header(None)
+    ):
+        """Read-only stage duration, execution outcome, rework and configured SLA metrics."""
+        if days not in (7, 30, 90):
+            raise HTTPException(422, "days must be one of 7, 30, or 90")
+        with conn() as c:
+            _, tenant_id = project_context(c, project_id, authorization)
+            stamp = now()
+            try:
+                as_of = __import__("datetime").datetime.fromisoformat(
+                    str(stamp).replace("Z", "+00:00")
+                )
+                if as_of.tzinfo is None:
+                    as_of = as_of.replace(tzinfo=__import__("datetime").timezone.utc)
+            except (TypeError, ValueError):
+                as_of = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+            cutoff = (as_of - __import__("datetime").timedelta(days=days)).isoformat()
+            run_rows = c.execute(
+                """SELECT wr.id,wr.task_id,t.title AS task_title,wr.status,wr.current_stage_key,
+                          wr.workflow_snapshot_json,wr.started_at,wr.updated_at,wr.completed_at
+                   FROM workflow_runs wr JOIN tasks t ON t.id=wr.task_id
+                   WHERE wr.tenant_id=? AND wr.project_id=? AND wr.started_at>=?
+                   ORDER BY wr.started_at DESC,wr.id""",
+                (tenant_id, project_id, cutoff),
+            ).fetchall()
+            run_ids = [row["id"] for row in run_rows]
+            events_by_run = {run_id: [] for run_id in run_ids}
+            executions_by_run = {run_id: [] for run_id in run_ids}
+            if run_ids:
+                placeholders = ",".join("?" for _ in run_ids)
+                event_rows = c.execute(
+                    f"""SELECT workflow_run_id,event_type,to_stage_key,stage_snapshot_json,created_at,sequence_no
+                        FROM workflow_run_events
+                        WHERE tenant_id=? AND project_id=? AND workflow_run_id IN ({placeholders})
+                        ORDER BY workflow_run_id,sequence_no,id""",
+                    (tenant_id, project_id, *run_ids),
+                ).fetchall()
+                for event in event_rows:
+                    try:
+                        snapshot = json.loads(event["stage_snapshot_json"] or "{}")
+                    except (TypeError, ValueError):
+                        snapshot = {}
+                    events_by_run[event["workflow_run_id"]].append({
+                        "stage_key": event["to_stage_key"], "event_type": event["event_type"],
+                        "created_at": event["created_at"], "snapshot": snapshot,
+                    })
+                execution_rows = c.execute(
+                    f"""SELECT e.id,e.workflow_run_id,e.stage_key,e.worker_outcome,e.worker_finished_at,
+                               e.worker_started_at,e.retry_of_execution_id,e.superseded_by_execution_id,
+                               (SELECT COUNT(*) FROM workflow_agent_execution_artifacts a
+                                WHERE a.tenant_id=e.tenant_id AND a.execution_id=e.id) AS artifact_count,
+                               (SELECT COUNT(*) FROM workflow_agent_execution_artifacts a
+                                WHERE a.tenant_id=e.tenant_id AND a.execution_id=e.id
+                                  AND a.review_status='APPROVED') AS approved_artifact_count,
+                               (SELECT COUNT(*) FROM workflow_agent_execution_artifacts a
+                                WHERE a.tenant_id=e.tenant_id AND a.execution_id=e.id
+                                  AND a.review_status='REJECTED') AS rejected_artifact_count,
+                               (SELECT COUNT(*) FROM workflow_agent_execution_artifacts a
+                                WHERE a.tenant_id=e.tenant_id AND a.execution_id=e.id
+                                  AND a.review_status='PENDING') AS pending_artifact_count
+                        FROM workflow_agent_executions e
+                        WHERE e.tenant_id=? AND e.project_id=? AND e.workflow_run_id IN ({placeholders})""",
+                    (tenant_id, project_id, *run_ids),
+                ).fetchall()
+                for execution in execution_rows:
+                    executions_by_run[execution["workflow_run_id"]].append(dict(execution))
+
+        def parse_time(value):
+            if not value:
+                return None
+            try:
+                parsed = __import__("datetime").datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                return parsed.replace(tzinfo=__import__("datetime").timezone.utc) if parsed.tzinfo is None else parsed
+            except (TypeError, ValueError):
+                return None
+
+        stage_buckets = {}
+        run_durations = []
+        run_counts = {"ACTIVE": 0, "COMPLETED": 0, "CANCELLED": 0}
+        run_sla_breaches = 0
+        execution_totals = {"reported": 0, "succeeded": 0, "failed": 0,
+                            "rework_attempts": 0, "artifacts": 0,
+                            "approved_artifacts": 0, "rejected_artifacts": 0,
+                            "pending_artifacts": 0}
+        run_items = []
+        for run in run_rows:
+            status = run["status"]
+            run_counts[status] = run_counts.get(status, 0) + 1
+            started = parse_time(run["started_at"])
+            ended = parse_time(run["completed_at"]) if run["completed_at"] else (
+                as_of if status == "ACTIVE" else parse_time(run["updated_at"])
+            )
+            duration = max(0.0, (ended - started).total_seconds()) if started and ended else None
+            if status == "COMPLETED" and duration is not None:
+                run_durations.append(duration)
+            try:
+                snapshot = json.loads(run["workflow_snapshot_json"] or "[]")
+            except (TypeError, ValueError):
+                snapshot = []
+            stage_defs = {str(item.get("key")): item for item in snapshot if isinstance(item, dict)}
+            events = events_by_run.get(run["id"], [])
+            for index, event in enumerate(events):
+                stage_key = str(event["stage_key"] or "")
+                if not stage_key:
+                    continue
+                entered = parse_time(event["created_at"])
+                next_event = events[index + 1] if index + 1 < len(events) else None
+                exited = parse_time(next_event["created_at"]) if next_event else (
+                    as_of if status == "ACTIVE" and stage_key == run["current_stage_key"] else None
+                )
+                seconds = max(0.0, (exited - entered).total_seconds()) if entered and exited else None
+                definition = stage_defs.get(stage_key) or event["snapshot"] or {}
+                config = definition.get("node_config") if isinstance(definition, dict) else {}
+                config = config if isinstance(config, dict) else {}
+                timeout = config.get("timeout_seconds")
+                try:
+                    timeout = int(timeout) if timeout is not None else None
+                    if timeout is not None and timeout <= 0:
+                        timeout = None
+                except (TypeError, ValueError):
+                    timeout = None
+                bucket = stage_buckets.setdefault(stage_key, {
+                    "stage_key": stage_key, "stage_name": definition.get("name", stage_key),
+                    "entries": 0, "closed": 0, "active": 0, "duration_samples": [],
+                    "sla_timeout_seconds": timeout, "sla_breaches": 0, "sla_overdue_active": 0,
+                    "runs": set(),
+                })
+                bucket["entries"] += 1
+                bucket["runs"].add(run["id"])
+                if seconds is not None:
+                    bucket["closed"] += 1
+                    bucket["duration_samples"].append(seconds)
+                    if timeout is not None and seconds > timeout:
+                        bucket["sla_breaches"] += 1
+                        run_sla_breaches += 1
+                elif status == "ACTIVE" and stage_key == run["current_stage_key"]:
+                    bucket["active"] += 1
+                    if timeout is not None and entered and (as_of - entered).total_seconds() > timeout:
+                        bucket["sla_overdue_active"] += 1
+                        run_sla_breaches += 1
+            run_executions = executions_by_run.get(run["id"], [])
+            for execution in run_executions:
+                outcome = execution["worker_outcome"]
+                if outcome in ("SUCCEEDED", "FAILED") and execution["worker_finished_at"]:
+                    execution_totals["reported"] += 1
+                    execution_totals["succeeded" if outcome == "SUCCEEDED" else "failed"] += 1
+                if execution["retry_of_execution_id"]:
+                    execution_totals["rework_attempts"] += 1
+                for field, total_field in (
+                    ("artifact_count", "artifacts"),
+                    ("approved_artifact_count", "approved_artifacts"),
+                    ("rejected_artifact_count", "rejected_artifacts"),
+                    ("pending_artifact_count", "pending_artifacts"),
+                ):
+                    execution_totals[total_field] += int(execution[field] or 0)
+            run_items.append({
+                "workflow_run_id": run["id"], "task_id": run["task_id"],
+                "task_title": run["task_title"], "status": status,
+                "current_stage_key": run["current_stage_key"],
+                "started_at": run["started_at"], "completed_at": run["completed_at"],
+                "duration_seconds": round(duration, 1) if duration is not None else None,
+                "stage_event_count": len(events),
+            })
+
+        stage_metrics = []
+        for bucket in stage_buckets.values():
+            samples = bucket.pop("duration_samples")
+            run_set = bucket.pop("runs")
+            stage_metrics.append({
+                **bucket, "run_count": len(run_set),
+                "average_duration_seconds": round(sum(samples) / len(samples), 1) if samples else None,
+                "max_duration_seconds": round(max(samples), 1) if samples else None,
+                "sla_configured": bucket["sla_timeout_seconds"] is not None,
+            })
+        stage_metrics.sort(key=lambda item: (-item["entries"], item["stage_key"]))
+        completed = run_counts.get("COMPLETED", 0)
+        total = len(run_rows)
+        return {
+            "project_id": project_id, "days": days, "generated_at": as_of.isoformat(),
+            "scope": "Workflow Runs started within the selected window; stage durations are derived from immutable transition events",
+            "summary": {
+                "total_runs": total, "active_runs": run_counts.get("ACTIVE", 0),
+                "completed_runs": completed, "cancelled_runs": run_counts.get("CANCELLED", 0),
+                "completion_rate": round(completed / total * 100, 1) if total else 0.0,
+                "average_completed_run_duration_seconds": round(sum(run_durations) / len(run_durations), 1) if run_durations else None,
+                "configured_sla_breaches": run_sla_breaches,
+            },
+            "stage_metrics": stage_metrics,
+            "execution_metrics": {
+                **execution_totals,
+                "success_rate": round(execution_totals["succeeded"] / execution_totals["reported"] * 100, 1)
+                    if execution_totals["reported"] else 0.0,
+                "failure_rate": round(execution_totals["failed"] / execution_totals["reported"] * 100, 1)
+                    if execution_totals["reported"] else 0.0,
+                "rework_rate": round(execution_totals["rework_attempts"] / execution_totals["reported"] * 100, 1)
+                    if execution_totals["reported"] else 0.0,
+            },
+            "runs": run_items[:100],
+            "runs_truncated": len(run_items) > 100,
+            "read_only": True,
+            "metric_notes": [
+                "PLANNED、仅领取或没有 Worker 终态回报的执行不计入成功率和失败率。",
+                "每次返工执行按 retry_of_execution_id 单独计数；返工率分母为实际 Worker 终态回报次数。",
+                "交付物审核状态只统计记录数，不等同于 Task 或 Workflow Run 自动完成。",
+                "阶段 SLA 仅在该 Run 的不可变 Workflow 快照包含 node_config.timeout_seconds 时计算；未配置时不套用默认阈值。",
+                "当前阶段的耗时按查询时刻计算；历史阶段耗时由阶段进入事件至下一事件推导。",
+            ],
+        }
+
     @app.get("/api/v1/projects/{project_id}/workflow-runs/{run_id}")
     def get_workflow_run(project_id: str, run_id: str, authorization: str = Header(None)):
         with conn() as c:
