@@ -691,14 +691,22 @@ async function openRun(run:RunItem){
   const runId=run.id;
   loadingExecutions.value=true;
   try{
-    const [detail,executions,decision,runAudit]=await Promise.all([
+    const [detail,firstExecutions,decision,runAudit]=await Promise.all([
       api<RunDetail>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}`),
-      api<{items:AgentExecution[]}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions?workflow_run_id=${encodeURIComponent(runId)}&limit=50&offset=0`),
+      api<{items:AgentExecution[];total:number;has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions?workflow_run_id=${encodeURIComponent(runId)}&limit=100&offset=0`),
       api<Record<string,any>>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}/orchestration`),
       api<{items:AuditEvent[]}>(`/api/v1/projects/${projectId.value}/workflow-audit-events?workflow_run_id=${encodeURIComponent(runId)}&limit=100&offset=0`).catch(()=>({items:[]}))
     ]);
+    const allExecutions=[...(firstExecutions.items||[])];
+    let executionOffset=allExecutions.length;
+    while(firstExecutions.has_more){
+      const page=await api<{items:AgentExecution[];has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions?workflow_run_id=${encodeURIComponent(runId)}&limit=100&offset=${executionOffset}`);
+      allExecutions.push(...(page.items||[]));
+      executionOffset+=page.items?.length||0;
+      if(!page.has_more||!page.items?.length)break;
+    }
     selected.value=detail;
-    selectedExecutions.value=executions.items||[];
+    selectedExecutions.value=allExecutions;
     selectedRunAuditEvents.value=runAudit.items||[];
     executionEvents.value={};
     const eventResults=await Promise.all((executions.items||[]).map(async execution=>{
@@ -1377,9 +1385,18 @@ onMounted(load);
                 </div>
                 <p v-if="typeof execution.worker_result?.summary==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.worker_result.summary}}</p>
                 <p v-else-if="typeof execution.result?.message==='string'" class="text-xs text-light-on-surface-variant mt-1">{{execution.result.message}}</p>
-                <div v-if="execution.retry_of_execution_id||execution.superseded_by_execution_id" class="mt-2 text-[11px] text-light-on-surface-variant">
-                  <span v-if="execution.retry_of_execution_id">返工自执行：{{execution.retry_of_execution_id}}</span>
-                  <span v-if="execution.superseded_by_execution_id"> · 已由新执行 {{execution.superseded_by_execution_id}} 替代</span>
+                <div v-if="execution.retry_of_execution_id||execution.superseded_by_execution_id||selectedExecutions.some(item=>item.retry_of_execution_id===execution.id)" class="mt-3 rounded-md border border-light-outline-variant p-2">
+                  <p class="text-[11px] font-medium">Retry / Rework 执行链路</p>
+                  <div class="mt-1 flex flex-wrap items-center gap-1 text-[11px]">
+                    <span v-if="execution.retry_of_execution_id" class="rounded bg-light-surface-container px-2 py-1">上游：{{execution.retry_of_execution_id}}</span>
+                    <span v-else class="rounded bg-light-surface-container px-2 py-1">链路起点</span>
+                    <span class="text-light-primary font-medium">→ 当前 {{execution.id}}</span>
+                    <template v-for="child in selectedExecutions.filter(item=>item.retry_of_execution_id===execution.id)" :key="child.id">
+                      <span class="text-light-on-surface-variant">→</span>
+                      <span class="rounded bg-light-surface-container px-2 py-1">后续：{{child.id}}</span>
+                    </template>
+                  </div>
+                  <p class="mt-1 text-[10px] text-light-on-surface-variant">旧执行及其审核记录保留；新执行不会覆盖历史失败或驳回结论。</p>
                 </div>
                 <div v-if="(execution.artifacts?.some(a=>a.review_status==='REJECTED')||(execution.worker_outcome==='FAILED'&&(execution.attempt_count||0)>(execution.max_retries||0)))&&!execution.superseded_by_execution_id&&(isManager||isReviewer)" class="mt-3 rounded-md border border-light-error/30 p-3">
                   <p class="text-xs font-medium text-light-error">{{execution.worker_outcome==='FAILED'?'自动重试额度已耗尽，需要负责人决定是否重新执行':'存在被驳回的交付物，需要 Agent 返工'}}</p>
