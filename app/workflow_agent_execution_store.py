@@ -620,12 +620,25 @@ def create_retry_execution(c, *, tenant_id: str, project_id: str,
     if not source or source["superseded_by_execution_id"]:
         return None
     rejected = c.execute(
-        """SELECT id,artifact_key,title,review_comment
+        """SELECT id,artifact_key,artifact_type,title,review_comment,
+                  reviewed_by_member_id,reviewed_at
            FROM workflow_agent_execution_artifacts
            WHERE tenant_id=? AND execution_id=? AND review_status='REJECTED'
            ORDER BY created_at,id""",
         (tenant_id, execution_id),
     ).fetchall()
+    source_artifacts = [
+        {
+            "artifact_id": item["id"],
+            "artifact_key": item["artifact_key"],
+            "artifact_type": item["artifact_type"],
+            "title": item["title"],
+            "review_comment": item["review_comment"] or "",
+            "reviewed_by_member_id": item["reviewed_by_member_id"],
+            "reviewed_at": item["reviewed_at"],
+        }
+        for item in rejected
+    ]
     # Failed Worker attempts may be retried by an authorized human without artifacts.
     is_worker_failure = source["worker_outcome"] == "FAILED"
     if not rejected and not is_worker_failure:
@@ -662,16 +675,20 @@ def create_retry_execution(c, *, tenant_id: str, project_id: str,
     _event(c, execution_id, tenant_id, "workflow.agent_execution.retry_requested",
            actor_member_id,
            {"retry_execution_id": retry_id, "reason": reason,
-            "rejected_artifact_ids": [item["id"] for item in rejected]}, timestamp)
+            "rejected_artifact_ids": [item["id"] for item in rejected],
+            "source_artifacts": source_artifacts}, timestamp)
     _event(c, retry_id, tenant_id, "workflow.agent_execution.retry_created",
            actor_member_id,
            {"retry_of_execution_id": execution_id, "stage_key": source["stage_key"],
-            "reason": reason, "rejected_artifact_ids": [item["id"] for item in rejected]}, timestamp)
+            "reason": reason, "rejected_artifact_ids": [item["id"] for item in rejected],
+            "source_artifacts": source_artifacts}, timestamp)
     row = c.execute(
         "SELECT * FROM workflow_agent_executions WHERE tenant_id=? AND id=?",
         (tenant_id, retry_id),
     ).fetchone()
-    return dict(row)
+    result = dict(row)
+    result["source_artifacts"] = source_artifacts
+    return result
 
 
 def task_execution_acceptance_blockers(c, *, tenant_id: str, project_id: str,
