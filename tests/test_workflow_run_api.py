@@ -227,6 +227,13 @@ def test_workflow_orchestration_api_reports_agent_acceptance_and_next_node():
     register_workflow_run_routes(app, lambda: db, actor, require_project_access,
                                  lambda: "2026-12-07T02:00:00Z")
     route = app.routes[("GET","/api/v1/projects/{project_id}/workflow-runs/{run_id}/orchestration")]
+    db.execute("UPDATE workflow_runs SET workflow_snapshot_sha256=NULL WHERE id='run1'")
+    with pytest.raises(HTTPException) as unverified:
+        route("p1","run1",authorization="member")
+    assert unverified.value.status_code == 409
+    assert unverified.value.detail["code"] == "WORKFLOW_RUN_SNAPSHOT_UNVERIFIED"
+    db.execute("UPDATE workflow_runs SET workflow_snapshot_sha256=? WHERE id='run1'",
+               (workflow_snapshot_digest(json.dumps(snapshot)),))
     result = route("p1","run1",authorization="member")
     assert result["decision"] == "READY_FOR_NEXT_STAGE"
     assert result["current_node_type"] == "AGENT"
@@ -304,6 +311,13 @@ def test_workflow_advance_rechecks_decision_and_uses_governed_transition_adapter
         lambda: "2026-12-07T02:00:00Z", advance_task=advance_task,
     )
     route = app.routes[("POST","/api/v1/projects/{project_id}/workflow-runs/{run_id}/advance")]
+    db.execute("UPDATE workflow_runs SET workflow_snapshot_sha256=NULL WHERE id='run1'")
+    with pytest.raises(HTTPException) as unverified:
+        route("p1","run1",{"expected_current_stage_key":"IMPLEMENT"},authorization="member")
+    assert unverified.value.status_code == 409
+    assert unverified.value.detail["code"] == "WORKFLOW_RUN_SNAPSHOT_UNVERIFIED"
+    db.execute("UPDATE workflow_runs SET workflow_snapshot_sha256=? WHERE id='run1'",
+               (workflow_snapshot_digest(json.dumps(snapshot)),))
     result = route("p1","run1",{"expected_current_stage_key":"IMPLEMENT"},authorization="member")
     assert result["status"] == "ADVANCED"
     assert result["from_stage_key"] == "IMPLEMENT"
