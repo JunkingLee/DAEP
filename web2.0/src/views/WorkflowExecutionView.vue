@@ -78,6 +78,7 @@ interface WorkflowQuality {
   metric_notes:string[];
 }
 interface RunDetail extends RunItem {
+  parent_run_id?:string|null; restart_reason?:string|null;
   workflow_snapshot:Array<Record<string,unknown>>;
   events:RunEvent[]; events_total:number; events_has_more:boolean; events_before_sequence:number|null;
 }
@@ -224,6 +225,9 @@ const loadingMoreRuns=ref(false);
 const loadingOlderEvents=ref(false);
 const terminationReason=ref('');
 const terminating=ref(false);
+const restartReason=ref('');
+const restarting=ref(false);
+const restartIdempotencyKey=ref('');
 const artifactReviewComment=ref('');
 const reviewingArtifactId=ref('');
 const retryingExecutionId=ref('');
@@ -478,7 +482,7 @@ async function loadAudit(){
 }
 function auditEventLabel(event:AuditEvent){
   const labels:Record<string,string>={
-    RUN_STARTED:'Workflow Run 已启动',RUN_BASELINED:'历史 Run 已纳入追踪',STAGE_TRANSITIONED:'Workflow 阶段迁移',RUN_TERMINATED:'Workflow Run 已人工终止',
+    RUN_STARTED:'Workflow Run 已启动',RUN_BASELINED:'历史 Run 已纳入追踪',RUN_RESTARTED:'Workflow Run 已重新启动',STAGE_TRANSITIONED:'Workflow 阶段迁移',RUN_TERMINATED:'Workflow Run 已人工终止',
     TOKEN_ROTATED:'Worker Token 已轮换',REVOKED:'Worker 凭证已撤销',
     MAINTENANCE_ENABLED:'进入维护模式',MAINTENANCE_DISABLED:'退出维护模式',
     DRAINED:'Worker 已进入排空',RESUMED:'Worker 已恢复',
@@ -602,6 +606,28 @@ async function terminateRun(){
     if(item)await openRun(item);
   }catch(e){showToast(e instanceof Error?e.message:'终止 Workflow Run 失败','error');}
   finally{terminating.value=false;}
+}
+async function restartRun(){
+  if(!projectId.value||!selected.value||selected.value.status==='ACTIVE'||!isManager.value||restarting.value)return;
+  const reason=restartReason.value.trim();
+  if(!reason){showToast('请填写重新执行原因','error');return;}
+  if(!restartIdempotencyKey.value){
+    restartIdempotencyKey.value=globalThis.crypto?.randomUUID?.()||('restart-'+selected.value.id+'-'+Date.now());
+  }
+  restarting.value=true;
+  try{
+    const result=await api<{id:string;status:string;created:boolean;idempotent_replay:boolean}>(
+      `/api/v1/projects/${projectId.value}/workflow-runs/${selected.value.id}/restart`,
+      {method:'POST',body:JSON.stringify({reason,idempotency_key:restartIdempotencyKey.value})}
+    );
+    restartReason.value='';
+    restartIdempotencyKey.value='';
+    showToast(result.created?'已创建新的 Workflow Run，原执行轨迹完整保留':'已恢复此前创建的重启 Run','success');
+    await load();
+    const item=runs.value.find(run=>run.id===result.id);
+    if(item)await openRun(item);
+  }catch(e){showToast(e instanceof Error?e.message:'重新启动 Workflow Run 失败，请检查执行实例状态后重试','error');}
+  finally{restarting.value=false;}
 }
 async function reviewAgentArtifact(execution:AgentExecution,artifact:Record<string,unknown>,decision:'APPROVE'|'REJECT'){
   if(!projectId.value||reviewingArtifactId.value)return;
@@ -958,7 +984,7 @@ async function loadMoreExecutionEvents(executionId:string){
   }catch(e){showToast(e instanceof Error?e.message:'加载后续执行事件失败','error');}
   finally{loadingExecutionEvents.value={...loadingExecutionEvents.value,[executionId]:false};}
 }
-watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{selected.value=null;selectedExecutions.value=[];taskHistoryExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
+watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{restartReason.value='';restartIdempotencyKey.value='';selected.value=null;selectedExecutions.value=[];taskHistoryExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
 let viewReady=false;
 let consumingExecutionTarget=false;
 async function consumeExecutionTarget(target:{runId:string;executionId:string}|null){
@@ -1572,6 +1598,13 @@ onMounted(async()=>{
       <section class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4 min-h-64">
         <template v-if="selected">
           <div class="flex items-start justify-between gap-3"><div><p class="text-xs text-light-on-surface-variant">执行轨迹</p><h2 class="font-semibold mt-1">{{selected.task_title}}</h2><p class="text-xs text-light-on-surface-variant mt-1">Run {{selected.id}}</p></div><span class="text-xs text-light-primary">{{selectedStageName()}}</span></div>
+          <div v-if="selected.status!=='ACTIVE'&&isManager" class="mt-4 rounded-lg border border-light-outline-variant p-3">
+            <p class="text-sm font-medium">重新执行 Workflow</p>
+            <p class="text-xs text-light-on-surface-variant mt-1">创建全新的 Run，从原始快照首阶段开始；旧 Run 和审计事件不会被重置。需要填写原因。</p>
+            <p v-if="selected.parent_run_id" class="mt-2 text-[11px] text-light-on-surface-variant">父级 Run：{{selected.parent_run_id}}</p>
+            <textarea v-model="restartReason" rows="2" maxlength="1000" placeholder="填写重新执行原因（必填）" class="mt-3 w-full rounded-lg border border-light-outline-variant bg-transparent p-2 text-sm"></textarea>
+            <div class="mt-2 flex justify-end"><button class="h-9 px-3 rounded bg-light-primary text-white text-sm disabled:opacity-50" :disabled="restarting||!restartReason.trim()" @click="restartRun">{{restarting?'正在创建新 Run…':'创建新的 Workflow Run'}}</button></div>
+          </div>
           <div v-if="selected.status==='ACTIVE'&&isManager" class="mt-4 rounded-lg border border-light-outline-variant p-3">
             <p class="text-sm font-medium">人工终止执行</p>
             <p class="text-xs text-light-on-surface-variant mt-1">仅结束当前 Workflow Run，不会修改 Task 状态。终止原因将写入不可变执行轨迹。</p>
