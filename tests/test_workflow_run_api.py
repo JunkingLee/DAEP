@@ -870,7 +870,16 @@ def test_workflow_run_restart_realigns_task_to_new_run_stage():
         CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
         CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL);
         CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL,status TEXT NOT NULL,progress INTEGER NOT NULL,updated_at TEXT);
-        CREATE TABLE events(id TEXT,event_type TEXT,actor_member_id TEXT,task_id TEXT,payload TEXT,created_at TEXT);
+        CREATE TABLE events(
+            id TEXT PRIMARY KEY,event_type TEXT NOT NULL,actor_member_id TEXT,task_id TEXT,
+            payload TEXT NOT NULL,created_at TEXT NOT NULL,tenant_id TEXT NOT NULL DEFAULT 'tenant-default'
+        );
+        CREATE TABLE task_work_packages(
+            id TEXT PRIMARY KEY,parent_task_id TEXT NOT NULL,child_task_id TEXT NOT NULL UNIQUE,
+            project_id TEXT NOT NULL,tenant_id TEXT NOT NULL,assignee_member_id TEXT NOT NULL,
+            agent_name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'ACTIVE',
+            created_at TEXT NOT NULL,updated_at TEXT NOT NULL
+        );
         INSERT INTO projects VALUES('p1','tenant-a');
         INSERT INTO requirements VALUES('req1','p1','Requirement');
         INSERT INTO tasks VALUES('task1','req1','Task','DONE',100,'2026-12-07T00:00:00Z');
