@@ -1101,8 +1101,9 @@ def test_workflow_run_sdlc_trace_links_requirement_work_package_execution_and_re
     reverse=reverse_trace("p1","artifact1",authorization="member")
     assert reverse["artifact"]["id"]=="artifact1"
     assert reverse["requirement"]["id"]=="req1"
-    assert reverse["workflow_run_ids"]==["run1"]
-    assert reverse["workflow_traces"][0]["workflow_run"]["id"]=="run1"
+# Artifact belongs to the Task, so reverse trace includes all runs for that Task.
+    assert reverse["workflow_run_ids"]==["run1","run2"]
+    assert [item["workflow_run"]["id"] for item in reverse["workflow_traces"]]==["run1","run2"]
     assert result["task_events"][0]["payload"]["artifact_id"]=="artifact1"
     current["tenant_id"]="tenant-b"
     with pytest.raises(HTTPException) as exc:
