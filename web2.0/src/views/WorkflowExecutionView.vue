@@ -84,6 +84,14 @@ interface WorkflowQuality {
   };
   metric_notes:string[];
 }
+interface SdlcTrace {
+  requirement:{id:string;title:string;description:string};
+  task:{id:string;title:string;status:string;progress:number};
+  workflow_run:{id:string;status:string;current_stage_key:string;parent_run_id:string|null};
+  work_packages:Array<{id:string;parent_task_id:string;child_task_id:string;status:string;agent_name:string;correlation_id:string;child_task_title:string;child_task_status:string}>;
+  executions:Array<{id:string;stage_key:string;profile_key:string|null;status:string;worker_outcome:string|null;retry_of_execution_id:string|null;superseded_by_execution_id:string|null;artifacts:Array<{id:string;title:string;review_status:string;reviewed_by_member_id:string|null;reviewed_at:string|null;review_comment:string|null}>}>;
+  artifacts:Array<{artifact_id:string;artifact_version_id:string|null;version_number:number|null;review_status:string|null;reviewed_by_member_id:string|null;reviewed_at:string|null;work_package_id:string|null;uri:string;commit_sha:string|null}>;
+}
 interface RunDetail extends RunItem {
   parent_run_id?:string|null; restart_reason?:string|null;
   child_runs?:Array<{id:string;status:'ACTIVE'|'COMPLETED'|'CANCELLED';current_stage_key:string;started_at:string;updated_at:string;completed_at:string|null;restart_reason:string|null}>;
@@ -245,6 +253,8 @@ const dispatchingExecutionId=ref('');
 const interventionReason=ref('');
 const advancingWorkflow=ref(false);
 const selected=ref<RunDetail|null>(null);
+const sdlcTrace=ref<SdlcTrace|null>(null);
+const sdlcTraceLoading=ref(false);
 const selectedExecutions=ref<AgentExecution[]>([]);
 const highlightedExecutionId=ref('');
 const taskHistoryExecutions=ref<AgentExecution[]>([]);
@@ -916,11 +926,13 @@ async function openRun(run:RunItem){
   const runId=run.id;
   loadingExecutions.value=true;
   try{
-    const [detail,firstExecutions,decision,runAudit]=await Promise.all([
+    sdlcTraceLoading.value=true;
+    const [detail,firstExecutions,decision,runAudit,trace]=await Promise.all([
       api<RunDetail>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}`),
       api<{items:AgentExecution[];total:number;has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions?workflow_run_id=${encodeURIComponent(runId)}&limit=100&offset=0`),
       api<Record<string,any>>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}/orchestration`),
-      api<{items:AuditEvent[];total?:number}>(`/api/v1/projects/${projectId.value}/workflow-audit-events?workflow_run_id=${encodeURIComponent(runId)}&limit=100&offset=0`).catch(()=>({items:[],total:0}))
+      api<{items:AuditEvent[];total?:number}>(`/api/v1/projects/${projectId.value}/workflow-audit-events?workflow_run_id=${encodeURIComponent(runId)}&limit=100&offset=0`).catch(()=>({items:[],total:0})),
+      api<SdlcTrace>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}/trace`).catch(()=>null)
     ]);
     const allExecutions=[...(firstExecutions.items||[])];
     let executionOffset=allExecutions.length;
@@ -931,6 +943,8 @@ async function openRun(run:RunItem){
       if(!page.has_more||!page.items?.length)break;
     }
     selected.value=detail;
+    sdlcTrace.value=trace;
+    sdlcTraceLoading.value=false;
     selectedExecutions.value=allExecutions;
     taskHistoryExecutions.value=[];
     loadingTaskHistory.value=true;
@@ -998,7 +1012,7 @@ async function loadMoreExecutionEvents(executionId:string){
   }catch(e){showToast(e instanceof Error?e.message:'加载后续执行事件失败','error');}
   finally{loadingExecutionEvents.value={...loadingExecutionEvents.value,[executionId]:false};}
 }
-watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{restartReason.value='';restartIdempotencyKey.value='';selected.value=null;selectedExecutions.value=[];taskHistoryExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
+watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{restartReason.value='';restartIdempotencyKey.value='';selected.value=null;sdlcTrace.value=null;sdlcTraceLoading.value=false;selectedExecutions.value=[];taskHistoryExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
 let viewReady=false;
 let consumingExecutionTarget=false;
 async function consumeExecutionTarget(target:{runId:string;executionId:string}|null){
@@ -1632,6 +1646,38 @@ onMounted(async()=>{
             <p class="text-xs text-light-on-surface-variant mt-1">仅结束当前 Workflow Run，不会修改 Task 状态。终止原因将写入不可变执行轨迹。</p>
             <textarea v-model="terminationReason" rows="2" maxlength="1000" placeholder="填写终止原因（必填）" class="mt-3 w-full rounded-lg border border-light-outline-variant bg-transparent p-2 text-sm"></textarea>
             <div class="mt-2 flex justify-end"><button class="h-9 px-3 rounded bg-light-error text-white text-sm disabled:opacity-50" :disabled="terminating||!terminationReason.trim()" @click="terminateRun">{{terminating?'正在终止…':'确认终止 Run'}}</button></div>
+          </div>
+          <div class="mt-5 rounded-lg border border-light-outline-variant p-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div><h3 class="text-sm font-semibold">SDLC 全链路追溯</h3><p class="mt-1 text-[10px] text-light-on-surface-variant">需求 → Task → Work Package → Agent Execution → Artifact → 人工审核</p></div>
+              <span class="text-[10px] text-light-on-surface-variant">{{sdlcTraceLoading?'加载中…':sdlcTrace?'已关联':'暂无追溯数据'}}</span>
+            </div>
+            <div v-if="sdlcTrace" class="mt-3 space-y-2">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">正式需求</p><p class="text-xs font-medium">{{sdlcTrace.requirement.title}}</p><p class="text-[10px] text-light-on-surface-variant break-all">{{sdlcTrace.requirement.id}}</p></div>
+                <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">Task</p><p class="text-xs font-medium">{{sdlcTrace.task.title}} · {{sdlcTrace.task.status}} · {{sdlcTrace.task.progress}}%</p><p class="text-[10px] text-light-on-surface-variant break-all">{{sdlcTrace.task.id}}</p></div>
+              </div>
+              <div v-if="sdlcTrace.work_packages.length" class="rounded-md bg-light-surface-container-low p-2">
+                <p class="text-[11px] font-medium">Work Package（{{sdlcTrace.work_packages.length}}）</p>
+                <div v-for="wp in sdlcTrace.work_packages" :key="wp.id" class="mt-2 border-t border-light-outline-variant pt-2">
+                  <p class="text-[11px]">{{wp.child_task_title}} · {{wp.status}} · {{wp.child_task_status}}</p>
+                  <p class="text-[10px] text-light-on-surface-variant break-all">WP {{wp.id}} · Correlation {{wp.correlation_id||'—'}} · Child Task {{wp.child_task_id}}</p>
+                </div>
+              </div>
+              <div class="rounded-md bg-light-surface-container-low p-2">
+                <p class="text-[11px] font-medium">Agent Execution（{{sdlcTrace.executions.length}}）</p>
+                <div v-for="execution in sdlcTrace.executions" :key="execution.id" class="mt-2 border-t border-light-outline-variant pt-2">
+                  <p class="text-[11px] font-medium">{{execution.profile_key||'Agent'}} · {{execution.stage_key}} · {{execution.worker_outcome||execution.status}}</p>
+                  <p class="text-[10px] text-light-on-surface-variant break-all">Execution {{execution.id}} · 返工来源 {{execution.retry_of_execution_id||'—'}}{{execution.superseded_by_execution_id?' · 已被后续执行替代':''}}</p>
+                  <div v-for="artifact in execution.artifacts" :key="artifact.id" class="mt-1 pl-2 text-[10px] text-light-on-surface-variant">
+                    <p>{{artifact.title||artifact.id}} · {{artifact.review_status}} · 审核人 {{artifact.reviewed_by_member_id||'—'}} · {{artifact.reviewed_at?formatTime(artifact.reviewed_at):'未审核'}}</p>
+                    <p v-if="artifact.review_comment">审核意见：{{artifact.review_comment}}</p>
+                  </div>
+                </div>
+              </div>
+              <p class="text-[10px] text-light-on-surface-variant">当前 Task 正式 Artifact 版本：{{sdlcTrace.artifacts.length}} 条；历史审核记录以版本和事件为准。</p>
+            </div>
+            <p v-else-if="!sdlcTraceLoading" class="mt-2 text-[11px] text-light-on-surface-variant">无法读取链路详情；原有阶段时间线和执行列表仍可独立使用。</p>
           </div>
           <div class="mt-5 space-y-0">
             <div v-if="selected.events_has_more" class="pb-4">
