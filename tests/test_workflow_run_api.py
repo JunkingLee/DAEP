@@ -180,7 +180,11 @@ def test_workflow_run_restart_creates_new_lineage_and_is_idempotent():
     db.executescript("""
         CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
         CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL);
-        CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL);
+        CREATE TABLE tasks(
+            id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL,
+            description TEXT,status TEXT NOT NULL DEFAULT 'READY',
+            progress INTEGER NOT NULL DEFAULT 0,created_at TEXT,updated_at TEXT
+        );
         INSERT INTO projects VALUES('p1','tenant-a');
         INSERT INTO requirements VALUES('req1','p1','Requirement');
         INSERT INTO tasks VALUES('task1','req1','Task');

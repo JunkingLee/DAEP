@@ -5411,6 +5411,8 @@ register_workflow_run_routes(
     app, conn, actor, require_project_access, now,
     advance_task=lambda c, tid, target, member_id, comment: transition_task_workflow(
         c, tid, target, member_id, comment),
+    sync_work_package_parent=lambda c, tid, member_id, trigger: sync_work_package_parent(
+        c, tid, member_id, trigger),
 )
 from app.requirement_analysis_api import register_requirement_analysis_routes
 register_requirement_analysis_routes(app, conn, actor, require_project_access, event, now)

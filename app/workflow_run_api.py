@@ -5,7 +5,7 @@ from app.workflow_run_store import workflow_snapshot_digest
 from fastapi import Header, HTTPException
 
 
-def register_workflow_run_routes(app, conn, actor, require_project_access, now, advance_task=None):
+def register_workflow_run_routes(app, conn, actor, require_project_access, now, advance_task=None, sync_work_package_parent=None):
     def snapshot_integrity(snapshot_json, expected_digest):
         if not expected_digest:
             return {"status": "UNVERIFIED", "algorithm": "SHA-256"}
@@ -1010,6 +1010,8 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             # Reset progress because prior delivery evidence belongs to the parent attempt.
             c.execute("""UPDATE tasks SET status=?,progress=?,updated_at=?
                 WHERE id=?""", (stage_key, 0, stamp, parent["task_id"]))
+            if sync_work_package_parent:
+                sync_work_package_parent(c, parent["task_id"], current.get("id"), "workflow_run_restarted")
             c.execute("""INSERT INTO events
                 (id,event_type,actor_member_id,task_id,payload,created_at)
                 VALUES(?,?,?,?,?,?)""",
