@@ -2786,7 +2786,7 @@ def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
     eid=event(c,'task.workflow.transitioned',actor_member_id,tid,{'from_status':task['status'],'to_status':target_stage,'comment':comment})
     from app.workflow_run_store import record_workflow_transition
     project_row=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
-    active_run=c.execute("""SELECT workflow_snapshot_json FROM workflow_runs
+    active_run=c.execute("""SELECT id,current_stage_key,workflow_snapshot_json FROM workflow_runs
         WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
         ORDER BY started_at DESC LIMIT 1""",
         (project_row['tenant_id'],pid,tid)).fetchone()
@@ -2794,13 +2794,22 @@ def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
     if active_run:
         try:
             snapshot=json.loads(active_run['workflow_snapshot_json'] or '[]')
-            if isinstance(snapshot,list):
-                workflow_stages=snapshot
         except (TypeError,ValueError):
-            workflow_stages=[]
-    # Preserve the Run's immutable stage definitions; only legacy Tasks without
-    # a Run are initialized from the project's current Workflow configuration.
-    if not workflow_stages:
+            raise HTTPException(409,detail={'message':'Active Workflow Run snapshot is invalid; refusing to use mutable project configuration','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':active_run['id']})
+        if not isinstance(snapshot,list) or not snapshot or any(not isinstance(item,dict) or not item.get('key') for item in snapshot):
+            raise HTTPException(409,detail={'message':'Active Workflow Run snapshot must be a non-empty list of keyed stages','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':active_run['id']})
+        keys=[str(item['key']).upper() for item in snapshot]
+        if len(keys)!=len(set(keys)):
+            raise HTTPException(409,detail={'message':'Active Workflow Run snapshot contains duplicate stage keys','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':active_run['id']})
+        current_key=str(active_run['current_stage_key'] or '').upper()
+        if current_key not in keys:
+            raise HTTPException(409,detail={'message':'Active Workflow Run current stage is absent from its snapshot','gate_key':'WORKFLOW_RUN_STAGE_MISMATCH','workflow_run_id':active_run['id'],'workflow_run_stage':current_key})
+        task_key=str(task['status'] or '').upper()
+        if not (task_key==current_key or (task_key=='READY' and current_key in ('OPEN','READY'))):
+            raise HTTPException(409,detail={'message':'Task status and active Workflow Run stage are inconsistent','gate_key':'WORKFLOW_RUN_STAGE_MISMATCH','workflow_run_id':active_run['id'],'task_status':task_key,'workflow_run_stage':current_key})
+        workflow_stages=snapshot
+    else:
+        # Preserve legacy behavior only for Tasks that do not yet own a Run.
         workflow_stages=project_workflow_config(c,pid).get('stages',[])
     record_workflow_transition(
         c,tenant_id=project_row['tenant_id'],project_id=pid,task_id=tid,
