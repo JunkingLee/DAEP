@@ -2848,6 +2848,12 @@ def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
     # Pin every transition gate to the ACTIVE Run snapshot, never mutable project config.
     workflow_stages=active_workflow_run_stages(c,pid,tid,task['status'])
     if workflow_stages is None: workflow_stages=project_workflow_config(c,pid).get('stages',[])
+    project_row=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
+    active_run=c.execute("""SELECT current_stage_key FROM workflow_runs
+        WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
+        ORDER BY started_at DESC LIMIT 1""",(project_row['tenant_id'],pid,tid)).fetchone()
+    if active_run:
+        enforce_workflow_exit(c,pid,active_run['current_stage_key'],actor_member_id,workflow_stages)
     enforce_orchestrated_stage_exit(c,pid,tid,target_stage)
     enforce_workflow_transition(c,pid,task['status'],target_stage,workflow_stages)
     enforce_workflow_stage(c,pid,target_stage,actor_member_id,tid,workflow_stages)

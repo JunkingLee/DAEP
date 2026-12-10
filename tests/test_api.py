@@ -6686,7 +6686,7 @@ def test_active_workflow_run_snapshot_remains_authoritative_after_project_config
         {'key':'DONE','name':'Done','order':4,'approval_role':'none','next_keys':[]},
     ]
     changed_project_config = [
-        {'key':'OPEN','name':'Open','order':1,'approval_role':'none',
+        {'key':'OPEN','name':'Open','order':1,'approval_role':'reviewer',
          'next_keys':['PROJECT_NEXT'],'node_config':{'node_type':'MANUAL'}},
         {'key':'PROJECT_NEXT','name':'Project next','order':2,'approval_role':'none',
          'next_keys':['REVIEW'],'node_config':{'node_type':'MANUAL'}},
