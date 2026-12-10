@@ -1,0 +1,154 @@
+# DAEP 本地开发与验证手册
+
+> 适用分支：`release/1.0.0-rc9`。本文用于开发机启动和功能验证，不是生产部署指南。
+
+## 1. 环境要求
+
+- Docker Desktop（或 Docker Engine）及 Docker Compose v2。
+- Git。
+- 推荐至少 4 核 CPU、8 GB 可用内存和 10 GB 可用磁盘空间。
+- 默认使用 PostgreSQL 17 容器；首次构建需要联网下载基础镜像和 npm / Python 依赖。
+
+本地验证不需要配置 OIDC、TAPD、GitLab 或外部 Agent Runtime。DAEP 的外部 Agent Runtime 默认不启用；TAPD / GitLab 集成也不属于本轮本地启动前置条件。
+
+## 2. 获取代码
+
+```bash
+git clone https://github.com/JunkingLee/DAEP.git
+cd DAEP
+git checkout release/1.0.0-rc9
+git pull --ff-only
+```
+
+确认当前分支：
+
+```bash
+git branch --show-current
+git log -1 --oneline
+```
+
+## 3. 配置本地环境
+
+```bash
+cp .env.example .env
+```
+
+编辑 `.env`，至少替换以下变量：
+
+| 变量 | 用途 | 要求 |
+|---|---|---|
+| `DAEP_ADMIN_TOKEN` | 平台管理员初始化凭据 | 独立随机字符串，至少 32 字符 |
+| `DAEP_WORKER_TOKEN` | Worker 服务凭据 | 独立随机字符串，至少 32 字符，不能与 Admin Token 相同 |
+| `DAEP_POSTGRES_PASSWORD` | 本地 PostgreSQL 密码 | 独立随机密码 |
+
+本地 RC8 Compose 会将同一个本地数据库账号用于应用的常规连接和特权操作连接，以降低开发环境配置复杂度。这只适用于本地验证；生产部署必须使用 `compose.production.yaml` 的独立数据库角色和密码。
+
+以下配置在本地验证时可以保持未配置：OIDC、Broker Webhook、TAPD、GitLab、`DAEP_AGENT_RUNTIME_URL`、`DAEP_AGENT_RUNTIME_TOKEN`。不要把真实生产凭据提交到 Git。
+
+## 4. 检查并启动
+
+```bash
+docker compose -f docker-compose.rc8.yaml config
+docker compose -f docker-compose.rc8.yaml up --build -d
+```
+
+首次构建可能需要数分钟。查看容器状态：
+
+```bash
+docker compose -f docker-compose.rc8.yaml ps
+docker compose -f docker-compose.rc8.yaml logs --tail=200 daep-api
+```
+
+等待 `postgres` 和 `daep-api` 变为 healthy。API 容器启动时会执行 SQLite/核心 schema bootstrap 和 `alembic upgrade head`。
+
+## 5. 打开系统
+
+| 地址 | 用途 |
+|---|---|
+| `http://localhost:8000/v2/` | 新版 DAEP Web 2.0（本项目主要验证入口） |
+| `http://localhost:8000/` | 旧版兼容 Dashboard |
+| `http://localhost:8000/docs` | FastAPI Swagger 文档 |
+| `http://localhost:8000/health` | API 健康状态 |
+| `http://localhost:8000/readyz` | API 与数据库就绪状态 |
+
+快速检查：
+
+```bash
+curl -fsS http://localhost:8000/health
+curl -fsS http://localhost:8000/readyz
+curl -fsSI http://localhost:8000/v2/
+```
+
+预期：`/health` 返回 `status=ok`，`/readyz` 返回 `status=ready`，`/v2/` 返回 HTTP 200。
+
+## 6. 可选后台 Worker
+
+仅当你要验证 Outbox 投递、Worker 队列或 Agent Execution Worker 时，再启动 broker profile：
+
+```bash
+docker compose -f docker-compose.rc8.yaml --profile broker up --build -d
+docker compose -f docker-compose.rc8.yaml logs -f daep-worker
+```
+
+注意：启动 Worker 不代表真实外部 Agent Runtime 已接入。没有配置并验证外部 Runtime 时，不能将 Worker 在线等同于 Agent 已执行任务。
+
+## 7. 建议的本地验证顺序
+
+1. 登录与会话：确认页面加载、登录、刷新后会话恢复和退出。
+2. 项目基础：创建项目、切换项目、查看成员和角色权限。
+3. 需求与任务：创建需求、验收标准、任务及任务分配。
+4. Workflow：载入内置模板、检查阶段与分支、保存项目 Workflow。
+5. 执行中心：创建 Workflow Run，检查阶段轨迹和 Execution 列表。
+6. Agent 执行：先验证执行计划 / Dry Run；只有配置了可信外部 Runtime 后才验证真实调用。
+7. Artifact：提交交付物，确认人工审核、批准和驳回行为。
+8. 返工 Loop：驳回 Artifact，确认生成返工 Execution、回到目标阶段，再次执行和审核。
+9. 审计追溯：检查阶段迁移事件、审核记录、返工来源和操作人。
+
+业务规则：Agent 不得自我审批；Worker 回报成功不等于 Artifact 已批准；只读 Orchestrator 决策不会推进阶段；人工验收和最终关闭仍由授权成员完成。
+
+## 8. 常见操作
+
+查看所有服务日志：
+
+```bash
+docker compose -f docker-compose.rc8.yaml logs -f
+```
+
+停止服务但保留数据库数据：
+
+```bash
+docker compose -f docker-compose.rc8.yaml down
+```
+
+重新构建并启动：
+
+```bash
+docker compose -f docker-compose.rc8.yaml up --build -d
+```
+
+**危险操作：** 删除本地数据库卷会清空所有本地测试数据。只有确认不再需要这些数据时才执行：
+
+```bash
+docker compose -f docker-compose.rc8.yaml down -v
+```
+
+## 9. 故障排查
+
+- `DAEP_ADMIN_TOKEN` / `DAEP_WORKER_TOKEN` 缺失：检查 `.env` 文件是否位于仓库根目录。
+- Compose 提示数据库密码缺失：检查 `DAEP_POSTGRES_PASSWORD` 是否已设置。
+- API 容器反复重启：查看 `docker compose ... logs daep-api`，优先检查数据库连接、迁移错误和环境变量。
+- `/readyz` 返回 503：确认 PostgreSQL 容器 healthy，并检查 API 日志中的连接/迁移异常。
+- `/v2/` 返回 404：确认镜像已重新构建，且 `web2.0` 的 Vite build 成功；执行 `docker compose ... up --build -d`。
+- 浏览器 API 请求失败：打开开发者工具 Network，检查 API 响应及浏览器控制台，不要仅凭页面空白推断后端故障。
+- 端口 8000 被占用：停止占用进程，或调整 Compose 的宿主机端口映射。
+
+## 10. 本地验证边界
+
+- GitLab / TAPD 外部集成暂缓，不作为本地验证阻塞项。
+- 外部 Agent Runtime 默认不启用；真实执行必须单独配置和验收。
+- 真实浏览器多角色验收、生产备份恢复演练、双成员双 Agent 实机互操作仍属于独立验收门禁。
+- CI 全绿代表自动化流水线通过，不替代用户本地浏览器体验和真实环境验收。
+
+## 11. 停止与反馈
+
+本地启动成功后，请保留 `docker compose ps`、`/health`、`/readyz` 的结果；如出现问题，提供对应容器日志和浏览器 Console / Network 错误即可定位。

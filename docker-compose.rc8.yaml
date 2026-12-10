@@ -28,7 +28,9 @@ services:
       DAEP_WORKER_TOKEN: ${DAEP_WORKER_TOKEN:?Set DAEP_WORKER_TOKEN}
       DAEP_POSTGRES_PASSWORD: ${DAEP_POSTGRES_PASSWORD:?Set DAEP_POSTGRES_PASSWORD}
       DATABASE_URL: postgresql://daep:${DAEP_POSTGRES_PASSWORD}@postgres:5432/daep
-      DAEP_PRIVILEGED_DATABASE_URL: ${DAEP_PRIVILEGED_DATABASE_URL:?Set DAEP_PRIVILEGED_DATABASE_URL}
+      # Local-only RC8 profile: use the same bootstrap DB account for privileged operations.
+      # Production must use compose.production.yaml with separate least-privilege roles.
+      DAEP_PRIVILEGED_DATABASE_URL: postgresql://daep:${DAEP_POSTGRES_PASSWORD}@postgres:5432/daep
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
       DAEP_GIT_WEBHOOK_SECRET: ${DAEP_GIT_WEBHOOK_SECRET:-}
       DAEP_GITHUB_WEBHOOK_SECRET: ${DAEP_GITHUB_WEBHOOK_SECRET:-}

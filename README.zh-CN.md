@@ -168,28 +168,38 @@ Adapter 不启动 Agent Runtime，也不能保证一个休眠的 MCP Host 自动
 
 ## 快速开始
 
-### 本地开发
+### 本地开发（推荐）
+
+首次启动前，复制环境变量模板并至少修改三个本地密钥：`DAEP_ADMIN_TOKEN`、`DAEP_WORKER_TOKEN`、`DAEP_POSTGRES_PASSWORD`。Admin 与 Worker Token 必须不同，建议均使用独立随机值。
 
 ```bash
 cp .env.example .env
-
-# Set unique random secrets before use.
-# DAEP_ADMIN_TOKEN and DAEP_WORKER_TOKEN must be different.
-
+# 编辑 .env，替换上面三个密钥
+docker compose -f docker-compose.rc8.yaml config
 docker compose -f docker-compose.rc8.yaml up --build -d
 ```
 
-打开：
+启动后访问新版 Web 2.0：
 
-- Dashboard: `http://localhost:8000/`
-- API docs: `http://localhost:8000/docs`
-- Health: `http://localhost:8000/health`
+- **DAEP Web 2.0：** `http://localhost:8000/v2/`
+- 旧版兼容 Dashboard：`http://localhost:8000/`
+- API 文档：`http://localhost:8000/docs`
+- 健康检查：`http://localhost:8000/health`
+- 就绪检查：`http://localhost:8000/readyz`
 
-可选启动 broker worker：
+查看启动日志：
+
+```bash
+docker compose -f docker-compose.rc8.yaml logs -f daep-api
+```
+
+可选启动 Outbox / Agent Execution Worker（仅在需要验证对应后台处理能力时启动）：
 
 ```bash
 docker compose -f docker-compose.rc8.yaml --profile broker up --build -d
 ```
+
+完整的首次启动、常见问题、数据重置和核心业务验证步骤见 [本地开发与验证手册](docs/LOCAL_DEVELOPMENT.md)。
 
 生产部署请使用 `compose.production.yaml`，并遵循生产运维与恢复文档。
 
