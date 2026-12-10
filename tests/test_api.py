@@ -6673,3 +6673,102 @@ def test_workflow_transition_rejects_invalid_snapshot_and_task_run_stage_drift()
     assert drift.json()['detail']['gate_key'] == 'WORKFLOW_RUN_STAGE_MISMATCH'
     with main_module.conn() as db:
         assert db.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status'] == 'REVIEW'
+
+
+def test_active_workflow_run_snapshot_remains_authoritative_after_project_config_change():
+    pid, member_id, token, tid = setup_project_task()
+    snapshot = [
+        {'key':'OPEN','name':'Open','order':1,'approval_role':'none',
+         'next_keys':['SNAPSHOT_NEXT'],'node_config':{'node_type':'MANUAL'}},
+        {'key':'SNAPSHOT_NEXT','name':'Snapshot next','order':2,'approval_role':'none',
+         'next_keys':['REVIEW'],'node_config':{'node_type':'MANUAL'}},
+        {'key':'REVIEW','name':'Review','order':3,'approval_role':'reviewer','next_keys':['DONE']},
+        {'key':'DONE','name':'Done','order':4,'approval_role':'none','next_keys':[]},
+    ]
+    changed_project_config = [
+        {'key':'OPEN','name':'Open','order':1,'approval_role':'none',
+         'next_keys':['PROJECT_NEXT'],'node_config':{'node_type':'MANUAL'}},
+        {'key':'PROJECT_NEXT','name':'Project next','order':2,'approval_role':'none',
+         'next_keys':['REVIEW'],'node_config':{'node_type':'MANUAL'}},
+        {'key':'REVIEW','name':'Review','order':3,'approval_role':'reviewer','next_keys':['DONE']},
+        {'key':'DONE','name':'Done','order':4,'approval_role':'none','next_keys':[]},
+    ]
+    with main_module.conn() as db:
+        project = db.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
+        run = db.execute("""SELECT id FROM workflow_runs
+            WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'""",
+            (project['tenant_id'],pid,tid)).fetchone()
+        assert run
+        db.execute("""UPDATE workflow_runs SET current_stage_key='OPEN',workflow_snapshot_json=?
+            WHERE id=?""",(json.dumps(snapshot,ensure_ascii=False),run['id']))
+        db.execute("""INSERT INTO project_workflows(project_id,tenant_id,config,updated_by,updated_at)
+            VALUES(?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET config=excluded.config,
+            updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
+            (pid,project['tenant_id'],json.dumps({'enabled':True,'stages':changed_project_config}),
+             member_id,'2026-12-10T00:00:00+00:00'))
+
+    accepted = client.post(f'/api/v1/tasks/{tid}/workflow-transition',
+        headers={'Authorization':'Bearer '+token},
+        json={'target_stage':'SNAPSHOT_NEXT','comment':'Use immutable Run graph'})
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()['target_stage'] == 'SNAPSHOT_NEXT'
+
+    rejected = client.post(f'/api/v1/tasks/{tid}/workflow-transition',
+        headers={'Authorization':'Bearer '+token},
+        json={'target_stage':'PROJECT_NEXT','comment':'Project graph must not override Run'})
+    assert rejected.status_code == 409, rejected.text
+    assert client.get(f'/api/v1/tasks/{tid}',headers={'Authorization':'Bearer '+token}).json()['status'] == 'SNAPSHOT_NEXT'
+
+
+def test_human_approval_role_is_read_from_active_workflow_snapshot():
+    pid, member_id, token, tid = setup_project_task()
+    headers={'Authorization':'Bearer '+token}
+    artifact=client.post(f'/api/v1/tasks/{tid}/artifacts',headers=headers,json={
+        'artifact_type':'git_commit','uri':'https://example.invalid/commit/snapshot-role',
+        'commit_sha':'snapshot-role-001','metadata':{}})
+    assert artifact.status_code == 200, artifact.text
+    with main_module.conn() as db:
+        project=db.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
+        run=db.execute("""SELECT id FROM workflow_runs
+            WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'""",
+            (project['tenant_id'],pid,tid)).fetchone()
+        assert run
+        # Owner is allowed by the review endpoint's membership gate, but not by this Run's reviewer-only exit rule.
+        db.execute('UPDATE project_members SET role=? WHERE project_id=? AND member_id=?',
+            ('owner',pid,member_id))
+        snapshot=[
+            {'key':'OPEN','name':'Open','order':1,'approval_role':'none','next_keys':['REVIEW']},
+            {'key':'REVIEW','name':'Review','order':2,'approval_role':'reviewer','next_keys':['DONE']},
+            {'key':'DONE','name':'Done','order':3,'approval_role':'none','next_keys':[]},
+        ]
+        project_config=[
+            {'key':'OPEN','name':'Open','order':1,'approval_role':'none','next_keys':['REVIEW']},
+            {'key':'REVIEW','name':'Review','order':2,'approval_role':'none','next_keys':['DONE']},
+            {'key':'DONE','name':'Done','order':3,'approval_role':'none','next_keys':[]},
+        ]
+        db.execute("UPDATE tasks SET status='REVIEW',progress=100 WHERE id=?",(tid,))
+        db.execute("""UPDATE workflow_runs SET current_stage_key='REVIEW',workflow_snapshot_json=?
+            WHERE id=?""",(json.dumps(snapshot,ensure_ascii=False),run['id']))
+        db.execute("""INSERT INTO project_workflows(project_id,tenant_id,config,updated_by,updated_at)
+            VALUES(?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET config=excluded.config,
+            updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
+            (pid,project['tenant_id'],json.dumps({'enabled':True,'stages':project_config}),
+             member_id,'2026-12-10T00:00:00+00:00'))
+
+    blocked=client.post(f'/api/v1/tasks/{tid}/review',headers=headers,
+        json={'decision':'APPROVE','comment':'Snapshot requires reviewer'})
+    assert blocked.status_code == 403, blocked.text
+    assert client.get(f'/api/v1/tasks/{tid}',headers=headers).json()['status'] == 'REVIEW'
+
+    # Reverse the mismatch: the immutable Run allows the owner while mutable project config requires reviewer.
+    snapshot[1]['approval_role']='none'
+    project_config[1]['approval_role']='reviewer'
+    with main_module.conn() as db:
+        db.execute("UPDATE workflow_runs SET workflow_snapshot_json=? WHERE id=?",
+            (json.dumps(snapshot,ensure_ascii=False),run['id']))
+        db.execute("UPDATE project_workflows SET config=? WHERE project_id=?",
+            (json.dumps({'enabled':True,'stages':project_config}),pid))
+    approved=client.post(f'/api/v1/tasks/{tid}/review',headers=headers,
+        json={'decision':'APPROVE','comment':'Run snapshot permits owner'})
+    assert approved.status_code == 200, approved.text
+    assert approved.json()['status'] == 'DONE'
