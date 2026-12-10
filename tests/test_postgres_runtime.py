@@ -1,0 +1,69 @@
+"""PostgreSQL-backed API smoke tests.
+
+These tests run in the migrations CI job against the same PostgreSQL 17
+instance used for Alembic/RLS verification. They deliberately do not use the
+legacy SQLite test database.
+"""
+import uuid
+
+from fastapi.testclient import TestClient
+
+import app.main as main
+
+
+def test_postgres_runtime_and_api_crud():
+    assert main.DATABASE_URL.startswith(("postgresql://", "postgres://"))
+    assert main.PRIVILEGED_DATABASE_URL.startswith(("postgresql://", "postgres://"))
+
+    token = main.ADMIN_TOKEN
+    headers = {"Authorization": f"Bearer {token}"}
+    suffix = uuid.uuid4().hex[:10]
+
+    with TestClient(main.app) as client:
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert health.json()["status"] == "ok"
+
+        ready = client.get("/readyz")
+        assert ready.status_code == 200
+        assert ready.json()["status"] == "ready"
+
+        project_response = client.post(
+            "/api/v1/projects", headers=headers,
+            json={"name": f"PostgreSQL runtime smoke {suffix}"},
+        )
+        assert project_response.status_code == 200, project_response.text
+        project_id = project_response.json()["id"]
+
+        member_response = client.post(
+            "/api/v1/members", headers=headers,
+            json={"name": f"PostgreSQL smoke member {suffix}"},
+        )
+        assert member_response.status_code == 200, member_response.text
+        member_id = member_response.json()["id"]
+
+        requirement_response = client.post(
+            "/api/v1/requirements", headers=headers,
+            json={
+                "project_id": project_id,
+                "title": f"PostgreSQL requirement {suffix}",
+                "description": "PostgreSQL-only runtime smoke test",
+            },
+        )
+        assert requirement_response.status_code == 200, requirement_response.text
+        requirement_id = requirement_response.json()["id"]
+
+        with main.conn() as db:
+            project = db.execute(
+                "SELECT id FROM projects WHERE id=?", (project_id,)
+            ).fetchone()
+            member = db.execute(
+                "SELECT id FROM members WHERE id=?", (member_id,)
+            ).fetchone()
+            requirement = db.execute(
+                "SELECT id FROM requirements WHERE id=?", (requirement_id,)
+            ).fetchone()
+
+        assert project and project["id"] == project_id
+        assert member and member["id"] == member_id
+        assert requirement and requirement["id"] == requirement_id
