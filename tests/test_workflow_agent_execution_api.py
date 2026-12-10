@@ -2171,6 +2171,11 @@ def test_multi_round_rework_preserves_root_artifact_lineage():
            VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]',
                   '2026-12-07T00:00:00+00:00','2026-12-07T00:00:00+00:00')"""
     )
+    c.execute(
+        """UPDATE workflow_agent_executions SET worker_outcome='SUCCEEDED',
+           worker_result_json='{"summary":"original implementation"}' WHERE id=?""",
+        (original["id"],),
+    )
     for artifact_id, execution_id, title, comment, stamp in [
         ("artifact-round-1", original["id"], "Original delivery", "初始版本缺少测试", "2026-12-07T00:01:00+00:00"),
     ]:
@@ -2195,6 +2200,11 @@ def test_multi_round_rework_preserves_root_artifact_lineage():
                   'First rework delivery','https://git.example/rework-1','REJECTED',
                   '仍缺少边界场景','member-b','2026-12-07T00:03:00+00:00',
                   '2026-12-07T00:02:30+00:00')""",
+        (first["id"],),
+    )
+    c.execute(
+        """UPDATE workflow_agent_executions SET worker_outcome='SUCCEEDED',
+           worker_result_json='{"summary":"first rework implementation"}' WHERE id=?""",
         (first["id"],),
     )
     second = create_retry_execution(
