@@ -46,17 +46,28 @@ def _resolve_branch_rules(node_config: dict[str, Any], next_keys: list[str], con
             return None, {"reason": "UNSUPPORTED_BRANCH_FIELD", "field": field}
         actual, expected = allowed[field], predicate.get("value")
         try:
-            checks = {"eq": actual == expected, "ne": actual != expected,
-                      "gt": actual is not None and actual > expected,
-                      "gte": actual is not None and actual >= expected,
-                      "lt": actual is not None and actual < expected,
-                      "lte": actual is not None and actual <= expected,
-                      "in": isinstance(expected, list) and actual in expected}
+            if operator == "eq":
+                is_match = actual == expected
+            elif operator == "ne":
+                is_match = actual != expected
+            elif operator == "in":
+                is_match = isinstance(expected, list) and actual in expected
+            elif operator in ("gt", "gte", "lt", "lte"):
+                if actual is None:
+                    is_match = False
+                elif operator == "gt":
+                    is_match = actual > expected
+                elif operator == "gte":
+                    is_match = actual >= expected
+                elif operator == "lt":
+                    is_match = actual < expected
+                else:
+                    is_match = actual <= expected
+            else:
+                return None, {"reason": "UNSUPPORTED_BRANCH_OPERATOR", "operator": operator}
         except TypeError:
             return None, {"reason": "BRANCH_PREDICATE_TYPE_MISMATCH", "field": field}
-        if operator not in checks:
-            return None, {"reason": "UNSUPPORTED_BRANCH_OPERATOR", "operator": operator}
-        if checks[operator]:
+        if is_match:
             matched.append(target)
     matched = list(dict.fromkeys(matched))
     if len(matched) > 1:
