@@ -94,6 +94,18 @@ interface SdlcTrace {
   executions:Array<{id:string;task_id:string;workflow_run_id:string;stage_key:string;profile_key:string|null;status:string;worker_outcome:string|null;retry_of_execution_id:string|null;superseded_by_execution_id:string|null;artifacts:Array<{id:string;title:string;review_status:string;reviewed_by_member_id:string|null;reviewed_at:string|null;review_comment:string|null}>}>;
   artifacts:Array<{artifact_id:string;task_id:string;artifact_type:string;artifact_version_id:string|null;version_number:number|null;review_status:string|null;reviewed_by_member_id:string|null;reviewed_at:string|null;work_package_id:string|null;uri:string;commit_sha:string|null;engineering_evidence:{commit_sha:string|null;source:string;submitted_evidence:Record<string,unknown>}}>;
 }
+interface GitLabIntegrationState {
+  configured:boolean; enabled:boolean; token_configured:boolean;
+  base_url:string; gitlab_project_id:string; token_secret_ref:string; updated_at?:string;
+}
+interface EngineeringEvidenceSnapshot {
+  id:string; provider:string; source_url:string|null; commit_sha:string|null;
+  sync_status:'SUCCEEDED'|'FAILED'; error_code:string|null; fetched_at:string;
+  evidence:Record<string,any>;
+}
+interface EngineeringEvidenceHistory {
+  artifact_id:string; items:EngineeringEvidenceSnapshot[]; latest:EngineeringEvidenceSnapshot|null;
+}
 interface RunDetail extends RunItem {
   parent_run_id?:string|null; restart_reason?:string|null;
   child_runs?:Array<{id:string;status:'ACTIVE'|'COMPLETED'|'CANCELLED';current_stage_key:string;started_at:string;updated_at:string;completed_at:string|null;restart_reason:string|null}>;
@@ -257,6 +269,11 @@ const advancingWorkflow=ref(false);
 const selected=ref<RunDetail|null>(null);
 const sdlcTrace=ref<SdlcTrace|null>(null);
 const sdlcTraceLoading=ref(false);
+const gitlabIntegration=ref<GitLabIntegrationState>({configured:false,enabled:false,token_configured:false,base_url:'https://gitlab.com/api/v4',gitlab_project_id:'',token_secret_ref:'DAEP_GITLAB_ACCESS_TOKEN'});
+const gitlabIntegrationLoading=ref(false);
+const savingGitlabIntegration=ref(false);
+const syncingGitlabArtifactId=ref('');
+const engineeringEvidenceByArtifact=ref<Record<string,EngineeringEvidenceHistory>>({});
 const selectedExecutions=ref<AgentExecution[]>([]);
 const highlightedExecutionId=ref('');
 const taskHistoryExecutions=ref<AgentExecution[]>([]);
@@ -924,6 +941,46 @@ async function openQueueRun(runId:string){
     await openRun(detail);
   }catch(e){showToast(e instanceof Error?e.message:'无法打开队列关联的 Workflow Run','error');}
 }
+async function loadGitLabIntegration(){
+  if(!projectId.value)return;
+  gitlabIntegrationLoading.value=true;
+  try{
+    const result=await api<Partial<GitLabIntegrationState>>('/api/v1/projects/'+projectId.value+'/gitlab-integration');
+    gitlabIntegration.value={...gitlabIntegration.value,...result};
+  }catch(e){showToast(e instanceof Error?e.message:'读取 GitLab 配置失败','error');}
+  finally{gitlabIntegrationLoading.value=false;}
+}
+async function saveGitLabIntegration(){
+  if(!projectId.value)return;
+  savingGitlabIntegration.value=true;
+  try{
+    await api('/api/v1/projects/'+projectId.value+'/gitlab-integration',{method:'PUT',body:JSON.stringify({
+      base_url:gitlabIntegration.value.base_url,gitlab_project_id:gitlabIntegration.value.gitlab_project_id,
+      token_secret_ref:gitlabIntegration.value.token_secret_ref,enabled:gitlabIntegration.value.enabled
+    })});
+    showToast('GitLab 项目连接配置已保存','success');
+    await loadGitLabIntegration();
+  }catch(e){showToast(e instanceof Error?e.message:'保存 GitLab 配置失败','error');}
+  finally{savingGitlabIntegration.value=false;}
+}
+async function loadArtifactEngineeringEvidence(artifactId:string){
+  if(!projectId.value||!artifactId)return;
+  try{
+    const result=await api<EngineeringEvidenceHistory>('/api/v1/projects/'+projectId.value+'/artifacts/'+artifactId+'/engineering-evidence');
+    engineeringEvidenceByArtifact.value={...engineeringEvidenceByArtifact.value,[artifactId]:result};
+  }catch{/* Legacy Artifacts may not have synchronized evidence. */}
+}
+async function syncGitLabEvidence(artifactId:string){
+  if(!projectId.value||!artifactId||syncingGitlabArtifactId.value)return;
+  syncingGitlabArtifactId.value=artifactId;
+  try{
+    const result=await api<{sync_status:'SUCCEEDED'|'FAILED';error_code?:string}>('/api/v1/projects/'+projectId.value+'/artifacts/'+artifactId+'/engineering-evidence/sync',{method:'POST'});
+    await loadArtifactEngineeringEvidence(artifactId);
+    if(result.sync_status==='SUCCEEDED')showToast('已从 GitLab 同步研发证据快照','success');
+    else showToast('GitLab 同步失败：'+(result.error_code||'未知错误'),'error');
+  }catch(e){showToast(e instanceof Error?e.message:'GitLab 证据同步失败','error');}
+  finally{syncingGitlabArtifactId.value='';}
+}
 async function openRun(run:RunItem){
   const runId=run.id;
   loadingExecutions.value=true;
@@ -947,6 +1004,11 @@ async function openRun(run:RunItem){
     selected.value=detail;
     sdlcTrace.value=trace;
     sdlcTraceLoading.value=false;
+    engineeringEvidenceByArtifact.value={};
+    if(trace){
+      void loadGitLabIntegration();
+      for(const artifactId of [...new Set(trace.artifacts.map(item=>item.artifact_id))])void loadArtifactEngineeringEvidence(artifactId);
+    }
     selectedExecutions.value=allExecutions;
     taskHistoryExecutions.value=[];
     loadingTaskHistory.value=true;
