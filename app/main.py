@@ -2409,7 +2409,7 @@ def list_workflow_templates(authorization:str=Header(None)):
     a=actor(authorization);require_member_actor(a)
     with conn() as c:
         rows=c.execute("SELECT * FROM workflow_templates WHERE tenant_id=? AND deleted_at IS NULL AND (visibility='TENANT' OR owner_member_id=? OR ?) ORDER BY updated_at DESC,id",
-                       (a['tenant_id'],a['id'],1 if is_admin(a) else 0)).fetchall()
+                       (a['tenant_id'],a['id'],bool(is_admin(a)))).fetchall()
         return {'items':[{'id':r['id'],'name':r['name'],'description':r['description'],'category':r['category'],
                           'visibility':r['visibility'],'schema_version':r['schema_version'],'template_version':r['template_version'],
                           'owner_member_id':r['owner_member_id'],'created_at':r['created_at'],'updated_at':r['updated_at']} for r in rows]}
