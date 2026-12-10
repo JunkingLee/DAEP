@@ -25,9 +25,22 @@ def test_postgres_runtime_and_api_crud():
     from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
     from app.workflow_run_store import ensure_workflow_run_schema
 
-    # PostgreSQL must already have the complete schema from Alembic.
-    ensure_workflow_agent_execution_schema(main.conn)
-    ensure_workflow_run_schema(main.conn)
+    # Exercise the migration-only guards without running DDL in the shared CI
+    # database. The live table check below verifies Alembic created the schema.
+    class PostgreSQLConnectionMarker:
+        c = object()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    def pg_connection_factory():
+        return PostgreSQLConnectionMarker()
+
+    ensure_workflow_agent_execution_schema(pg_connection_factory)
+    ensure_workflow_run_schema(pg_connection_factory)
     token = main.ADMIN_TOKEN
     headers = {"Authorization": f"Bearer {token}"}
     suffix = uuid.uuid4().hex[:10]
@@ -76,7 +89,25 @@ def test_postgres_runtime_and_api_crud():
         requirement = db.execute(
             "SELECT id FROM requirements WHERE id=?", (requirement_id,)
         ).fetchone()
+        workflow_tables = {
+            row["table_name"] for row in db.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema='public'"
+            ).fetchall()
+        }
 
+    assert {
+        "workflow_runs",
+        "workflow_run_events",
+        "workflow_agent_executions",
+        "workflow_agent_execution_events",
+        "workflow_agent_execution_artifacts",
+        "workflow_agent_execution_worker_events",
+        "workflow_workers",
+        "workflow_worker_events",
+        "workflow_worker_heartbeat_samples",
+        "workflow_sdlc_feedback_items",
+    } <= workflow_tables
     assert project and project["id"] == project_id
     assert member and member["id"] == member_id
     assert requirement and requirement["id"] == requirement_id
