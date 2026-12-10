@@ -1210,16 +1210,19 @@ def test_rejected_artifact_can_advance_to_configured_rework_agent_stage():
         ("run-rework","tenant-a","p1","task1","ACTIVE","IMPLEMENT",snapshot_json,
          workflow_snapshot_digest(snapshot_json),"2026-12-10T00:00:00Z","2026-12-10T00:00:00Z"))
     db.execute("""INSERT INTO workflow_agent_executions
-        (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,worker_outcome,
-         superseded_by_execution_id,created_at)
-        VALUES(?,?,?,?,?,?,?,?,?)""",
-        ("exec-rejected","tenant-a","p1","task1","run-rework","IMPLEMENT","SUCCEEDED",None,
-         "2026-12-10T00:01:00Z"))
+        (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
+         initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
+         retry_delay_seconds,worker_outcome,superseded_by_execution_id,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        ("exec-rejected","tenant-a","p1","task1","run-rework","IMPLEMENT","engineering.default",
+         "manager1","idem-rejected","DRY_RUN",1800,0,0,"SUCCEEDED",None,
+         "2026-12-10T00:01:00Z","2026-12-10T00:01:00Z"))
     db.execute("""INSERT INTO workflow_agent_execution_artifacts
-        (id,tenant_id,execution_id,review_status,review_comment,created_at)
-        VALUES(?,?,?,?,?,?)""",
-        ("artifact-rejected","tenant-a","exec-rejected","REJECTED","缺少异常场景测试",
-         "2026-12-10T00:02:00Z"))
+        (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,title,uri,
+         review_status,review_comment,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+        ("artifact-rejected","tenant-a","exec-rejected","p1","task1","report","REPORT","测试报告",
+         "https://example.test/report","REJECTED","缺少异常场景测试","2026-12-10T00:02:00Z"))
     current = {"actor_type":"MEMBER","tenant_id":"tenant-a","role":"manager","id":"manager1"}
     calls = []
 
