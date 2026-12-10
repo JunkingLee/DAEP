@@ -1149,6 +1149,7 @@ $function_default_acl_audit$;
 DO $schema_owner_audit$
 DECLARE
   schema_owner_oid oid;
+  incorrectly_owned_objects text;
 BEGIN
   SELECT oid INTO schema_owner_oid
   FROM pg_roles
@@ -1171,15 +1172,17 @@ BEGIN
     RAISE EXCEPTION 'public schema must be owned by daep_schema_owner';
   END IF;
 
-  IF EXISTS (
-    SELECT 1
-    FROM pg_class c
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public'
-      AND c.relkind IN ('r','p','S')
-      AND c.relowner <> schema_owner_oid
-  ) THEN
-    RAISE EXCEPTION 'Public tables and sequences must be owned by daep_schema_owner';
+  SELECT string_agg(format('%I owned by %I', c.relname, pg_get_userbyid(c.relowner)), ', ')
+    INTO incorrectly_owned_objects
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND c.relkind IN ('r','p','S')
+    AND c.relowner <> schema_owner_oid;
+
+  IF incorrectly_owned_objects IS NOT NULL THEN
+    RAISE EXCEPTION 'Public tables and sequences must be owned by daep_schema_owner: %',
+      incorrectly_owned_objects;
   END IF;
 
   IF has_schema_privilege('daep_runtime', 'public', 'CREATE')
