@@ -407,6 +407,29 @@ const retryCreationReason=(execution:AgentExecution)=>{
   const event=(executionEvents.value[parent.id]||[]).find(item=>item.event_type==='workflow.agent_execution.retry_created');
   return typeof event?.payload?.reason==='string'?event.payload.reason:'';
 };
+const selectedExecutionStageFlow=computed(()=> {
+  const byStage=new Map<string,AgentExecution[]>();
+  for(const execution of selectedExecutions.value){
+    const items=byStage.get(execution.stage_key)||[];
+    items.push(execution);
+    byStage.set(execution.stage_key,items);
+  }
+  return [...byStage.entries()].map(([stage_key,executions])=>({
+    stage_key,
+    executions:[...executions].sort((a,b)=>a.created_at.localeCompare(b.created_at)),
+    review:executions.reduce((summary,execution)=>{
+      const review=artifactReviewSummary(execution);
+      summary.total+=review.total; summary.approved+=review.approved; summary.rejected+=review.rejected; summary.pending+=review.pending;
+      return summary;
+    },{total:0,approved:0,rejected:0,pending:0}),
+  }));
+});
+const executionFlowState=(item:{review:{total:number;approved:number;rejected:number;pending:number}})=>{
+  if(item.review.rejected>0)return '人工驳回 · 需要返工';
+  if(item.review.pending>0)return '执行完成 · 等待人工验收';
+  if(item.review.total>0&&item.review.approved===item.review.total)return '人工验收通过';
+  return '执行中 / 待产生交付物';
+};
 const executionDiagnosis=(execution:AgentExecution)=>{
   const review=artifactReviewSummary(execution);
   if(execution.worker_outcome==='FAILED')return 'Worker 已明确回报失败；请结合回报摘要、事件记录和重试额度判断处理方式。';
@@ -1856,7 +1879,44 @@ onMounted(async()=>{
             <div v-if="selectedRunAuditMeta.has_more" class="mt-3 flex justify-center">
               <button class="h-8 px-3 rounded border border-light-outline-variant text-xs" :disabled="loadingMoreRunAudit" @click="loadMoreRunAuditEvents">{{loadingMoreRunAudit?'正在加载…':'加载更多审计事件'}}</button>
             </div>
+          </div>          <div v-if="selectedExecutionStageFlow.length" class="mt-5 border-t border-light-outline-variant pt-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm font-semibold">当前 Run 阶段执行轨迹</h3>
+                <p class="mt-1 text-[10px] text-light-on-surface-variant">把本 Run 的 Agent Execution 与人工 Artifact 验收状态串成一条阶段链；返工产生的新 Execution 会保留原阶段证据。</p>
+              </div>
+              <span class="text-[10px] text-light-on-surface-variant">{{selectedExecutionStageFlow.length}} 个已产生执行的阶段</span>
+            </div>
+            <div class="mt-4 overflow-x-auto pb-1">
+              <div class="flex min-w-max items-stretch gap-2">
+                <template v-for="(item,index) in selectedExecutionStageFlow" :key="item.stage_key">
+                  <div class="w-56 rounded-lg border border-light-outline-variant bg-light-surface-container-low p-3">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-[10px] text-light-on-surface-variant">阶段 {{index+1}}</span>
+                      <span class="rounded-full bg-light-surface-container px-2 py-1 text-[9px]">{{item.executions.length}} 次执行</span>
+                    </div>
+                    <p class="mt-2 text-sm font-semibold">{{stageName(item.stage_key)}}</p>
+                    <p class="mt-1 break-all font-mono text-[9px] text-light-on-surface-variant">{{item.stage_key}}</p>
+                    <p class="mt-2 text-[10px] font-medium" :class="item.review.rejected?'text-light-error':item.review.total&&item.review.pending===0?'text-light-primary':'text-light-on-surface-variant'">{{executionFlowState(item)}}</p>
+                    <div class="mt-2 space-y-1">
+                      <button v-for="execution in item.executions" :key="execution.id" type="button" class="w-full rounded border border-light-outline-variant bg-light-surface p-2 text-left hover:border-light-primary/50" @click="openRelatedExecution(execution)">
+                        <p class="break-all font-mono text-[9px]">{{execution.id}}</p>
+                        <p class="mt-1 text-[9px] text-light-on-surface-variant">{{execution.worker_outcome||execution.status}}</p>
+                        <p v-if="execution.retry_of_execution_id" class="mt-1 text-[9px] text-light-primary">↳ 返工来源：{{execution.retry_of_execution_id}}</p>
+                      </button>
+                    </div>
+                    <div class="mt-2 flex flex-wrap gap-1 text-[9px]">
+                      <span v-if="item.review.approved" class="rounded bg-light-tertiary-container px-1.5 py-1">通过 {{item.review.approved}}</span>
+                      <span v-if="item.review.rejected" class="rounded bg-light-error-container px-1.5 py-1 text-light-error">驳回 {{item.review.rejected}}</span>
+                      <span v-if="item.review.pending" class="rounded bg-light-surface-container px-1.5 py-1">待审 {{item.review.pending}}</span>
+                    </div>
+                  </div>
+                  <div v-if="index<selectedExecutionStageFlow.length-1" class="flex items-center px-1 text-light-primary text-lg">→</div>
+                </template>
+              </div>
+            </div>
           </div>
+
           <div class="mt-5 border-t border-light-outline-variant pt-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h3 class="text-sm font-semibold">Task 全生命周期执行追溯</h3>
