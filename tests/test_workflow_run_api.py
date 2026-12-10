@@ -824,6 +824,49 @@ def test_workflow_run_detail_reports_snapshot_integrity_and_flags_tampering():
                ('[{"key":"RELEASE","name":"发布"}]',))
     assert detail("p1","run1",authorization="member")["snapshot_integrity"]["status"] == "INVALID"
 
+def test_workflow_run_restart_realigns_task_to_new_run_stage():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
+        CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL);
+        CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL,status TEXT NOT NULL,progress INTEGER NOT NULL,updated_at TEXT);
+        CREATE TABLE events(id TEXT,event_type TEXT,actor_member_id TEXT,task_id TEXT,payload TEXT,created_at TEXT);
+        INSERT INTO projects VALUES('p1','tenant-a');
+        INSERT INTO requirements VALUES('req1','p1','Requirement');
+        INSERT INTO tasks VALUES('task1','req1','Task','DONE',100,'2026-12-07T00:00:00Z');
+    """)
+    ensure_workflow_run_schema(lambda: db)
+    snapshot = json.dumps([
+        {"key":"PLAN","name":"计划","order":1},
+        {"key":"DONE","name":"完成","order":2},
+    ], ensure_ascii=False)
+    digest = workflow_snapshot_digest(snapshot)
+    db.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+         workflow_snapshot_sha256,started_at,updated_at,completed_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+        ("run0","tenant-a","p1","task1","COMPLETED","DONE",snapshot,digest,
+         "2026-12-07T00:00:00Z","2026-12-07T01:00:00Z","2026-12-07T01:00:00Z"))
+    db.commit()
+    current={"id":"manager1","actor_type":"MEMBER","tenant_id":"tenant-a","role":"manager"}
+    app=FakeApp()
+    register_workflow_run_routes(
+        app, lambda: db, lambda _: dict(current),
+        lambda _c,_p,_a,write=False: None,
+        lambda: "2026-12-07T02:00:00Z")
+    restart=app.routes[("POST","/api/v1/projects/{project_id}/workflow-runs/{run_id}/restart")]
+    result=restart("p1","run0",{"reason":"返工验证","idempotency_key":"restart-key-01"},authorization="manager")
+    assert result["created"] is True
+    task=db.execute("SELECT status,progress FROM tasks WHERE id='task1'").fetchone()
+    assert task["status"]=="PLAN"
+    assert task["progress"]==0
+    event=db.execute("SELECT event_type,payload FROM events WHERE task_id='task1'").fetchone()
+    assert event["event_type"]=="task.workflow.restarted"
+    assert json.loads(event["payload"])["parent_workflow_run_id"]=="run0"
+
+
+
 
 def test_workflow_run_lineage_is_tenant_scoped_and_tracks_multiple_restarts():
     db = sqlite3.connect(":memory:")

@@ -965,7 +965,22 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             if not ordered or not str(ordered[0].get("key") or "").strip():
                 raise HTTPException(409, "Parent Workflow Run has no valid initial stage")
             initial = ordered[0]
-            stage_key = str(initial["key"])
+            stage_key = str(initial["key"]).strip()
+            # Restart creates a new execution attempt for the same Task. Keep the Task
+            # status aligned with the new Run's first stage instead of leaving it DONE/CANCELLED.
+            task_row = c.execute("""SELECT status,progress FROM tasks
+                WHERE id=? AND EXISTS (
+                    SELECT 1 FROM requirements r JOIN projects p ON p.id=r.project_id
+                    WHERE r.id=tasks.requirement_id AND p.id=? AND p.tenant_id=?
+                )""", (parent["task_id"], project_id, tenant_id)).fetchone()
+            if not task_row:
+                raise HTTPException(404, "Workflow Run task not found")
+            if stage_key in ("DONE", "CANCELLED", "CLOSED", "ARCHIVED"):
+                raise HTTPException(409, detail={
+                    "code": "WORKFLOW_RUN_INVALID_INITIAL_STAGE",
+                    "message": "Restart snapshot cannot start from a terminal stage",
+                    "stage_key": stage_key,
+                })
             stamp = now()
             new_id = "wfr_" + __import__("uuid").uuid4().hex[:16]
             inserted = c.execute("""INSERT INTO workflow_runs
@@ -991,6 +1006,18 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                     "active_workflow_run_id":active["id"] if active else None,
                     "message":"Task already has an ACTIVE Workflow Run",
                 })
+            # The new Run becomes the source of truth for the Task's workflow stage.
+            # Reset progress because prior delivery evidence belongs to the parent attempt.
+            c.execute("""UPDATE tasks SET status=?,progress=?,updated_at=?
+                WHERE id=?""", (stage_key, 0, stamp, parent["task_id"]))
+            c.execute("""INSERT INTO events
+                (id,event_type,actor_member_id,task_id,payload,created_at)
+                VALUES(?,?,?,?,?,?)""",
+                ("evt_"+__import__("uuid").uuid4().hex[:16], "task.workflow.restarted",
+                 current.get("id"), parent["task_id"],
+                 json.dumps({"from_status":task_row["status"],"to_status":stage_key,
+                             "parent_workflow_run_id":run_id,"workflow_run_id":new_id,
+                             "reason":reason.strip()}, ensure_ascii=False), stamp))
             c.execute("""INSERT INTO workflow_run_events
                 (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
                  actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
