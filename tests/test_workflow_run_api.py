@@ -1175,3 +1175,86 @@ def test_workflow_manual_stage_can_be_explicitly_advanced_by_manager():
     assert audit["actor_member_id"] == "manager1"
     assert audit["from_stage_key"] == "REVIEW"
     assert audit["to_stage_key"] == "DONE"
+
+
+def test_rejected_artifact_can_advance_to_configured_rework_agent_stage():
+    from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
+        CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL);
+        CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL);
+        INSERT INTO projects VALUES('p1','tenant-a');
+        INSERT INTO requirements VALUES('req1','p1','Requirement');
+        INSERT INTO tasks VALUES('task1','req1','Task');
+    """)
+    ensure_workflow_run_schema(lambda: db)
+    ensure_workflow_agent_execution_schema(lambda: db)
+    snapshot = [
+        {"key":"IMPLEMENT","name":"开发","node_config":{
+            "node_type":"AGENT","branch_rules":[
+                {"to":"REVIEW","when":{"field":"stage_acceptance.all_accepted","value":True}},
+                {"to":"REWORK","default":True},
+            ]},"next_keys":["REVIEW","REWORK"]},
+        {"key":"REVIEW","name":"人工验收","node_config":{"node_type":"MANUAL"},"next_keys":["DONE"]},
+        {"key":"REWORK","name":"返工开发","node_config":{
+            "node_type":"AGENT","agent_profile_key":"engineering.default"},"next_keys":["REVIEW"]},
+        {"key":"DONE","name":"完成","node_config":{"node_type":"SYSTEM"},"next_keys":[]},
+    ]
+    snapshot_json = json.dumps(snapshot)
+    db.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+         workflow_snapshot_sha256,started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+        ("run-rework","tenant-a","p1","task1","ACTIVE","IMPLEMENT",snapshot_json,
+         workflow_snapshot_digest(snapshot_json),"2026-12-10T00:00:00Z","2026-12-10T00:00:00Z"))
+    db.execute("""INSERT INTO workflow_agent_executions
+        (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,worker_outcome,
+         superseded_by_execution_id,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?)""",
+        ("exec-rejected","tenant-a","p1","task1","run-rework","IMPLEMENT","SUCCEEDED",None,
+         "2026-12-10T00:01:00Z"))
+    db.execute("""INSERT INTO workflow_agent_execution_artifacts
+        (id,tenant_id,execution_id,review_status,review_comment,created_at)
+        VALUES(?,?,?,?,?,?)""",
+        ("artifact-rejected","tenant-a","exec-rejected","REJECTED","缺少异常场景测试",
+         "2026-12-10T00:02:00Z"))
+    current = {"actor_type":"MEMBER","tenant_id":"tenant-a","role":"manager","id":"manager1"}
+    calls = []
+
+    def advance_task(c, task_id, target, member_id, comment):
+        calls.append((task_id,target,member_id,comment))
+        c.execute("UPDATE workflow_runs SET current_stage_key=? WHERE id='run-rework'",(target,))
+        c.execute("""INSERT INTO workflow_run_events
+            (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,
+             to_stage_key,actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1)""",
+            ("wfre-rework","tenant-a","run-rework","p1","task1","STAGE_TRANSITIONED",
+             "IMPLEMENT",target,member_id,"MEMBER",comment,"{}","2026-12-10T00:03:00Z"))
+        return "transition-rework"
+
+    app = FakeApp()
+    register_workflow_run_routes(
+        app, lambda: db, lambda _: dict(current),
+        lambda *_args, **_kwargs: None, lambda: "2026-12-10T00:03:00Z",
+        advance_task=advance_task,
+    )
+    decision_route = app.routes[("GET","/api/v1/projects/{project_id}/workflow-runs/{run_id}/orchestration")]
+    advance_route = app.routes[("POST","/api/v1/projects/{project_id}/workflow-runs/{run_id}/advance")]
+    decision = decision_route("p1","run-rework",authorization="manager")
+    assert decision["decision"] == "REWORK_REQUIRED"
+    assert decision["next_stage_key"] == "REWORK"
+
+    result = advance_route("p1","run-rework",{"expected_current_stage_key":"IMPLEMENT"},authorization="manager")
+    assert result["status"] == "ADVANCED"
+    assert result["to_stage_key"] == "REWORK"
+    assert result["agent_execution"]["profile_key"] == "engineering.default"
+    assert calls[0][3] == "Orchestrator 推进：IMPLEMENT → REWORK"
+    audit = json.loads(db.execute(
+        "SELECT stage_snapshot_json FROM workflow_run_events WHERE id='wfre-rework'"
+    ).fetchone()["stage_snapshot_json"])["acceptance_audit"]
+    assert audit["stage_decision"] == "REWORK_REQUIRED"
+    assert audit["actor_member_id"] == "manager1"
+    assert audit["from_stage_key"] == "IMPLEMENT"
+    assert audit["to_stage_key"] == "REWORK"
