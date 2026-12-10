@@ -1136,34 +1136,87 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
     
     @app.get("/api/v1/projects/{project_id}/workflow-runs/{run_id}/trace")
     def get_workflow_run_trace(project_id: str, run_id: str, authorization: str = Header(None)):
-        """Read-only, tenant-scoped SDLC trace from requirement to reviewed delivery."""
+        """Read-only SDLC trace across restart lineage and related Work Package tasks."""
         with conn() as c:
             _, tenant_id = project_context(c, project_id, authorization)
             run = c.execute("""SELECT wr.id,wr.task_id,wr.status,wr.current_stage_key,
                     wr.parent_run_id,wr.started_at,wr.updated_at,wr.completed_at,
                     t.title AS task_title,t.description AS task_description,t.status AS task_status,
                     t.progress,t.requirement_id,r.title AS requirement_title,r.description AS requirement_description
-                FROM workflow_runs wr
-                JOIN tasks t ON t.id=wr.task_id
+                FROM workflow_runs wr JOIN tasks t ON t.id=wr.task_id
                 JOIN requirements r ON r.id=t.requirement_id
                 WHERE wr.tenant_id=? AND wr.project_id=? AND wr.id=?""",
                 (tenant_id,project_id,run_id)).fetchone()
             if not run:
                 raise HTTPException(404,"Workflow Run not found")
-            task_id=run["task_id"]
-            packages=c.execute("""SELECT w.id,w.parent_task_id,w.child_task_id,w.status,
-                    w.assignee_member_id,w.agent_name,w.correlation_id,w.sla_due_at,
-                    t.title AS child_task_title,t.status AS child_task_status,t.progress AS child_task_progress
-                FROM task_work_packages w JOIN tasks t ON t.id=w.child_task_id
-                WHERE w.tenant_id=? AND w.project_id=? AND
-                    (w.parent_task_id=? OR w.child_task_id=?)
-                ORDER BY w.created_at,w.id""",(tenant_id,project_id,task_id,task_id)).fetchall()
-            execution_rows=c.execute("""SELECT id,stage_key,profile_key,status,worker_outcome,
-                    worker_id,attempt_count,max_retries,retry_of_execution_id,
-                    superseded_by_execution_id,created_at,worker_started_at,worker_finished_at
+
+            # Traverse the whole restart family (ancestors, siblings and descendants),
+            # always scoped by tenant and project. A visited set also protects legacy cycles.
+            family={}
+            pending=[run_id]
+            while pending:
+                current_id=pending.pop()
+                if current_id in family:
+                    continue
+                current=c.execute("""SELECT id,task_id,status,current_stage_key,parent_run_id,
+                        started_at,updated_at,completed_at,restart_reason
+                    FROM workflow_runs WHERE tenant_id=? AND project_id=? AND id=?""",
+                    (tenant_id,project_id,current_id)).fetchone()
+                if not current:
+                    continue
+                family[current_id]=dict(current)
+                if current["parent_run_id"]:
+                    pending.append(current["parent_run_id"])
+                child_rows=c.execute("""SELECT id FROM workflow_runs
+                    WHERE tenant_id=? AND project_id=? AND parent_run_id=?""",
+                    (tenant_id,project_id,current_id)).fetchall()
+                pending.extend(row["id"] for row in child_rows if row["id"] not in family)
+            lineage_runs=sorted(family.values(),key=lambda item:(item.get("started_at") or "",item["id"]))
+            run_ids=list(family)
+            run_marks=",".join("?" for _ in run_ids)
+
+            task_ids={item["task_id"] for item in lineage_runs}
+            # Expand the task set through the Work Package edges connected to any
+            # task in the restart family; this captures parent/child delivery lineage.
+            package_rows=[]
+            changed=True
+            while changed:
+                changed=False
+                marks=",".join("?" for _ in task_ids)
+                rows=c.execute(f"""SELECT w.id,w.parent_task_id,w.child_task_id,w.status,
+                        w.assignee_member_id,w.agent_name,w.correlation_id,w.sla_due_at,
+                        w.created_at,child.title AS child_task_title,
+                        child.status AS child_task_status,child.progress AS child_task_progress,
+                        parent.title AS parent_task_title,parent.status AS parent_task_status
+                    FROM task_work_packages w
+                    JOIN tasks child ON child.id=w.child_task_id
+                    JOIN tasks parent ON parent.id=w.parent_task_id
+                    WHERE w.tenant_id=? AND w.project_id=?
+                      AND (w.parent_task_id IN ({marks}) OR w.child_task_id IN ({marks}))
+                    ORDER BY w.created_at,w.id""",
+                    (tenant_id,project_id,*task_ids,*task_ids)).fetchall()
+                known={row["id"] for row in package_rows}
+                for row in rows:
+                    if row["id"] not in known:
+                        package_rows.append(dict(row))
+                    for linked in (row["parent_task_id"],row["child_task_id"]):
+                        if linked not in task_ids:
+                            task_ids.add(linked); changed=True
+            task_ids_list=sorted(task_ids)
+            task_marks=",".join("?" for _ in task_ids_list)
+            task_rows=c.execute(f"""SELECT t.id,t.title,t.description,t.status,t.progress,
+                    t.requirement_id FROM tasks t
+                    JOIN requirements r ON r.id=t.requirement_id
+                    JOIN projects p ON p.id=r.project_id
+                    WHERE p.tenant_id=? AND p.id=? AND t.id IN ({task_marks})
+                    ORDER BY t.id""",(tenant_id,project_id,*task_ids_list)).fetchall()
+
+            execution_rows=c.execute(f"""SELECT id,tenant_id,project_id,task_id,workflow_run_id,
+                    stage_key,profile_key,status,worker_outcome,worker_id,attempt_count,max_retries,
+                    retry_of_execution_id,superseded_by_execution_id,created_at,worker_started_at,worker_finished_at
                 FROM workflow_agent_executions
-                WHERE tenant_id=? AND project_id=? AND workflow_run_id=?
-                ORDER BY created_at,id""",(tenant_id,project_id,run_id)).fetchall()
+                WHERE tenant_id=? AND project_id=? AND workflow_run_id IN ({run_marks})
+                ORDER BY created_at,id""",(tenant_id,project_id,*run_ids)).fetchall()
             executions=[]
             for execution in execution_rows:
                 item=dict(execution)
@@ -1174,20 +1227,24 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                     (tenant_id,execution["id"])).fetchall()
                 item["artifacts"]=[dict(a) for a in artifact_rows]
                 executions.append(item)
-            artifact_rows=c.execute("""SELECT a.id AS artifact_id,a.artifact_type,a.uri,a.commit_sha,
+
+            artifact_rows=c.execute(f"""SELECT a.id AS artifact_id,a.task_id,a.artifact_type,a.uri,a.commit_sha,
                     a.created_at,v.id AS artifact_version_id,v.version_number,v.review_status,
                     v.review_comment,v.reviewed_by_member_id,v.reviewed_at,v.work_package_id,
                     v.actor_type,v.actor_member_id,v.agent_id
                 FROM artifacts a LEFT JOIN artifact_versions v ON v.artifact_id=a.id
-                WHERE a.tenant_id=? AND a.task_id=? ORDER BY a.created_at,a.id""",
-                (tenant_id,task_id)).fetchall()
-            task_events=c.execute("""SELECT id,event_type,actor_member_id,payload,created_at
-                FROM events WHERE tenant_id=? AND task_id=? ORDER BY created_at,id""",
-                (tenant_id,task_id)).fetchall()
-            run_events=c.execute("""SELECT id,event_type,from_stage_key,to_stage_key,
+                WHERE a.tenant_id=? AND a.task_id IN ({task_marks})
+                ORDER BY a.created_at,a.id,v.version_number""",
+                (tenant_id,*task_ids_list)).fetchall()
+            task_events=c.execute(f"""SELECT id,event_type,actor_member_id,task_id,payload,created_at
+                FROM events WHERE tenant_id=? AND task_id IN ({task_marks})
+                ORDER BY created_at,id""",(tenant_id,*task_ids_list)).fetchall()
+            run_events=c.execute(f"""SELECT id,workflow_run_id,event_type,from_stage_key,to_stage_key,
                     actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no
-                FROM workflow_run_events WHERE tenant_id=? AND project_id=? AND workflow_run_id=?
-                ORDER BY sequence_no,id""",(tenant_id,project_id,run_id)).fetchall()
+                FROM workflow_run_events WHERE tenant_id=? AND project_id=?
+                  AND workflow_run_id IN ({run_marks})
+                ORDER BY created_at,workflow_run_id,sequence_no,id""",
+                (tenant_id,project_id,*run_ids)).fetchall()
             parsed_task_events=[]
             for event in task_events:
                 value=dict(event)
@@ -1205,9 +1262,11 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 "workflow_run":dict(run),
                 "requirement":{"id":run["requirement_id"],"title":run["requirement_title"],
                                "description":run["requirement_description"]},
-                "task":{"id":task_id,"title":run["task_title"],"description":run["task_description"],
+                "task":{"id":run["task_id"],"title":run["task_title"],"description":run["task_description"],
                         "status":run["task_status"],"progress":run["progress"]},
-                "work_packages":[dict(item) for item in packages],
+                "tasks":[dict(item) for item in task_rows],
+                "lineage_runs":lineage_runs,
+                "work_packages":package_rows,
                 "executions":executions,
                 "artifacts":[dict(item) for item in artifact_rows],
                 "workflow_events":parsed_run_events,
