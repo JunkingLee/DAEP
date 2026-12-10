@@ -210,7 +210,7 @@ class _NoopCursor:
 def _sqlite_test_mode():
     """Temporary compatibility switch for legacy tests, never active on PostgreSQL."""
     return (os.getenv('DAEP_TEST_ALLOW_SQLITE') == '1'
-            and not DATABASE_URL.startswith(('postgresql://','postgres://'))
+            and not DATABASE_URL.startswith(('postgresql://','postgres://')))
 
 def conn():
     if DATABASE_URL.startswith(('postgresql://','postgres://')):
