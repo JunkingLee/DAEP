@@ -6662,7 +6662,7 @@ def test_workflow_transition_rejects_invalid_snapshot_and_task_run_stage_drift()
     assert invalid.json()['detail']['gate_key'] == 'WORKFLOW_RUN_SNAPSHOT_INVALID'
     with main_module.conn() as db:
         assert db.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status'] == 'READY'
-        db.execute("UPDATE workflow_runs SET workflow_snapshot_json=?,current_stage_key='REVIEW' WHERE id=?",
+        db.execute("UPDATE workflow_runs SET workflow_snapshot_json=?,current_stage_key='IN_PROGRESS' WHERE id=?",
             (original_snapshot,run['id']))
 
     drift = client.post(f'/api/v1/tasks/{tid}/workflow-transition', headers=ADMIN,
