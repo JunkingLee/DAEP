@@ -6772,3 +6772,35 @@ def test_human_approval_role_is_read_from_active_workflow_snapshot():
         json={'decision':'APPROVE','comment':'Run snapshot permits owner'})
     assert approved.status_code == 200, approved.text
     assert approved.json()['status'] == 'DONE'
+
+
+def test_task_review_rejection_rewinds_active_workflow_run_to_previous_stage():
+    pid, member_id, token, tid = setup_project_task()
+    headers={'Authorization':'Bearer '+token}
+    artifact=client.post(f'/api/v1/tasks/{tid}/artifacts',headers=headers,json={
+        'artifact_type':'git_commit','uri':'https://example.invalid/commit/review-reject',
+        'commit_sha':'abcdef1234567','metadata':{}})
+    assert artifact.status_code == 200, artifact.text
+    with main_module.conn() as db:
+        project=db.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
+        run=db.execute("""SELECT id,current_stage_key FROM workflow_runs
+            WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'""",
+            (project['tenant_id'],pid,tid)).fetchone()
+        assert run
+        previous_stage=run['current_stage_key']
+
+    requested=client.post(f'/api/v1/tasks/{tid}/progress',headers=headers,
+        json={'progress':100,'note':'Ready for human review'})
+    assert requested.status_code == 200, requested.text
+    with main_module.conn() as db:
+        assert db.execute('SELECT current_stage_key FROM workflow_runs WHERE id=?',
+            (run['id'],)).fetchone()['current_stage_key'] == 'REVIEW'
+
+    rejected=client.post(f'/api/v1/tasks/{tid}/review',headers=ADMIN,
+        json={'decision':'REJECT','comment':'Please revise the delivery'})
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()['status'] == 'IN_PROGRESS'
+    with main_module.conn() as db:
+        assert db.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status'] == 'IN_PROGRESS'
+        assert db.execute('SELECT current_stage_key FROM workflow_runs WHERE id=?',
+            (run['id'],)).fetchone()['current_stage_key'] == previous_stage
