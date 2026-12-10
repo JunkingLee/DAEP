@@ -116,7 +116,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             cutoff = (as_of - __import__("datetime").timedelta(days=days)).isoformat()
             run_rows = c.execute(
                 """SELECT wr.id,wr.task_id,t.title AS task_title,wr.status,wr.current_stage_key,
-                          wr.workflow_snapshot_json,wr.started_at,wr.updated_at,wr.completed_at
+                          wr.workflow_snapshot_json,wr.workflow_snapshot_sha256,wr.started_at,wr.updated_at,wr.completed_at
                    FROM workflow_runs wr JOIN tasks t ON t.id=wr.task_id
                    WHERE wr.tenant_id=? AND wr.project_id=? AND wr.started_at>=?
                    ORDER BY wr.started_at DESC,wr.id""",
@@ -648,7 +648,10 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             data = dict(row)
             snapshot_json = data.pop("workflow_snapshot_json") or "[]"
             data["snapshot_integrity"] = snapshot_integrity(snapshot_json, data.get("workflow_snapshot_sha256"))
-            data["workflow_snapshot"] = json.loads(snapshot_json)
+            try:
+                data["workflow_snapshot"] = json.loads(snapshot_json)
+            except (TypeError, ValueError):
+                data["workflow_snapshot"] = []
             event_total = c.execute("""SELECT COUNT(*) AS n FROM workflow_run_events
                 WHERE tenant_id=? AND project_id=? AND workflow_run_id=?""",
                 (tenant_id,project_id,run_id)).fetchone()["n"]
@@ -684,6 +687,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             ).fetchone()
             if not run:
                 raise HTTPException(404, "Workflow Run not found")
+            require_valid_snapshot(run["workflow_snapshot_json"], run["workflow_snapshot_sha256"])
             try:
                 snapshot = json.loads(run["workflow_snapshot_json"] or "[]")
             except (TypeError, ValueError):
@@ -740,7 +744,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             current, tenant_id = project_context(c, project_id, authorization)
             require_project_access(c, project_id, current, write=True)
             run = c.execute(
-                """SELECT id,task_id,status,current_stage_key,workflow_snapshot_json
+                """SELECT id,task_id,status,current_stage_key,workflow_snapshot_json,workflow_snapshot_sha256
                    FROM workflow_runs WHERE tenant_id=? AND project_id=? AND id=?""",
                 (tenant_id, project_id, run_id),
             ).fetchone()
