@@ -22,6 +22,11 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 "code": "WORKFLOW_RUN_SNAPSHOT_INTEGRITY_FAILED",
                 "message": "Workflow Run snapshot integrity check failed",
             })
+        if integrity["status"] == "UNVERIFIED":
+            raise HTTPException(409, detail={
+                "code": "WORKFLOW_RUN_SNAPSHOT_UNVERIFIED",
+                "message": "Workflow Run snapshot has no trusted integrity fingerprint; it must be explicitly reconciled before orchestration or advancement",
+            })
         return integrity
 
     def project_context(c, project_id, authorization):
