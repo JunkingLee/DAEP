@@ -102,8 +102,8 @@ watch(
 );
 async function submitCreateUser() {
   if (!userForm.name.trim()) return;
-  if (userForm.password && userForm.password.length < 12) {
-    showToast('密码长度需在 12-256 位之间（留空将自动生成安全随机密码）', 'error');
+  if (userForm.password.length < 12) {
+    showToast('密码长度需在 12-256 位之间', 'error');
     return;
   }
   busy.value = true;
@@ -389,14 +389,14 @@ async function submitSendMessage() {
         </div>
       </div>
       <div>
-        <label class="block text-[12px] font-medium mb-1">初始密码（12-256 位，留空自动生成随机安全密码）</label>
-        <input v-model="userForm.password" type="password" placeholder="至少 12 位字符" class="w-full h-9 px-3 rounded border border-light-outline-variant text-[13px]" />
+        <label class="block text-[12px] font-medium mb-1">初始密码（必填，12-256 位）</label>
+        <input v-model="userForm.password" type="password" required minlength="12" maxlength="256" autocomplete="new-password" placeholder="设置该成员的 Web 登录密码（至少 12 位）" class="w-full h-9 px-3 rounded border border-light-outline-variant text-[13px]" />
       </div>
       <div class="flex justify-end gap-2 pt-2">
         <button type="button" class="h-9 px-4 rounded border border-light-outline-variant text-[13px]" @click="appState.modals.createUser = false">
           取消
         </button>
-        <button type="submit" :disabled="busy || !userForm.name.trim()" class="h-9 px-4 rounded bg-light-primary text-light-on-primary text-[13px] font-medium disabled:opacity-50">
+        <button type="submit" :disabled="busy || !userForm.name.trim() || userForm.password.length < 12" class="h-9 px-4 rounded bg-light-primary text-light-on-primary text-[13px] font-medium disabled:opacity-50">
           {{ busy ? '创建中…' : '创建用户' }}
         </button>
       </div>

@@ -42,3 +42,10 @@ def test_project_member_panel_uses_existing_membership_apis_and_role_boundaries(
     assert "method: 'DELETE'" in panel
     assert "canGrantManager" in panel and "canGrantOwner" in panel
     assert "ProjectMembersPanel" in overview and "项目成员与角色" in overview
+
+
+def test_platform_member_ui_requires_a_known_initial_web_password():
+    modal = (ROOT / "web2.0" / "src" / "components" / "modals" / "AdminAndProfileModals.vue").read_text(encoding="utf-8")
+    assert "初始密码（必填，12-256 位）" in modal
+    assert 'type="password" required minlength="12" maxlength="256"' in modal
+    assert "留空自动生成随机安全密码" not in modal
