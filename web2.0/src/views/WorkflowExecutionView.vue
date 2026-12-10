@@ -92,7 +92,7 @@ interface SdlcTrace {
   lineage_runs:Array<{id:string;task_id:string;status:string;current_stage_key:string;parent_run_id:string|null;started_at:string;completed_at:string|null;restart_reason:string|null}>;
   work_packages:Array<{id:string;parent_task_id:string;child_task_id:string;status:string;agent_name:string;correlation_id:string;child_task_title:string;child_task_status:string;parent_task_title:string}>;
   executions:Array<{id:string;task_id:string;workflow_run_id:string;stage_key:string;profile_key:string|null;status:string;worker_outcome:string|null;retry_of_execution_id:string|null;superseded_by_execution_id:string|null;artifacts:Array<{id:string;title:string;review_status:string;reviewed_by_member_id:string|null;reviewed_at:string|null;review_comment:string|null}>}>;
-  artifacts:Array<{artifact_id:string;task_id:string;artifact_version_id:string|null;version_number:number|null;review_status:string|null;reviewed_by_member_id:string|null;reviewed_at:string|null;work_package_id:string|null;uri:string;commit_sha:string|null}>;
+  artifacts:Array<{artifact_id:string;task_id:string;artifact_type:string;artifact_version_id:string|null;version_number:number|null;review_status:string|null;reviewed_by_member_id:string|null;reviewed_at:string|null;work_package_id:string|null;uri:string;commit_sha:string|null;engineering_evidence:{commit_sha:string|null;source:string;submitted_evidence:Record<string,unknown>}}>;
 }
 interface RunDetail extends RunItem {
   parent_run_id?:string|null; restart_reason?:string|null;
@@ -1692,7 +1692,24 @@ onMounted(async()=>{
                   </div>
                 </div>
               </div>
-              <p class="text-[10px] text-light-on-surface-variant">关联 Task 的正式 Artifact 版本：{{sdlcTrace.artifacts.length}} 条；历史审核记录以版本和事件为准。</p>
+              <div v-if="sdlcTrace.artifacts.length" class="rounded-md bg-light-surface-container-low p-2">
+                <p class="text-[11px] font-medium">正式交付物与研发验证证据（{{sdlcTrace.artifacts.length}} 个版本记录）</p>
+                <div v-for="artifact in sdlcTrace.artifacts" :key="artifact.artifact_version_id||artifact.artifact_id" class="mt-2 border-t border-light-outline-variant pt-2">
+                  <p class="text-[11px] font-medium">{{artifact.artifact_type}} · V{{artifact.version_number??'—'}} · {{artifact.review_status||'未审核'}}</p>
+                  <p class="text-[10px] text-light-on-surface-variant break-all">Artifact {{artifact.artifact_id}} · Task {{artifact.task_id}} · 审核人 {{artifact.reviewed_by_member_id||'—'}}</p>
+                  <p v-if="artifact.commit_sha" class="text-[10px] text-light-on-surface-variant break-all">Git Commit：{{artifact.commit_sha}}</p>
+                  <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[10px]">
+                    <a v-if="artifact.engineering_evidence.submitted_evidence.merge_request_url" :href="String(artifact.engineering_evidence.submitted_evidence.merge_request_url)" target="_blank" rel="noopener noreferrer" class="text-light-primary underline">查看 Merge Request</a>
+                    <a v-if="artifact.engineering_evidence.submitted_evidence.pipeline_url" :href="String(artifact.engineering_evidence.submitted_evidence.pipeline_url)" target="_blank" rel="noopener noreferrer" class="text-light-primary underline">查看 CI Pipeline</a>
+                    <a v-if="artifact.engineering_evidence.submitted_evidence.test_report_url" :href="String(artifact.engineering_evidence.submitted_evidence.test_report_url)" target="_blank" rel="noopener noreferrer" class="text-light-primary underline">查看测试报告</a>
+                  </div>
+                  <p v-if="artifact.engineering_evidence.submitted_evidence.pipeline_status||artifact.engineering_evidence.submitted_evidence.test_status||artifact.engineering_evidence.submitted_evidence.coverage_percent!==undefined" class="mt-1 text-[10px] text-light-on-surface-variant">
+                    提交的验证信息：Pipeline {{artifact.engineering_evidence.submitted_evidence.pipeline_status||'—'}} · 测试 {{artifact.engineering_evidence.submitted_evidence.test_status||'—'}} · 覆盖率 {{artifact.engineering_evidence.submitted_evidence.coverage_percent??'—'}}%
+                  </p>
+                  <p v-if="artifact.engineering_evidence.source==='not_provided'" class="mt-1 text-[10px] text-light-on-surface-variant">尚未提交 MR / Pipeline / 测试报告关联信息。</p>
+                </div>
+              </div>
+              <p class="text-[10px] text-light-on-surface-variant">研发证据来自 Artifact 提交时的元数据；当前不代表 DAEP 已连接 GitLab 或 CI 平台实时校验。</p>
             </div>
             <p v-else-if="!sdlcTraceLoading" class="mt-2 text-[11px] text-light-on-surface-variant">无法读取链路详情；原有阶段时间线和执行列表仍可独立使用。</p>
           </div>
