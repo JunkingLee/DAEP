@@ -394,8 +394,12 @@ def test_workflow_advance_rechecks_decision_and_uses_governed_transition_adapter
         (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,worker_outcome,superseded_by_execution_id,created_at)
         VALUES(?,?,?,?,?,?,?,?,?)""",
         ("exec1","tenant-a","p1","task1","run1","IMPLEMENT","SUCCEEDED",None,"2026-12-07T01:00:00Z"))
-    db.execute("INSERT INTO workflow_agent_execution_artifacts (id,tenant_id,execution_id,review_status,created_at) VALUES(?,?,?,?,?)",
-        ("artifact1","tenant-a","exec1","APPROVED","2026-12-07T01:01:00Z"))
+    db.execute("""INSERT INTO workflow_agent_execution_artifacts
+        (id,tenant_id,execution_id,review_status,review_comment,reviewed_by_member_id,
+         reviewed_at,artifact_key,title,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?)""",
+        ("artifact1","tenant-a","exec1","APPROVED","验收通过","reviewer1",
+         "2026-12-07T01:02:00Z","source","源代码交付","2026-12-07T01:01:00Z"))
     current = {"actor_type":"MEMBER","tenant_id":"tenant-a","role":"owner","id":"member1"}
     calls = []
 
@@ -451,6 +455,10 @@ def test_workflow_advance_rechecks_decision_and_uses_governed_transition_adapter
     assert audit["stage_acceptance"]["all_accepted"] is True
     assert audit["executions"][0]["execution_id"] == "exec1"
     assert audit["executions"][0]["artifacts"][0]["artifact_id"] == "artifact1"
+    artifact_audit = audit["executions"][0]["artifacts"][0]
+    assert artifact_audit["reviewer_member_id"] == "reviewer1"
+    assert artifact_audit["reviewed_at"] == "2026-12-07T01:02:00Z"
+    assert artifact_audit["review_comment"] == "验收通过"
     assert len(calls) == 1
     assert calls[0][0:3] == ("task1","REVIEW","member1")
 
