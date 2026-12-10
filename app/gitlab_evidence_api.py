@@ -51,11 +51,17 @@ def register_gitlab_evidence_routes(app, conn, actor, require_project_access, no
             raise HTTPException(422, "GitLab API URL must be an absolute HTTP(S) URL")
         if parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise HTTPException(422, "GitLab API URL must not contain credentials, query, or fragment")
-        if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
-            raise HTTPException(422, "HTTPS is required for non-local GitLab servers")
         allowed_hosts = {host.strip().lower() for host in os.getenv("DAEP_GITLAB_ALLOWED_HOSTS", "gitlab.com").split(",") if host.strip()}
-        if parsed.hostname.lower() not in allowed_hosts and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+        if parsed.hostname.lower() not in allowed_hosts:
             raise HTTPException(422, "GitLab host is not in DAEP_GITLAB_ALLOWED_HOSTS")
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise HTTPException(422, "Invalid GitLab API port") from exc
+        if parsed.scheme == "https" and port not in (None, 443):
+            raise HTTPException(422, "Only the standard HTTPS port is allowed for GitLab")
+        if parsed.scheme == "http" or (parsed.scheme != "https"):
+            raise HTTPException(422, "HTTPS is required for GitLab API connections")
         if not parsed.path.rstrip("/").endswith("/api/v4"):
             raise HTTPException(422, "GitLab API URL must end with /api/v4")
         return value.strip().rstrip("/")
