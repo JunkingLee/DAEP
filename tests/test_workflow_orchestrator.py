@@ -34,7 +34,7 @@ def test_agent_stage_waits_for_execution_before_planning_next_action():
         workflow_snapshot=_snapshot(), current_stage_key="IMPLEMENT", executions=[]
     )
     assert result["decision"] == "WAITING_FOR_AGENT_EXECUTION"
-    assert result["action"] == "PLAN_AGENT_EXECUTION"
+    assert result["action"] == "CREATE_REWORK_EXECUTION"
     assert result["blockers"] == [{"reason": "NO_ACTIVE_AGENT_EXECUTION"}]
 
 
