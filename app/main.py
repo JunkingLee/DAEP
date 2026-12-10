@@ -2723,7 +2723,12 @@ def enforce_orchestrated_stage_exit(c,pid,tid,target_stage):
     try:
         snapshot=json.loads(run['workflow_snapshot_json'] or '[]')
     except (TypeError,ValueError):
-        raise HTTPException(409,detail={'message':'Workflow Run snapshot is invalid','gate_key':'WORKFLOW_ORCHESTRATION'})
+        raise HTTPException(409,detail={'message':'Workflow Run snapshot is invalid','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':run['id']})
+    if not isinstance(snapshot,list) or not snapshot or any(not isinstance(item,dict) or not item.get('key') for item in snapshot):
+        raise HTTPException(409,detail={'message':'Workflow Run snapshot must be a non-empty list of keyed stages','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':run['id']})
+    stage_keys=[str(item['key']).upper() for item in snapshot]
+    if len(stage_keys)!=len(set(stage_keys)):
+        raise HTTPException(409,detail={'message':'Workflow Run snapshot contains duplicate stage keys','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':run['id']})
     stages={str(x.get('key') or '').upper():x for x in snapshot if isinstance(x,dict)}
     current_key=str(run['current_stage_key'] or '').upper()
     current=stages.get(current_key)
