@@ -285,7 +285,7 @@ def test_declarative_branch_rules_default_to_rework_for_rejected_artifact():
     )
     assert result["decision"] == "REWORK_REQUIRED"
     assert result["next_stage_key"] == "REWORK"
-    assert result["action"] == "PLAN_AGENT_EXECUTION"
+    assert result["action"] == "CREATE_REWORK_EXECUTION"
 
 
 def test_branch_rules_reject_targets_outside_configured_edges():
