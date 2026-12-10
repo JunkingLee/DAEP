@@ -17,3 +17,17 @@ def test_local_compose_uses_explicit_local_privileged_database_url():
     compose = (ROOT / "docker-compose.rc8.yaml").read_text(encoding="utf-8")
     assert "DAEP_PRIVILEGED_DATABASE_URL: postgresql://daep:${DAEP_POSTGRES_PASSWORD}@postgres:5432/daep" in compose
     assert "Local-only RC8 profile" in compose
+
+
+def test_first_login_without_projects_has_direct_create_project_entry():
+    overview = (ROOT / "web2.0" / "src" / "views" / "OverviewView.vue").read_text(encoding="utf-8")
+    assert "欢迎使用 DAEP，先创建你的第一个项目" in overview
+    assert "appState.modals.createProject = true" in overview
+    assert "创建第一个项目" in overview
+
+
+def test_local_guide_distinguishes_platform_accounts_from_project_roles():
+    guide = (ROOT / "docs" / "LOCAL_DEVELOPMENT.md").read_text(encoding="utf-8")
+    assert "项目成员账号与项目角色是两件事" in guide
+    assert "平台角色（admin / manager / member）" in guide
+    assert "一次性 API Token" in guide

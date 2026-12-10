@@ -310,17 +310,29 @@ async function submitLifecycle() {
 </script>
 
 <template>
-  <div v-if="!currentProject" class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-10 text-center flex flex-col items-center gap-3">
-    <span class="material-symbols-outlined text-[32px] text-light-outline" aria-hidden="true">folder_off</span>
-    <h2 class="text-[18px] font-semibold text-light-on-surface">尚未选择项目</h2>
-    <p class="text-[14px] text-light-on-surface-variant max-w-md">前往“我的项目”选择一个工程项目，或创建新项目以开启多 Agent 协作。</p>
-    <button
-      type="button"
-      class="mt-1 px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container text-[13px] font-medium"
-      @click="navigateTo('portfolio')"
-    >
-      查看项目组合
-    </button>
+  <div v-if="!currentProject" class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-8 sm:p-10 text-center flex flex-col items-center gap-3">
+    <span class="material-symbols-outlined text-[32px] text-light-outline" aria-hidden="true">{{ appState.projects.length ? 'folder_open' : 'create_new_folder' }}</span>
+    <h2 class="text-[18px] font-semibold text-light-on-surface">{{ appState.projects.length ? '尚未选择项目' : '欢迎使用 DAEP，先创建你的第一个项目' }}</h2>
+    <p class="text-[14px] text-light-on-surface-variant max-w-lg">
+      {{ appState.projects.length ? '选择一个已有项目进入工作空间。' : '项目是需求、Task、Workflow 和 Agent 协作的边界。创建后你将自动成为该项目的 Owner。' }}
+    </p>
+    <div class="flex flex-wrap justify-center gap-2 pt-1">
+      <button
+        v-if="!appState.projects.length"
+        type="button"
+        class="px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container text-[13px] font-medium"
+        @click="appState.modals.createProject = true"
+      >
+        创建第一个项目
+      </button>
+      <button
+        type="button"
+        class="px-4 py-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low text-[13px] font-medium"
+        @click="navigateTo('portfolio')"
+      >
+        {{ appState.projects.length ? '选择已有项目' : '打开项目组合' }}
+      </button>
+    </div>
   </div>
 
   <div v-else class="flex flex-col gap-6">

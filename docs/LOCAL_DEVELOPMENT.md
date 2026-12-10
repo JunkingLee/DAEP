@@ -100,7 +100,18 @@ docker compose -f docker-compose.rc8.yaml logs -f daep-worker
 
 注意：启动 Worker 不代表真实外部 Agent Runtime 已接入。没有配置并验证外部 Runtime 时，不能将 Worker 在线等同于 Agent 已执行任务。
 
-## 7. 建议的本地验证顺序
+## 7. 首次登录后的初始化
+
+首次登录后默认进入“项目总览”。如果当前租户还没有项目，页面会提供“创建第一个项目”入口：
+
+1. 使用 `admin` 登录后，先在项目总览创建项目；创建成功后系统自动切换到该项目，创建者成为项目 Owner。
+2. 项目成员账号与项目角色是两件事：平台管理员在“用户与租户”中创建人类账号；项目内的 Owner / Manager 再按项目协作需要为成员配置项目身份和职责。不要把平台角色（admin / manager / member）误当成项目角色。
+3. 新建平台成员时，可设置登录用户名和初始密码；密码至少 12 位。若留空，系统会生成随机密码。创建成功后界面会显示一次性 API Token，该 Token 不是 Web 登录密码。
+4. 首次验证可先由项目 Owner 自己完成需求、Task 和 Workflow 配置；不必为了启动流程先创建多个测试账号。
+5. 登录后可从右上角“个人资料与密码”修改管理员密码。
+
+当前版本中，“用户与租户”是平台账号管理入口，不代表已完成项目成员邀请/角色配置流程。项目成员管理能力需以项目页面实际提供的入口及后端授权结果为准；不要通过创建多个平台账号来绕过项目成员授权。
+## 8. 建议的本地验证顺序
 
 1. 登录与会话：确认页面加载、登录、刷新后会话恢复和退出。
 2. 项目基础：创建项目、切换项目、查看成员和角色权限。
@@ -114,7 +125,7 @@ docker compose -f docker-compose.rc8.yaml logs -f daep-worker
 
 业务规则：Agent 不得自我审批；Worker 回报成功不等于 Artifact 已批准；只读 Orchestrator 决策不会推进阶段；人工验收和最终关闭仍由授权成员完成。
 
-## 8. 常见操作
+## 9. 常见操作
 
 查看所有服务日志：
 
@@ -140,7 +151,7 @@ docker compose -f docker-compose.rc8.yaml up --build -d
 docker compose -f docker-compose.rc8.yaml down -v
 ```
 
-## 9. 故障排查
+## 10. 故障排查
 
 - `DAEP_ADMIN_TOKEN` / `DAEP_WORKER_TOKEN` / `DAEP_BOOTSTRAP_ADMIN_PASSWORD` 缺失：检查 `.env` 文件是否位于仓库根目录，并确认变量已替换模板占位值。
 - Web 登录提示用户名或密码错误：确认首次启动前已设置 `DAEP_BOOTSTRAP_ADMIN_PASSWORD`；用户名为 `admin`。如果数据库卷中已有管理员密码，后续修改 `.env` 不会覆盖已有密码。
@@ -151,13 +162,13 @@ docker compose -f docker-compose.rc8.yaml down -v
 - 浏览器 API 请求失败：打开开发者工具 Network，检查 API 响应及浏览器控制台，不要仅凭页面空白推断后端故障。
 - 端口 8000 被占用：停止占用进程，或调整 Compose 的宿主机端口映射。
 
-## 10. 本地验证边界
+## 11. 本地验证边界
 
 - GitLab / TAPD 外部集成暂缓，不作为本地验证阻塞项。
 - 外部 Agent Runtime 默认不启用；真实执行必须单独配置和验收。
 - 真实浏览器多角色验收、生产备份恢复演练、双成员双 Agent 实机互操作仍属于独立验收门禁。
 - CI 全绿代表自动化流水线通过，不替代用户本地浏览器体验和真实环境验收。
 
-## 11. 停止与反馈
+## 12. 停止与反馈
 
 本地启动成功后，请保留 `docker compose ps`、`/health`、`/readyz` 的结果；如出现问题，提供对应容器日志和浏览器 Console / Network 错误即可定位。
