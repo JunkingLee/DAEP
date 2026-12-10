@@ -2699,6 +2699,39 @@ def record_task_review_stage(c,pid,tid,actor_member_id,stamp,comment=''):
         actor_type='MEMBER',comment=comment,stages=stages,stamp=stamp)
 
 
+def record_task_review_rejection_stage(c,pid,tid,actor_member_id,stamp,comment=''):
+    """Return a rejected Task's active Run to the stage that requested human review."""
+    project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
+    if not project:
+        raise HTTPException(404,'Project not found')
+    run=c.execute("""SELECT id,current_stage_key,workflow_snapshot_json FROM workflow_runs
+        WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
+        ORDER BY started_at DESC LIMIT 1""",(project['tenant_id'],pid,tid)).fetchone()
+    if not run:
+        return None
+    try:
+        stages=json.loads(run['workflow_snapshot_json'] or '[]')
+    except (TypeError,ValueError):
+        raise HTTPException(409,detail={'message':'Cannot reopen rejected review because the active Workflow Run snapshot is invalid','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':run['id']})
+    if not isinstance(stages,list) or not stages or any(not isinstance(x,dict) or not x.get('key') for x in stages):
+        raise HTTPException(409,detail={'message':'Cannot reopen rejected review because the active Workflow Run snapshot is invalid','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':run['id']})
+    current=str(run['current_stage_key'] or '').upper()
+    if current!='REVIEW':
+        raise HTTPException(409,detail={'message':'Rejected Task is not at REVIEW in its active Workflow Run','gate_key':'WORKFLOW_RUN_STAGE_MISMATCH','workflow_run_id':run['id'],'workflow_run_stage':current})
+    prior=c.execute("""SELECT from_stage_key FROM workflow_run_events
+        WHERE tenant_id=? AND workflow_run_id=? AND to_stage_key='REVIEW'
+        ORDER BY sequence_no DESC LIMIT 1""",(project['tenant_id'],run['id'])).fetchone()
+    prior_stage=str(prior['from_stage_key'] or 'READY').upper() if prior else 'READY'
+    if prior_stage not in {str(x.get('key') or '').upper() for x in stages}:
+        raise HTTPException(409,detail={'message':'Previous Workflow Run stage is missing from its snapshot','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':run['id'],'previous_stage':prior_stage})
+    from app.workflow_run_store import record_workflow_transition
+    return record_workflow_transition(
+        c,tenant_id=project['tenant_id'],project_id=pid,task_id=tid,
+        from_stage='REVIEW',to_stage=prior_stage,actor_member_id=actor_member_id,
+        actor_type='MEMBER',comment=comment or 'Human review rejected; return for rework',
+        stages=stages,stamp=stamp)
+
+
 def record_human_task_completion(c,pid,tid,actor_member_id,stamp,comment=''):
     """Synchronize a human-approved Task completion with its owning Workflow Run."""
     project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
@@ -4045,6 +4078,8 @@ def review_work_package(package_id:str,b:dict,authorization:str=Header(None)):
             _close_task_agent_grants(c,package['child_task_id'],'DONE',a['id'],stamp)
             record_human_task_completion(c,pid,package['child_task_id'],a['id'],stamp,comment)
             c.execute("UPDATE agent_task_assignments SET status='COMPLETED',updated_at=? WHERE task_id=? AND status='ACCEPTED'",(stamp,package['child_task_id']))
+        else:
+            record_task_review_rejection_stage(c,pid,package['child_task_id'],a['id'],stamp,comment)
         sync_work_package_parent(c,package['child_task_id'],a['id'],'work_package_review_'+decision.lower())
         eid=event(c,'task.work_package.reviewed',a['id'],package['child_task_id'],{
             'work_package_id':package['id'],'parent_task_id':package['parent_task_id'],
