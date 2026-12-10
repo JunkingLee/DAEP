@@ -67,7 +67,7 @@ docker compose -f docker-compose.rc8.yaml ps
 docker compose -f docker-compose.rc8.yaml logs --tail=200 daep-api
 ```
 
-等待 `postgres` 和 `daep-api` 变为 healthy。API 容器启动时会执行 SQLite/核心 schema bootstrap 和 `alembic upgrade head`。
+等待 `postgres` 和 `daep-api` 变为 healthy。API 容器启动时会执行核心 schema bootstrap 和 `alembic upgrade head`；数据库统一使用 PostgreSQL 17。
 
 ## 5. 打开系统
 

@@ -7,7 +7,7 @@ RUN npm run build
 
 FROM python:3.12-slim
 WORKDIR /app
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DAEP_DB_PATH=/data/daep.db
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY alembic.ini ./alembic.ini
@@ -19,7 +19,7 @@ COPY daep_agent_bridge ./daep_agent_bridge
 COPY deploy/postgres ./deploy/postgres
 COPY web ./web
 COPY --from=web2-build /web2/dist ./web2.0/dist
-RUN addgroup --system daep && adduser --system --ingroup daep daep && mkdir -p /data && chown -R daep:daep /data
+RUN addgroup --system daep && adduser --system --ingroup daep daep
 USER daep
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)" || exit 1

@@ -86,3 +86,15 @@ def test_optional_agent_runtime_settings_reach_local_worker_container():
     assert "DAEP_AGENT_RUNTIME_TOKEN=" in env
     assert "当前没有内置的 Agent 模拟器" in guide
     assert "不是 Dry Run" in guide
+
+
+
+def test_database_configuration_no_longer_defaults_to_sqlite():
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    alembic_ini = (ROOT / "alembic.ini").read_text(encoding="utf-8")
+    compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    assert "DAEP_DB_PATH" not in dockerfile
+    assert "sqlite" not in alembic_ini.lower()
+    assert "image: postgres:17" in compose
+    assert "DATABASE_URL: postgresql://" in compose
+    assert "DAEP_DB_PATH" not in compose
