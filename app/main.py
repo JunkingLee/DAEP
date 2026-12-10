@@ -2778,8 +2778,9 @@ def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
     if not pid: raise HTTPException(404,'Task not found')
     task=c.execute('SELECT status,progress FROM tasks WHERE id=?',(tid,)).fetchone()
     if not task: raise HTTPException(404,'Task not found')
-    enforce_workflow_transition(c,pid,task['status'],target_stage)
+    # Validate the immutable Run projection before consulting mutable project workflow config.
     enforce_orchestrated_stage_exit(c,pid,tid,target_stage)
+    enforce_workflow_transition(c,pid,task['status'],target_stage)
     enforce_workflow_stage(c,pid,target_stage,actor_member_id,tid)
     if target_stage == 'DONE':
         enforce_agent_execution_acceptance(c,pid,tid)
