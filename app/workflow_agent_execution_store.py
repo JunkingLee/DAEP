@@ -541,7 +541,22 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
                WHERE tenant_id=? AND id=?""",
             (tenant_id, execution_id),
         ).fetchone()
-        if source and int(source["attempt_count"] or 0) <= int(source["max_retries"] or 0):
+        # Automatic retries are reserved for pure Worker failures in the
+        # currently active stage. A submitted artifact must go through human review.
+        active_stage = c.execute(
+            """SELECT current_stage_key FROM workflow_runs
+               WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND status='ACTIVE'""",
+            (tenant_id, source["project_id"], source["task_id"], source["workflow_run_id"]),
+        ).fetchone() if source else None
+        submitted_artifact = c.execute(
+            """SELECT 1 FROM workflow_agent_execution_artifacts
+               WHERE tenant_id=? AND execution_id=? LIMIT 1""",
+            (tenant_id, execution_id),
+        ).fetchone()
+        if (source and active_stage
+                and str(active_stage["current_stage_key"] or "").upper() == str(source["stage_key"] or "").upper()
+                and not submitted_artifact
+                and int(source["attempt_count"] or 0) <= int(source["max_retries"] or 0)):
             retry_id = "wfaexec_" + uuid.uuid4().hex
             retry_key = "failure-retry:" + execution_id
             available_at = (
@@ -684,16 +699,19 @@ def create_retry_execution(c, *, tenant_id: str, project_id: str,
         c, tenant_id=tenant_id, project_id=project_id,
         execution_id=execution_id,
     )
-    # Failed Worker attempts may be retried by an authorized human without artifacts.
-    is_worker_failure = source["worker_outcome"] == "FAILED"
-    if not rejected and not is_worker_failure:
+    # Human retry is limited to either a pure Worker failure or a
+    # successfully produced Artifact explicitly rejected by a reviewer.
+    is_worker_failure = source["worker_outcome"] == "FAILED" and not rejected
+    is_artifact_rework = source["worker_outcome"] == "SUCCEEDED" and bool(rejected)
+    if not (is_worker_failure or is_artifact_rework):
         return None
     active_run = c.execute(
-        """SELECT id FROM workflow_runs
+        """SELECT current_stage_key FROM workflow_runs
            WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND status='ACTIVE'""",
         (tenant_id, project_id, source["task_id"], source["workflow_run_id"]),
     ).fetchone()
-    if not active_run:
+    if (not active_run or
+            str(active_run["current_stage_key"] or "").upper() != str(source["stage_key"] or "").upper()):
         return None
 
     retry_id = "wfaexec_" + uuid.uuid4().hex

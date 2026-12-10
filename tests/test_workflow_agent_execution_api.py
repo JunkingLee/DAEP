@@ -977,6 +977,12 @@ def test_worker_reported_failure_schedules_bounded_retry_after_delay():
     plan = replace(_plan(), max_retries=1, retry_delay_seconds=15,
                    idempotency_key="wfagent_bounded_failure_retry")
     original, _ = create_or_get_execution(c, plan, "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
+           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]',
+                  '2026-12-07T00:00:00+00:00','2026-12-07T00:00:00+00:00')"""
+    )
     stamps = iter([
         "2026-12-07T10:00:00+00:00",
         "2026-12-07T10:00:01+00:00",
@@ -1038,6 +1044,44 @@ def test_worker_reported_failure_schedules_bounded_retry_after_delay():
         "SELECT COUNT(*) FROM workflow_agent_executions WHERE retry_of_execution_id=?",
         (child["id"],),
     ).fetchone()[0] == 0
+
+
+def test_worker_failure_with_submitted_artifact_waits_for_human_review_instead_of_auto_retry():
+    from dataclasses import replace
+
+    c = _setup()
+    plan = replace(_plan(), max_retries=2, idempotency_key="wfagent_failure_with_artifact")
+    original, _ = create_or_get_execution(c, plan, "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
+           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]',
+                  '2026-12-07T00:00:00+00:00','2026-12-07T00:00:00+00:00')"""
+    )
+    stamps = iter(["2026-12-07T10:00:00+00:00", "2026-12-07T10:00:01+00:00"])
+    routes = _routes(c, require_worker=lambda authorization: None, now=lambda: next(stamps))
+    lease = routes["/internal/v1/workflow-agent-executions/claim"](
+        {"worker_id":"worker-a","limit":1,"lease_seconds":60},
+        authorization="Bearer worker-secret",
+    )["items"][0]
+    result = routes["/internal/v1/workflow-agent-executions/{execution_id}/result"](
+        original["id"],
+        {"worker_id":"worker-a","lease_token":lease["lease_token"],"outcome":"FAILED",
+         "summary":"Partial output requires review",
+         "artifacts":[{"artifact_key":"partial","artifact_type":"document","title":"Partial result",
+                       "uri":"https://example.com/partial"}]},
+        authorization="Bearer worker-secret",
+    )
+    assert result["retry_execution"] is None
+    assert c.execute(
+        "SELECT COUNT(*) FROM workflow_agent_executions WHERE retry_of_execution_id=?",
+        (original["id"],),
+    ).fetchone()[0] == 0
+    artifact = c.execute(
+        "SELECT review_status FROM workflow_agent_execution_artifacts WHERE execution_id=?",
+        (original["id"],),
+    ).fetchone()
+    assert artifact["review_status"] == "PENDING"
 
 
 def test_intervention_queue_only_lists_active_non_superseded_actionable_executions():
