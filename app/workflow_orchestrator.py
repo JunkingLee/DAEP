@@ -218,7 +218,9 @@ def evaluate_workflow_orchestration(
                         "unknown_review_artifact_ids": unknown_review,
                     })
             if blockers and decision not in ("MANUAL_INTERVENTION_REQUIRED", "WAITING_FOR_AGENT_RETRY"):
-                if any("ARTIFACTS_REJECTED" in item.get("reasons", []) for item in blockers):
+                # The aggregate ledger is authoritative even if a blocker payload is
+                # extended or normalized by a future execution adapter.
+                if artifact_totals["rejected"] > 0 or any("ARTIFACTS_REJECTED" in item.get("reasons", []) for item in blockers):
                     decision, action = "REWORK_REQUIRED", "CREATE_REWORK_EXECUTION"
                 elif any(
                     "ARTIFACTS_PENDING_REVIEW" in item.get("reasons", [])
@@ -259,9 +261,13 @@ def evaluate_workflow_orchestration(
             blockers.append({"reason": "NO_CONFIGURED_NEXT_STAGE"})
         elif len(next_keys) > 1:
             selected_branch, branch_error = _resolve_branch_rules(node_config, next_keys, branch_context)
-            if branch_error:
+            # Never index the snapshot with an unresolved or untrusted branch key.
+            if branch_error or not selected_branch or selected_branch not in by_key:
                 decision, action = "BRANCH_SELECTION_REQUIRED", "EVALUATE_BRANCH_CONDITIONS"
-                blockers.append(branch_error)
+                blockers.append(branch_error or {
+                    "reason": "BRANCH_TARGET_NOT_CONFIGURED",
+                    "target_stage_key": selected_branch,
+                })
             else:
                 next_stage = by_key[selected_branch]
                 if decision != "REWORK_REQUIRED":
