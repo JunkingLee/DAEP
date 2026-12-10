@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import os, tempfile, hashlib, sqlite3, json
 os.environ['DAEP_DB_PATH']=os.path.join(tempfile.gettempdir(),'daep-test-suite-v3.db')
+os.environ['DAEP_TEST_ALLOW_SQLITE']='1'
 os.environ['DAEP_ADMIN_TOKEN']='test-admin-token-with-32-characters-minimum'
 os.environ['DAEP_WORKER_TOKEN']='test-worker-token-with-32-characters-minimum'
 try: os.remove(os.environ['DAEP_DB_PATH'])
@@ -12,6 +13,14 @@ init()
 client=TestClient(app)
 ADMIN={'Authorization':'Bearer test-admin-token-with-32-characters-minimum'}
 WORKER={'Authorization':'Bearer test-worker-token-with-32-characters-minimum'}
+
+
+def test_runtime_requires_postgres_without_legacy_test_switch(monkeypatch):
+    import pytest
+    monkeypatch.setattr(main_module, 'DATABASE_URL', '')
+    monkeypatch.delenv('DAEP_TEST_ALLOW_SQLITE', raising=False)
+    with pytest.raises(RuntimeError, match='PostgreSQL is required'):
+        main_module.conn()
 
 
 def test_agent_collaboration_proposal_full_lifecycle_and_human_decision_boundary():

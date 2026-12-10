@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from app.artifact_quality import assess_artifact_quality
 from app.workflow_node_schema import validate_workflow_node_config
 
-DB=os.getenv('DAEP_DB_PATH','/data/daep.db')
+DB=os.getenv('DAEP_DB_PATH','')
 ADMIN_TOKEN=os.getenv('DAEP_ADMIN_TOKEN','change-me-before-use')
 @asynccontextmanager
 async def lifespan(app):
@@ -207,6 +207,10 @@ class _NoopCursor:
     def fetchone(self): return None
     def fetchall(self): return []
 
+def _sqlite_test_mode():
+    """Temporary compatibility switch for the legacy SQLite-only test suite."""
+    return os.getenv('DAEP_TEST_ALLOW_SQLITE') == '1'
+
 def conn():
     if DATABASE_URL.startswith(('postgresql://','postgres://')):
         privileged = _admin_ctx.get() or _service_ctx.get()
@@ -215,11 +219,21 @@ def conn():
                 raise RuntimeError('DAEP_PRIVILEGED_DATABASE_URL is required for platform-admin and internal-service PostgreSQL operations')
             return _PGConn(PRIVILEGED_DATABASE_URL)
         return _PGConn(DATABASE_URL)
-    os.makedirs(os.path.dirname(DB) or '.',exist_ok=True); c=sqlite3.connect(DB,timeout=5); c.row_factory=sqlite3.Row; c.execute('PRAGMA foreign_keys=ON'); c.execute('PRAGMA busy_timeout=5000'); return c
+    if _sqlite_test_mode():
+        if not DB:
+            raise RuntimeError('DAEP_DB_PATH is required when the legacy SQLite test switch is enabled')
+        os.makedirs(os.path.dirname(DB) or '.',exist_ok=True)
+        c=sqlite3.connect(DB,timeout=5); c.row_factory=sqlite3.Row
+        c.execute('PRAGMA foreign_keys=ON'); c.execute('PRAGMA busy_timeout=5000')
+        return c
+    raise RuntimeError('PostgreSQL is required: set DATABASE_URL to a PostgreSQL connection URL')
+
 def begin_serialized_write(c):
-    """Serialize SQLite write-side state transitions; PostgreSQL uses row locks at call sites."""
-    if not DATABASE_URL.startswith(('postgresql://','postgres://')):
+    """PostgreSQL uses row locks; BEGIN IMMEDIATE is restricted to legacy tests."""
+    if _sqlite_test_mode():
         c.execute('BEGIN IMMEDIATE')
+    elif not DATABASE_URL.startswith(('postgresql://','postgres://')):
+        raise RuntimeError('PostgreSQL is required for serialized writes')
 
 def bootstrap():
     service_reset=_service_ctx.set(True)
@@ -232,7 +246,7 @@ def init():
     if not ADMIN_TOKEN or ADMIN_TOKEN == 'change-me-before-use' or len(ADMIN_TOKEN) < 32:
         raise RuntimeError('Set a unique DAEP_ADMIN_TOKEN of at least 32 characters before starting DAEP')
     with conn() as c:
-        if not DATABASE_URL.startswith(('postgresql://','postgres://')): c.execute('PRAGMA journal_mode=WAL')
+        if _sqlite_test_mode(): c.execute('PRAGMA journal_mode=WAL')
         schema='''
         PRAGMA foreign_keys=ON;
         CREATE TABLE IF NOT EXISTS tenants(id TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'ACTIVE',created_at TEXT NOT NULL);
