@@ -246,11 +246,12 @@ def test_workflow_run_restart_creates_new_lineage_and_is_idempotent():
     event = db.execute("""SELECT event_type,comment,sequence_no FROM workflow_run_events
         WHERE workflow_run_id=?""", (created["id"],)).fetchone()
     assert dict(event) == {"event_type":"RUN_RESTARTED","comment":payload["reason"],"sequence_no":1}
-    task_event = db.execute("""SELECT event_type,actor_member_id,task_id,payload
+    task_event = db.execute("""SELECT event_type,actor_member_id,task_id,payload,tenant_id
         FROM events WHERE task_id='task1' AND event_type='task.workflow.restarted'""").fetchone()
     assert task_event["event_type"] == "task.workflow.restarted"
     assert task_event["actor_member_id"] == "manager1"
     assert task_event["task_id"] == "task1"
+    assert task_event["tenant_id"] == "tenant-a"
     task_payload = json.loads(task_event["payload"])
     assert task_payload["from_status"] == "READY"
     assert task_payload["to_status"] == "PLAN"

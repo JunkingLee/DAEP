@@ -1025,13 +1025,13 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             if sync_work_package_parent:
                 sync_work_package_parent(c, parent["task_id"], current.get("id"), "workflow_run_restarted")
             c.execute("""INSERT INTO events
-                (id,event_type,actor_member_id,task_id,payload,created_at)
-                VALUES(?,?,?,?,?,?)""",
+                (id,event_type,actor_member_id,task_id,payload,created_at,tenant_id)
+                VALUES(?,?,?,?,?,?,?)""",
                 ("evt_"+__import__("uuid").uuid4().hex[:16], "task.workflow.restarted",
                  current.get("id"), parent["task_id"],
                  json.dumps({"from_status":task_row["status"],"to_status":stage_key,
                              "parent_workflow_run_id":run_id,"workflow_run_id":new_id,
-                             "reason":reason.strip()}, ensure_ascii=False), stamp))
+                             "reason":reason.strip()}, ensure_ascii=False), stamp, tenant_id))
             c.execute("""INSERT INTO workflow_run_events
                 (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
                  actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
