@@ -1134,6 +1134,86 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             return {"workflow_run_id":run_id,"ancestors":list(reversed(chain)),
                     "children":[dict(item) for item in children]}
     
+    @app.get("/api/v1/projects/{project_id}/workflow-runs/{run_id}/trace")
+    def get_workflow_run_trace(project_id: str, run_id: str, authorization: str = Header(None)):
+        """Read-only, tenant-scoped SDLC trace from requirement to reviewed delivery."""
+        with conn() as c:
+            _, tenant_id = project_context(c, project_id, authorization)
+            run = c.execute("""SELECT wr.id,wr.task_id,wr.status,wr.current_stage_key,
+                    wr.parent_run_id,wr.started_at,wr.updated_at,wr.completed_at,
+                    t.title AS task_title,t.description AS task_description,t.status AS task_status,
+                    t.progress,t.requirement_id,r.title AS requirement_title,r.description AS requirement_description
+                FROM workflow_runs wr
+                JOIN tasks t ON t.id=wr.task_id
+                JOIN requirements r ON r.id=t.requirement_id
+                WHERE wr.tenant_id=? AND wr.project_id=? AND wr.id=?""",
+                (tenant_id,project_id,run_id)).fetchone()
+            if not run:
+                raise HTTPException(404,"Workflow Run not found")
+            task_id=run["task_id"]
+            packages=c.execute("""SELECT w.id,w.parent_task_id,w.child_task_id,w.status,
+                    w.assignee_member_id,w.agent_name,w.correlation_id,w.sla_due_at,
+                    t.title AS child_task_title,t.status AS child_task_status,t.progress AS child_task_progress
+                FROM task_work_packages w JOIN tasks t ON t.id=w.child_task_id
+                WHERE w.tenant_id=? AND w.project_id=? AND
+                    (w.parent_task_id=? OR w.child_task_id=?)
+                ORDER BY w.created_at,w.id""",(tenant_id,project_id,task_id,task_id)).fetchall()
+            execution_rows=c.execute("""SELECT id,stage_key,profile_key,status,worker_outcome,
+                    worker_id,attempt_count,max_retries,retry_of_execution_id,
+                    superseded_by_execution_id,created_at,worker_started_at,worker_finished_at
+                FROM workflow_agent_executions
+                WHERE tenant_id=? AND project_id=? AND workflow_run_id=?
+                ORDER BY created_at,id""",(tenant_id,project_id,run_id)).fetchall()
+            executions=[]
+            for execution in execution_rows:
+                item=dict(execution)
+                artifact_rows=c.execute("""SELECT id,artifact_key,title,review_status,review_comment,
+                        reviewed_by_member_id,reviewed_at,created_at
+                    FROM workflow_agent_execution_artifacts
+                    WHERE tenant_id=? AND execution_id=? ORDER BY created_at,id""",
+                    (tenant_id,execution["id"])).fetchall()
+                item["artifacts"]=[dict(a) for a in artifact_rows]
+                executions.append(item)
+            artifact_rows=c.execute("""SELECT a.id AS artifact_id,a.artifact_type,a.uri,a.commit_sha,
+                    a.created_at,v.id AS artifact_version_id,v.version_number,v.review_status,
+                    v.review_comment,v.reviewed_by_member_id,v.reviewed_at,v.work_package_id,
+                    v.actor_type,v.actor_member_id,v.agent_id
+                FROM artifacts a LEFT JOIN artifact_versions v ON v.artifact_id=a.id
+                WHERE a.tenant_id=? AND a.task_id=? ORDER BY a.created_at,a.id""",
+                (tenant_id,task_id)).fetchall()
+            task_events=c.execute("""SELECT id,event_type,actor_member_id,payload,created_at
+                FROM events WHERE tenant_id=? AND task_id=? ORDER BY created_at,id""",
+                (tenant_id,task_id)).fetchall()
+            run_events=c.execute("""SELECT id,event_type,from_stage_key,to_stage_key,
+                    actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no
+                FROM workflow_run_events WHERE tenant_id=? AND project_id=? AND workflow_run_id=?
+                ORDER BY sequence_no,id""",(tenant_id,project_id,run_id)).fetchall()
+            parsed_task_events=[]
+            for event in task_events:
+                value=dict(event)
+                try: value["payload"]=json.loads(value.get("payload") or "{}")
+                except (TypeError,ValueError): value["payload"]={}
+                parsed_task_events.append(value)
+            parsed_run_events=[]
+            for event in run_events:
+                value=dict(event)
+                try: value["stage_snapshot"]=json.loads(value.pop("stage_snapshot_json") or "{}")
+                except (TypeError,ValueError):
+                    value.pop("stage_snapshot_json",None); value["stage_snapshot"]={}
+                parsed_run_events.append(value)
+            return {
+                "workflow_run":dict(run),
+                "requirement":{"id":run["requirement_id"],"title":run["requirement_title"],
+                               "description":run["requirement_description"]},
+                "task":{"id":task_id,"title":run["task_title"],"description":run["task_description"],
+                        "status":run["task_status"],"progress":run["progress"]},
+                "work_packages":[dict(item) for item in packages],
+                "executions":executions,
+                "artifacts":[dict(item) for item in artifact_rows],
+                "workflow_events":parsed_run_events,
+                "task_events":parsed_task_events,
+            }
+
     @app.get("/api/v1/projects/{project_id}/workflow-runs/{run_id}/events")
     def list_workflow_run_events(project_id: str, run_id: str, before_sequence: int,
                                  limit: int = 50, authorization: str = Header(None)):
