@@ -33,15 +33,23 @@ git log -1 --oneline
 cp .env.example .env
 ```
 
-编辑 `.env`，至少替换以下变量：
+编辑 `.env`，至少替换以下变量。注意：管理员首次登录使用用户名密码，`DAEP_ADMIN_TOKEN` 是平台内部引导凭据，不是 Web 登录密码：
 
 | 变量 | 用途 | 要求 |
 |---|---|---|
-| `DAEP_ADMIN_TOKEN` | 平台管理员初始化凭据 | 独立随机字符串，至少 32 字符 |
+| `DAEP_ADMIN_TOKEN` | 平台内部引导凭据 | 独立随机字符串，至少 32 字符；不要拿它登录 Web |
 | `DAEP_WORKER_TOKEN` | Worker 服务凭据 | 独立随机字符串，至少 32 字符，不能与 Admin Token 相同 |
+| `DAEP_BOOTSTRAP_ADMIN_PASSWORD` | 首次 Web 管理员登录密码 | 12～256 字符；首次启动前设置 |
 | `DAEP_POSTGRES_PASSWORD` | 本地 PostgreSQL 密码 | 独立随机密码 |
 
 本地 RC8 Compose 会将同一个本地数据库账号用于应用的常规连接和特权操作连接，以降低开发环境配置复杂度。这只适用于本地验证；生产部署必须使用 `compose.production.yaml` 的独立数据库角色和密码。
+
+首次启动会创建内置平台管理员账号：
+
+- 用户名：`admin`
+- 密码：你在 `.env` 中设置的 `DAEP_BOOTSTRAP_ADMIN_PASSWORD`
+
+后端仅在管理员账号尚无密码哈希时写入该初始密码；已有密码不会被每次重启覆盖。请在首次登录后通过个人资料页面修改密码，并妥善保管。不要把实际密码贴到聊天、提交到仓库或写入截图。
 
 以下配置在本地验证时可以保持未配置：OIDC、Broker Webhook、TAPD、GitLab、`DAEP_AGENT_RUNTIME_URL`、`DAEP_AGENT_RUNTIME_TOKEN`。不要把真实生产凭据提交到 Git。
 
@@ -134,7 +142,8 @@ docker compose -f docker-compose.rc8.yaml down -v
 
 ## 9. 故障排查
 
-- `DAEP_ADMIN_TOKEN` / `DAEP_WORKER_TOKEN` 缺失：检查 `.env` 文件是否位于仓库根目录。
+- `DAEP_ADMIN_TOKEN` / `DAEP_WORKER_TOKEN` / `DAEP_BOOTSTRAP_ADMIN_PASSWORD` 缺失：检查 `.env` 文件是否位于仓库根目录，并确认变量已替换模板占位值。
+- Web 登录提示用户名或密码错误：确认首次启动前已设置 `DAEP_BOOTSTRAP_ADMIN_PASSWORD`；用户名为 `admin`。如果数据库卷中已有管理员密码，后续修改 `.env` 不会覆盖已有密码。
 - Compose 提示数据库密码缺失：检查 `DAEP_POSTGRES_PASSWORD` 是否已设置。
 - API 容器反复重启：查看 `docker compose ... logs daep-api`，优先检查数据库连接、迁移错误和环境变量。
 - `/readyz` 返回 503：确认 PostgreSQL 容器 healthy，并检查 API 日志中的连接/迁移异常。
