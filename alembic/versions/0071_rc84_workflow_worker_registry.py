@@ -27,7 +27,6 @@ def upgrade():
             last_seen_at TEXT
         )
     """)
-    op.execute("ALTER TABLE public.workflow_workers OWNER TO daep_schema_owner")
     op.execute("CREATE INDEX IF NOT EXISTS idx_workflow_workers_scope_status ON public.workflow_workers(tenant_id,project_id,status,created_at DESC)")
     op.execute("ALTER TABLE public.workflow_workers ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE public.workflow_workers FORCE ROW LEVEL SECURITY")

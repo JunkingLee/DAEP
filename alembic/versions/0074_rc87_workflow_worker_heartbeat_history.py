@@ -24,7 +24,6 @@ def upgrade():
             runtime_health TEXT NOT NULL DEFAULT 'UNKNOWN'
         )
     """)
-    op.execute("ALTER TABLE public.workflow_worker_heartbeat_samples OWNER TO daep_schema_owner")
     op.execute("""CREATE INDEX IF NOT EXISTS idx_workflow_worker_heartbeat_history
         ON public.workflow_worker_heartbeat_samples(tenant_id,project_id,worker_id,observed_at DESC)""")
     op.execute("ALTER TABLE public.workflow_worker_heartbeat_samples ENABLE ROW LEVEL SECURITY")
