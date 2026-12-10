@@ -187,7 +187,7 @@ def test_workflow_run_restart_creates_new_lineage_and_is_idempotent():
         );
         INSERT INTO projects VALUES('p1','tenant-a');
         INSERT INTO requirements VALUES('req1','p1','Requirement');
-        INSERT INTO tasks VALUES('task1','req1','Task');
+        INSERT INTO tasks(id,requirement_id,title) VALUES('task1','req1','Task');
     """)
     ensure_workflow_run_schema(lambda: db)
     snapshot = [
