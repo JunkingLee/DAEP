@@ -5189,7 +5189,10 @@ def report_work_result(tid:str,b:WorkResultIn,authorization:str=Header(None)):
         if b.outcome=='COMPLETE':
             count=c.execute('SELECT COUNT(*) AS n FROM artifacts WHERE task_id=?',(tid,)).fetchone()['n']
             if count<1: raise HTTPException(409,'Submit at least one artifact before reporting completion')
-            enforce_workflow_transition(c,task_project(c,tid),package['task_status'],'REVIEW')
+            package_pid=task_project(c,tid)
+            workflow_stages=active_workflow_run_stages(c,package_pid,tid,package['task_status'])
+            if workflow_stages is None: workflow_stages=project_workflow_config(c,package_pid).get('stages',[])
+            enforce_workflow_transition(c,package_pid,package['task_status'],'REVIEW',workflow_stages)
             status='REVIEW'; progress=100
         else:
             status='BLOCKED'; progress=0
