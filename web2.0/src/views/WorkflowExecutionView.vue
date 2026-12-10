@@ -1643,13 +1643,13 @@ onMounted(async()=>{
               <p class="text-sm font-medium">{{ev.event_type==='RUN_STARTED'?'任务创建 · Workflow 启动':ev.event_type==='RUN_BASELINED'?'首次纳入执行追踪':ev.event_type==='RUN_TERMINATED'?'人工终止执行':ev.from_stage_key+' → '+ev.to_stage_key}}</p>
               <p class="text-xs text-light-on-surface-variant mt-1">{{formatTime(ev.created_at)}} · {{ev.actor_type==='AGENT'?'Agent':'Human / System'}} · {{ev.actor_member_id||'系统事件'}}</p>
               <p v-if="ev.comment" class="text-xs mt-1 text-light-on-surface-variant">{{ev.comment}}</p>
-              <div v-if="eventAcceptanceAudit(ev) as audit" class="mt-2 rounded-lg border border-light-outline-variant bg-light-surface-container-low p-3">
+              <div v-if="eventAcceptanceAudit(ev)" class="mt-2 rounded-lg border border-light-outline-variant bg-light-surface-container-low p-3">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <p class="text-xs font-semibold">阶段验收快照 · {{audit.stage_key}}</p>
-                  <span class="text-[10px] text-light-on-surface-variant">{{audit.stage_acceptance.accepted_execution_count||0}} / {{audit.stage_acceptance.execution_count||0}} 个 Agent 通过</span>
+                  <p class="text-xs font-semibold">阶段验收快照 · {{eventAcceptanceAudit(ev)?.stage_key}}</p>
+                  <span class="text-[10px] text-light-on-surface-variant">{{eventAcceptanceAudit(ev)?.stage_acceptance.accepted_execution_count||0}} / {{eventAcceptanceAudit(ev)?.stage_acceptance.execution_count||0}} 个 Agent 通过</span>
                 </div>
-                <p class="mt-1 text-[10px] text-light-on-surface-variant">决策：{{audit.stage_decision}} · 操作人：{{audit.actor_member_id}} · {{formatTime(audit.advanced_at)}}</p>
-                <div v-for="execution in audit.executions" :key="execution.execution_id" class="mt-2 border-t border-light-outline-variant pt-2">
+                <p class="mt-1 text-[10px] text-light-on-surface-variant">决策：{{eventAcceptanceAudit(ev)?.stage_decision}} · 操作人：{{eventAcceptanceAudit(ev)?.actor_member_id}} · {{formatTime(eventAcceptanceAudit(ev)?.advanced_at||'')}}</p>
+                <div v-for="execution in (eventAcceptanceAudit(ev)?.executions||[])" :key="execution.execution_id" class="mt-2 border-t border-light-outline-variant pt-2">
                   <p class="text-[11px] font-medium">{{execution.profile_key||'Agent'}} · {{execution.execution_id}} · {{execution.worker_outcome||execution.status||'未知'}}</p>
                   <div v-for="artifact in execution.artifacts" :key="artifact.artifact_id" class="mt-1 pl-2 text-[10px] text-light-on-surface-variant">
                     <p>{{artifact.title||artifact.artifact_id}} · {{artifact.review_status}} · 审核人 {{artifact.reviewer_member_id||'—'}} · {{artifact.reviewed_at?formatTime(artifact.reviewed_at):'未审核'}}</p>
