@@ -6644,3 +6644,30 @@ def test_rc62_workflow_template_migration_adds_tenant_rls():
         'daep_tenant_visible(tenant_id)',
     ]:
         assert marker in migration
+
+def test_workflow_transition_rejects_invalid_snapshot_and_task_run_stage_drift():
+    pid, _, _, tid = setup_project_task()
+    with main_module.conn() as db:
+        project = db.execute('SELECT tenant_id FROM projects WHERE id=?', (pid,)).fetchone()
+        run = db.execute("""SELECT id,current_stage_key,workflow_snapshot_json FROM workflow_runs
+            WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
+            ORDER BY started_at DESC LIMIT 1""", (project['tenant_id'],pid,tid)).fetchone()
+        assert run
+        original_snapshot = run['workflow_snapshot_json']
+        db.execute("UPDATE workflow_runs SET workflow_snapshot_json='not-json' WHERE id=?", (run['id'],))
+
+    invalid = client.post(f'/api/v1/tasks/{tid}/workflow-transition', headers=ADMIN,
+        json={'target_stage':'REVIEW','comment':'invalid snapshot must fail closed'})
+    assert invalid.status_code == 409, invalid.text
+    assert invalid.json()['detail']['gate_key'] == 'WORKFLOW_RUN_SNAPSHOT_INVALID'
+    with main_module.conn() as db:
+        assert db.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status'] == 'READY'
+        db.execute("UPDATE workflow_runs SET workflow_snapshot_json=?,current_stage_key='REVIEW' WHERE id=?",
+            (original_snapshot,run['id']))
+
+    drift = client.post(f'/api/v1/tasks/{tid}/workflow-transition', headers=ADMIN,
+        json={'target_stage':'DONE','comment':'task/run drift must fail closed'})
+    assert drift.status_code == 409, drift.text
+    assert drift.json()['detail']['gate_key'] == 'WORKFLOW_RUN_STAGE_MISMATCH'
+    with main_module.conn() as db:
+        assert db.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status'] == 'READY'
