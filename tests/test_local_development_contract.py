@@ -62,3 +62,14 @@ def test_task_creation_starts_workflow_run_from_current_project_snapshot():
     assert "workflow_snapshot_digest(snapshot_json)" in run_store
     assert "创建 Task 时，后端会在同一业务操作中" in guide
     assert "建议先应用并确认模板，再创建用于验证的 Task" in guide
+
+
+def test_workflow_execution_timeline_distinguishes_node_actors_and_runtime_state():
+    view = (ROOT / "web2.0" / "src" / "views" / "WorkflowExecutionView.vue").read_text(encoding="utf-8")
+    assert "AGENT:'Agent 节点'" in view
+    assert "SCRIPT:'脚本节点'" in view
+    assert "CONDITION:'条件判断节点'" in view
+    assert "SUBWORKFLOW:'子流程节点'" in view
+    assert "SYSTEM:'系统节点'" in view
+    assert "未代表外部 Runtime 已启动" in view
+    assert "不调用外部 Agent" in view

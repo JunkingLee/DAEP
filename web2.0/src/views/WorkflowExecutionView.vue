@@ -429,10 +429,17 @@ const selectedExecutionStageFlow=computed(()=> {
     const definition=snapshot.find(stage=>stage.key===stage_key)||{};
     const transitionOut=events.some(event=>event.from_stage_key===stage_key&&event.to_stage_key!==stage_key);
     const isCurrent=selected.value?.current_stage_key===stage_key;
-    const isManual=['MANUAL','HUMAN'].includes(String(definition.node_type||definition.type||'').toUpperCase());
+    const rawNodeType=String(definition.node_type||definition.type||(stage_key==='DONE'?'SYSTEM':'MANUAL')).toUpperCase();
+    const nodeTypeLabels:Record<string,string>={
+      MANUAL:'人工节点',HUMAN:'人工节点',AGENT:'Agent 节点',SCRIPT:'脚本节点',
+      CONDITION:'条件判断节点',SUBWORKFLOW:'子流程节点',SYSTEM:'系统节点',
+    };
+    const isManual=['MANUAL','HUMAN'].includes(rawNodeType);
     const state=review.rejected>0?'REWORK':isCurrent?(isManual?'WAITING_HUMAN':'CURRENT'):transitionOut?'COMPLETED':'PENDING';
     return {
       stage_key,name:typeof definition.name==='string'?definition.name:stageName(stage_key),
+      nodeType:nodeTypeLabels[rawNodeType]||'未识别节点类型',
+      index,executions,review,state,
       nodeType:isManual?'人工节点':'Agent / 系统节点',
       index,executions,review,state,
       reworkCount:executions.filter(item=>!!item.retry_of_execution_id).length,
@@ -1957,6 +1964,9 @@ onMounted(async()=>{
                       <span class="mt-1 block break-all font-mono text-[9px] text-light-on-surface-variant">{{item.stage_key}}</span>
                       <span class="mt-2 block text-[10px] font-medium" :class="item.state==='REWORK'?'text-light-error':item.state==='CURRENT'?'text-light-primary':'text-light-on-surface-variant'">{{executionFlowState(item)}}</span>
                       <span class="mt-1 block text-[9px] text-light-on-surface-variant">{{item.nodeType}} · 点击定位执行</span>
+                       <span v-if="item.nodeType==='Agent 节点'&&!item.executions.length&&item.state==='CURRENT'" class="mt-1 block text-[9px] text-light-on-surface-variant">等待 Orchestrator 生成执行计划；未代表外部 Runtime 已启动</span>
+                       <span v-else-if="item.nodeType==='系统节点'" class="mt-1 block text-[9px] text-light-on-surface-variant">由 DAEP 系统规则处理，不调用外部 Agent</span>
+                       <span v-else-if="item.nodeType==='脚本节点'" class="mt-1 block text-[9px] text-light-on-surface-variant">脚本节点状态以受控执行器配置与执行回报为准</span>
                     </button>
                     <div class="mt-2 space-y-1">
                       <button v-for="execution in item.executions" :key="execution.id" type="button" class="w-full rounded border border-light-outline-variant bg-light-surface p-2 text-left hover:border-light-primary/50" @click="openRelatedExecution(execution)">
