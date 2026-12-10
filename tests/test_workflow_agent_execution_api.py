@@ -748,6 +748,7 @@ def test_rejected_artifact_retry_creates_new_execution_and_passes_review_feedbac
         "2026-12-07T00:02:00+00:00",
         "2026-12-07T00:02:01+00:00",
         "2026-12-07T00:02:02+00:00",
+        "2026-12-07T00:02:03+00:00",
         "2026-12-07T00:03:01+00:00",
     ])
 
@@ -764,6 +765,17 @@ def test_rejected_artifact_retry_creates_new_execution_and_passes_review_feedbac
     assert new_execution["status"] == "PLANNED"
     assert new_execution["retry_of_execution_id"] == record["id"]
     assert new_execution["superseded_by_execution_id"] is None
+    review_route = routes[
+        "/api/v1/projects/{project_id}/workflow-agent-executions/{execution_id}/artifacts/{artifact_id}/review"
+    ]
+    with pytest.raises(HTTPException) as stale_review:
+        review_route(
+            "project-a", record["id"], "artifact-rejected",
+            {"decision": "APPROVE", "comment": "不应允许修改历史驳回记录"},
+            authorization="Bearer member",
+        )
+    assert stale_review.value.status_code == 409
+    assert "immutable" in str(stale_review.value.detail).lower()
     assert new_execution["source_artifacts"] == [{
         "artifact_id": "artifact-rejected",
         "artifact_key": "commit-main",

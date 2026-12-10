@@ -2472,12 +2472,21 @@ def register_workflow_agent_execution_routes(
             if not artifact:
                 raise HTTPException(404, "Agent execution artifact not found")
             execution = c.execute(
-                """SELECT workflow_run_id FROM workflow_agent_executions
-                   WHERE tenant_id=? AND project_id=? AND id=? AND task_id=?""",
+                """SELECT e.workflow_run_id,e.superseded_by_execution_id,
+                          r.status AS workflow_run_status
+                   FROM workflow_agent_executions e
+                   LEFT JOIN workflow_runs r
+                     ON r.tenant_id=e.tenant_id AND r.project_id=e.project_id
+                    AND r.id=e.workflow_run_id
+                   WHERE e.tenant_id=? AND e.project_id=? AND e.id=? AND e.task_id=?""",
                 (project["tenant_id"], project_id, execution_id, artifact["task_id"]),
             ).fetchone()
             if not execution:
                 raise HTTPException(404, "Workflow Agent execution not found")
+            if execution["superseded_by_execution_id"]:
+                raise HTTPException(409, "Superseded Agent execution artifacts are immutable")
+            if execution["workflow_run_status"] != "ACTIVE":
+                raise HTTPException(409, "Artifacts from a closed Workflow Run cannot be reviewed")
 
             is_platform_admin = (
                 current.get("role") == "admin"
