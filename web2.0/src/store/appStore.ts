@@ -558,9 +558,27 @@ export async function loadCollaborationData(pid = appState.selectedProjectId, se
 
 export async function loadCoordination(pid = appState.selectedProjectId, seq = appState.projectSelectionSeq) {
   if (!pid) return;
-  const data = await api<AppState['coordinationData']>(`/api/v1/projects/${pid}/coordination`);
+  const data = await api<Record<string, unknown>>(`/api/v1/projects/${pid}/coordination`);
   if (seq !== appState.projectSelectionSeq || appState.selectedProjectId !== pid) return;
-  appState.coordinationData = data;
+  // The API's public field is exception_work_packages; normalize it to the
+  // stable view-model name consumed by ExceptionsInboxView.
+  const exceptionPackages = data.exception_packages ?? data.exception_work_packages ?? [];
+  const pendingDelegations = Array.isArray(data.pending_delegations)
+    ? data.pending_delegations.map((item) => {
+        const delegation = item as Record<string, unknown>;
+        return {
+          ...delegation,
+          to_name: delegation.to_name ?? delegation.recipient_name ?? '',
+          to_member_id: delegation.to_member_id ?? delegation.recipient_member_id ?? '',
+        };
+      })
+    : [];
+  appState.coordinationData = {
+    exception_packages: Array.isArray(exceptionPackages) ? exceptionPackages as Array<Record<string, unknown>> : [],
+    unclaimed_tasks: Array.isArray(data.unclaimed_tasks) ? data.unclaimed_tasks as Array<Record<string, unknown>> : [],
+    pending_reviews: Array.isArray(data.pending_reviews) ? data.pending_reviews as Array<Record<string, unknown>> : [],
+    pending_delegations: pendingDelegations as AppState['coordinationData']['pending_delegations'],
+  };
 }
 
 export async function loadGovernanceData(pid = appState.selectedProjectId, seq = appState.projectSelectionSeq) {

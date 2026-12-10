@@ -77,8 +77,8 @@ const filteredPendingDelegations = computed(() => {
   if (!qText.value) return list;
   return list.filter(
     (d) =>
-      (d.task_title || d.task_id).toLowerCase().includes(qText.value) ||
-      (d.to_name || d.to_member_id).toLowerCase().includes(qText.value) ||
+      String(d.task_title || d.task_id || '').toLowerCase().includes(qText.value) ||
+      String(d.to_name || d.to_member_id || '').toLowerCase().includes(qText.value) ||
       (d.agent_name || '').toLowerCase().includes(qText.value)
   );
 });
@@ -87,9 +87,9 @@ const filteredNotifications = computed(() => {
   if (!qText.value) return appState.notifications;
   return appState.notifications.filter(
     (m) =>
-      m.title.toLowerCase().includes(qText.value) ||
-      m.content.toLowerCase().includes(qText.value) ||
-      m.message_type.toLowerCase().includes(qText.value)
+      String(m.title || '').toLowerCase().includes(qText.value) ||
+      String(m.content || '').toLowerCase().includes(qText.value) ||
+      String(m.message_type || '').toLowerCase().includes(qText.value)
   );
 });
 
@@ -97,7 +97,7 @@ const filteredDelivery = computed(() => {
   if (!qText.value) return appState.notificationDelivery;
   return appState.notificationDelivery.filter(
     (row) =>
-      row.title.toLowerCase().includes(qText.value) ||
+      String(row.title || '').toLowerCase().includes(qText.value) ||
       (row.delivery_status || row.delivery?.status || '').toLowerCase().includes(qText.value)
   );
 });
