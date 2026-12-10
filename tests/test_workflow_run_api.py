@@ -236,6 +236,7 @@ def test_workflow_orchestration_api_reports_agent_acceptance_and_next_node():
     assert unverified.value.detail["code"] == "WORKFLOW_RUN_SNAPSHOT_UNVERIFIED"
     db.execute("UPDATE workflow_runs SET workflow_snapshot_sha256=? WHERE id='run1'",
                (workflow_snapshot_digest(json.dumps(snapshot)),))
+    db.commit()
     result = route("p1","run1",authorization="member")
     assert result["decision"] == "READY_FOR_NEXT_STAGE"
     assert result["current_node_type"] == "AGENT"
@@ -322,6 +323,7 @@ def test_workflow_advance_rechecks_decision_and_uses_governed_transition_adapter
     assert unverified.value.detail["code"] == "WORKFLOW_RUN_SNAPSHOT_UNVERIFIED"
     db.execute("UPDATE workflow_runs SET workflow_snapshot_sha256=? WHERE id='run1'",
                (workflow_snapshot_digest(json.dumps(snapshot)),))
+    db.commit()
     result = route("p1","run1",{"expected_current_stage_key":"IMPLEMENT"},authorization="member")
     assert result["status"] == "ADVANCED"
     assert result["from_stage_key"] == "IMPLEMENT"
@@ -486,9 +488,9 @@ def test_workflow_run_observability_reports_stage_sla_worker_outcomes_and_rework
     ]
     db.execute("""INSERT INTO workflow_runs
         (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
-         started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)""",
+         workflow_snapshot_sha256,started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)""",
         ("run1","tenant-a","p1","task1","ACTIVE","BUILD",json.dumps(snapshot),
-         "2026-12-08T00:00:00Z","2026-12-08T00:02:00Z"))
+         workflow_snapshot_digest(json.dumps(snapshot)),"2026-12-08T00:00:00Z","2026-12-08T00:02:00Z"))
     for sequence, stage, stamp, event_type in (
         (1,"DESIGN","2026-12-08T00:00:00Z","RUN_STARTED"),
         (2,"BUILD","2026-12-08T00:02:00Z","STAGE_TRANSITIONED"),
