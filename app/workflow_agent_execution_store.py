@@ -257,11 +257,12 @@ def create_or_get_execution(c, plan, timestamp: str) -> tuple[dict[str, Any], bo
     """Atomically create one PLANNED record per tenant/idempotency key."""
     execution_id = f"wfaexec_{uuid.uuid4().hex}"
     insert_cursor = c.execute(
-        """INSERT OR IGNORE INTO workflow_agent_executions
+        """INSERT INTO workflow_agent_executions
            (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
             initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
             retry_delay_seconds,result_json,created_at,updated_at)
-           VALUES(?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?)""",
+           VALUES(?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?)
+           ON CONFLICT (tenant_id, idempotency_key) DO NOTHING""",
         (execution_id, plan.tenant_id, plan.project_id, plan.task_id,
          plan.workflow_run_id, plan.stage_key, plan.profile_key,
          plan.initiated_by_member_id, plan.idempotency_key, plan.timeout_seconds,
@@ -567,12 +568,13 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
                 + timedelta(seconds=int(source["retry_delay_seconds"] or 0))
             ).isoformat()
             inserted = c.execute(
-                """INSERT OR IGNORE INTO workflow_agent_executions
+                """INSERT INTO workflow_agent_executions
                    (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
                     initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
                     retry_delay_seconds,result_json,attempt_count,retry_of_execution_id,
                     available_at,created_at,updated_at)
-                   VALUES(?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?,?,?,?)""",
+                   VALUES(?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?,?,?,?)
+                   ON CONFLICT (tenant_id, idempotency_key) DO NOTHING""",
                 (retry_id,tenant_id,source["project_id"],source["task_id"],
                  source["workflow_run_id"],source["stage_key"],source["profile_key"],
                  source["initiated_by_member_id"],retry_key,source["timeout_seconds"],
@@ -899,7 +901,7 @@ def create_or_get_orchestrated_execution(
     idempotency_key = f"orchestrator:{workflow_run_id}:{stage_key}"
     plan_id = "wfaexec_" + uuid.uuid4().hex
     cursor = c.execute(
-        """INSERT OR IGNORE INTO workflow_agent_executions
+        """INSERT INTO workflow_agent_executions
            (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
             initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
             retry_delay_seconds,result_json,created_at,updated_at)

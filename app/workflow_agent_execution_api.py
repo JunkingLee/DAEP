@@ -1902,11 +1902,12 @@ def register_workflow_agent_execution_routes(
                     raise HTTPException(409, "Feedback source Task or Requirement is unavailable")
                 feedback_item_id = "sdlc_feedback_" + uuid.uuid4().hex
                 c.execute(
-                    """INSERT OR IGNORE INTO workflow_sdlc_feedback_items
+                    """INSERT INTO workflow_sdlc_feedback_items
                        (id,tenant_id,project_id,requirement_id,task_id,workflow_run_id,
                         execution_id,feedback_stage_key,root_cause_category,root_cause_note,
                         corrective_action,status,created_by_member_id,created_at,updated_at)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,'OPEN',?,?,?)""",
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,'OPEN',?,?,?)
+                       ON CONFLICT (execution_id) DO NOTHING""",
                     (feedback_item_id, project["tenant_id"], project_id, task["requirement_id"],
                      execution["task_id"], execution["workflow_run_id"], execution_id,
                      feedback_stage_key, root_cause_category, root_cause_note,
