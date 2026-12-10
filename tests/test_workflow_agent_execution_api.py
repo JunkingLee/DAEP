@@ -2234,3 +2234,53 @@ def test_multi_round_rework_preserves_root_artifact_lineage():
         "reviewed_by_member_id": "member-a",
     }
 
+
+
+def test_failed_worker_partial_artifact_can_only_rework_after_human_rejection():
+    from app.workflow_agent_execution_store import create_retry_execution
+
+    c = _setup()
+    original, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
+    c.execute(
+        """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
+           VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]',
+                  '2026-12-07T00:00:00+00:00','2026-12-07T00:00:00+00:00')"""
+    )
+    c.execute(
+        "UPDATE workflow_agent_executions SET worker_outcome='FAILED' WHERE id=?",
+        (original["id"],),
+    )
+    assert create_retry_execution(
+        c, tenant_id="tenant-a", project_id="project-a", execution_id=original["id"],
+        actor_member_id="member-a", reason="Worker 失败但尚无审核结论",
+        timestamp="2026-12-07T00:01:00+00:00",
+    ) is None
+    c.execute(
+        """INSERT INTO workflow_agent_execution_artifacts
+           (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,title,uri,
+            review_status,created_at)
+           VALUES('partial-artifact','tenant-a',?,'project-a','task-a','partial','document',
+                  'Partial output','https://example.com/partial','PENDING','2026-12-07T00:00:30+00:00')""",
+        (original["id"],),
+    )
+    assert create_retry_execution(
+        c, tenant_id="tenant-a", project_id="project-a", execution_id=original["id"],
+        actor_member_id="member-a", reason="待审核交付物不得绕过人审",
+        timestamp="2026-12-07T00:02:00+00:00",
+    ) is None
+    c.execute(
+        """UPDATE workflow_agent_execution_artifacts
+           SET review_status='REJECTED',review_comment='需要补齐完整实现',
+               reviewed_by_member_id='member-a',reviewed_at='2026-12-07T00:03:00+00:00'
+           WHERE id='partial-artifact'"""
+    )
+    rework = create_retry_execution(
+        c, tenant_id="tenant-a", project_id="project-a", execution_id=original["id"],
+        actor_member_id="member-a", reason="按驳回意见补齐实现",
+        timestamp="2026-12-07T00:04:00+00:00",
+    )
+    assert rework is not None
+    assert rework["retry_of_execution_id"] == original["id"]
+    assert rework["source_artifacts"][0]["artifact_id"] == "partial-artifact"
+    assert rework["source_artifacts"][0]["review_comment"] == "需要补齐完整实现"
