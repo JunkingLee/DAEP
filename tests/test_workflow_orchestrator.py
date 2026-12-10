@@ -254,3 +254,47 @@ def test_agent_stage_acceptance_ledger_excludes_superseded_executions():
     assert ledger["all_accepted"] is True
     assert [item["execution_id"] for item in ledger["executions"]] == ["new"]
 
+
+def test_declarative_branch_rules_select_approved_path():
+    snapshot = _snapshot(next_keys=["REVIEW", "DONE"])
+    snapshot[0]["node_config"]["branch_rules"] = [
+        {"to": "REVIEW", "when": {"field": "stage_acceptance.all_accepted", "value": True}},
+        {"to": "DONE", "default": True},
+    ]
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=snapshot, current_stage_key="IMPLEMENT",
+        executions=[{"id": "e1", "stage_key": "IMPLEMENT", "worker_outcome": "SUCCEEDED",
+                     "artifacts": [{"id": "a1", "review_status": "APPROVED"}] }],
+    )
+    assert result["decision"] == "READY_FOR_NEXT_STAGE"
+    assert result["next_stage_key"] == "REVIEW"
+    assert result["selected_branch_stage_key"] == "REVIEW"
+
+
+def test_declarative_branch_rules_default_to_rework_for_rejected_artifact():
+    snapshot = _snapshot(next_keys=["REVIEW", "DONE"])
+    snapshot[0]["node_config"]["branch_rules"] = [
+        {"to": "REVIEW", "when": {"field": "stage_acceptance.all_accepted", "value": True}},
+        {"to": "DONE", "default": True},
+    ]
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=snapshot, current_stage_key="IMPLEMENT",
+        executions=[{"id": "e1", "stage_key": "IMPLEMENT", "worker_outcome": "SUCCEEDED",
+                     "artifacts": [{"id": "a1", "review_status": "REJECTED"}] }],
+    )
+    assert result["decision"] == "READY_FOR_NEXT_STAGE"
+    assert result["next_stage_key"] == "DONE"
+
+
+def test_branch_rules_reject_targets_outside_configured_edges():
+    snapshot = _snapshot(next_keys=["REVIEW", "DONE"])
+    snapshot[0]["node_config"]["branch_rules"] = [
+        {"to": "MISSING", "default": True},
+    ]
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=snapshot, current_stage_key="IMPLEMENT",
+        executions=[{"id": "e1", "stage_key": "IMPLEMENT", "worker_outcome": "SUCCEEDED",
+                     "artifacts": [{"id": "a1", "review_status": "APPROVED"}] }],
+    )
+    assert result["decision"] == "BRANCH_SELECTION_REQUIRED"
+    assert result["blockers"][0]["reason"] == "BRANCH_TARGET_NOT_CONFIGURED"

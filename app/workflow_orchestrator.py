@@ -11,6 +11,62 @@ from typing import Any
 _SUPPORTED_NODE_TYPES = {"MANUAL", "AGENT", "SCRIPT", "CONDITION", "SUBWORKFLOW", "SYSTEM"}
 
 
+def _resolve_branch_rules(node_config: dict[str, Any], next_keys: list[str], context: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+    """Resolve allowlisted declarative branch predicates; never execute user expressions."""
+    rules = node_config.get("branch_rules")
+    if not isinstance(rules, list) or not rules:
+        return None, None
+    acceptance = context["stage_acceptance"]
+    allowed = {
+        "stage_acceptance.all_accepted": acceptance["all_accepted"],
+        "stage_acceptance.execution_count": acceptance["execution_count"],
+        "stage_acceptance.artifact_counts.total": acceptance["artifact_counts"]["total"],
+        "stage_acceptance.artifact_counts.approved": acceptance["artifact_counts"]["approved"],
+        "stage_acceptance.artifact_counts.pending": acceptance["artifact_counts"]["pending"],
+        "stage_acceptance.artifact_counts.rejected": acceptance["artifact_counts"]["rejected"],
+        "failed_execution_count": context["failed_execution_count"],
+    }
+    matched, default_target = [], None
+    for rule in rules:
+        if not isinstance(rule, dict):
+            return None, {"reason": "INVALID_BRANCH_RULE"}
+        target = str(rule.get("to") or "").strip().upper()
+        if not target or target not in next_keys:
+            return None, {"reason": "BRANCH_TARGET_NOT_CONFIGURED", "target_stage_key": target or None}
+        if rule.get("default") is True:
+            if default_target is not None:
+                return None, {"reason": "MULTIPLE_DEFAULT_BRANCHES"}
+            default_target = target
+            continue
+        predicate = rule.get("when")
+        if not isinstance(predicate, dict):
+            return None, {"reason": "BRANCH_PREDICATE_REQUIRED", "target_stage_key": target}
+        field, operator = predicate.get("field"), str(predicate.get("operator") or "eq").lower()
+        if field not in allowed:
+            return None, {"reason": "UNSUPPORTED_BRANCH_FIELD", "field": field}
+        actual, expected = allowed[field], predicate.get("value")
+        try:
+            checks = {"eq": actual == expected, "ne": actual != expected,
+                      "gt": actual is not None and actual > expected,
+                      "gte": actual is not None and actual >= expected,
+                      "lt": actual is not None and actual < expected,
+                      "lte": actual is not None and actual <= expected,
+                      "in": isinstance(expected, list) and actual in expected}
+        except TypeError:
+            return None, {"reason": "BRANCH_PREDICATE_TYPE_MISMATCH", "field": field}
+        if operator not in checks:
+            return None, {"reason": "UNSUPPORTED_BRANCH_OPERATOR", "operator": operator}
+        if checks[operator]:
+            matched.append(target)
+    matched = list(dict.fromkeys(matched))
+    if len(matched) > 1:
+        return None, {"reason": "AMBIGUOUS_BRANCH_RULES", "matched_stage_keys": matched}
+    if matched:
+        return matched[0], None
+    if default_target:
+        return default_target, None
+    return None, {"reason": "NO_BRANCH_RULE_MATCHED", "candidate_stage_keys": next_keys}
+
 def evaluate_workflow_orchestration(
     *,
     workflow_snapshot: list[dict[str, Any]],
@@ -180,15 +236,27 @@ def evaluate_workflow_orchestration(
         str(key).strip().upper() for key in raw_next
         if isinstance(key, str) and str(key).strip().upper() in by_key
     ))
+    branch_context = {
+        "stage_acceptance": stage_acceptance,
+        "failed_execution_count": sum(1 for item in stage_executions if item.get("worker_outcome") == "FAILED"),
+    }
+    selected_branch = None
     next_stage = by_key.get(next_keys[0]) if len(next_keys) == 1 else None
     if decision == "READY_TO_EVALUATE_EXIT":
         if not next_keys:
             decision, action = "NO_NEXT_STAGE", "REVIEW_WORKFLOW_TERMINAL_CONFIGURATION"
             blockers.append({"reason": "NO_CONFIGURED_NEXT_STAGE"})
         elif len(next_keys) > 1:
-            decision, action = "BRANCH_SELECTION_REQUIRED", "EVALUATE_BRANCH_CONDITIONS"
-            blockers.append({"reason": "MULTIPLE_NEXT_STAGES", "candidate_stage_keys": next_keys})
+            selected_branch, branch_error = _resolve_branch_rules(node_config, next_keys, branch_context)
+            if branch_error:
+                decision, action = "BRANCH_SELECTION_REQUIRED", "EVALUATE_BRANCH_CONDITIONS"
+                blockers.append(branch_error)
+            else:
+                next_stage = by_key[selected_branch]
+                decision = "READY_FOR_NEXT_STAGE"
         else:
+            decision = "READY_FOR_NEXT_STAGE"
+        if decision == "READY_FOR_NEXT_STAGE" and next_stage:
             next_type = str((next_stage.get("node_config") or {}).get("node_type") or "MANUAL").upper()
             action = {
                 "AGENT": "PLAN_AGENT_EXECUTION",
@@ -198,7 +266,6 @@ def evaluate_workflow_orchestration(
                 "CONDITION": "EVALUATE_DECLARATIVE_CONDITIONS",
                 "SUBWORKFLOW": "WAIT_FOR_SUBWORKFLOW_RUNTIME",
             }.get(next_type, "RECONCILE_WORKFLOW_CONFIGURATION")
-            decision = "READY_FOR_NEXT_STAGE"
 
     return {
         "decision": decision,
@@ -211,6 +278,8 @@ def evaluate_workflow_orchestration(
             if next_stage else None
         ),
         "candidate_next_stage_keys": next_keys,
+        "selected_branch_stage_key": selected_branch,
+        "branch_context": branch_context,
         "action": action,
         "blockers": blockers,
         "execution_count": len(stage_executions),
