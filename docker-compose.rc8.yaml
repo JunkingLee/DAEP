@@ -55,6 +55,9 @@ services:
       DAEP_BROKER_WEBHOOK_URL: ${DAEP_BROKER_WEBHOOK_URL:-}
       DAEP_BROKER_WEBHOOK_TOKEN: ${DAEP_BROKER_WEBHOOK_TOKEN:-}
       DAEP_WORKER_ID: ${DAEP_WORKER_ID:-worker-1}
+      # Optional: only set these when a trusted external Agent Runtime is available.
+      DAEP_AGENT_RUNTIME_URL: ${DAEP_AGENT_RUNTIME_URL:-}
+      DAEP_AGENT_RUNTIME_TOKEN: ${DAEP_AGENT_RUNTIME_TOKEN:-}
     depends_on: [daep-api]
     restart: unless-stopped
 

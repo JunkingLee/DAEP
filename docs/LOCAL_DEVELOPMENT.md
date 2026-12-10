@@ -98,7 +98,21 @@ docker compose -f docker-compose.rc8.yaml --profile broker up --build -d
 docker compose -f docker-compose.rc8.yaml logs -f daep-worker
 ```
 
-注意：启动 Worker 不代表真实外部 Agent Runtime 已接入。没有配置并验证外部 Runtime 时，不能将 Worker 在线等同于 Agent 已执行任务。
+注意：启动 Worker 不代表真实外部 Agent Runtime 已接入。没有配置并验证外部 Runtime 时，Worker 只处理已配置的 Outbox / 提醒任务，不会领取 Agent Execution；不能将 Worker 在线等同于 Agent 已执行任务。
+
+### 可选：接入外部 Agent Runtime
+
+本地默认不配置 Runtime 时，Workflow 执行中心只展示 Orchestrator 生成的执行计划和队列状态。当前没有内置的 Agent 模拟器；不要把 PLANNED 状态或空队列误认为 Dry Run 已完成。
+
+如需验证真实 Worker 协议：
+
+1. 准备实现 `daep.agent-execution.v1` 的可信 Runtime HTTPS 服务；仅 localhost 开发端点允许 HTTP。
+2. 在根目录 `.env` 中设置 `DAEP_AGENT_RUNTIME_URL` 和独立的 `DAEP_AGENT_RUNTIME_TOKEN`（至少 32 字符）。不要复用 Worker/Admin Token。
+3. 重启可选 Worker：`docker compose -f docker-compose.rc8.yaml --profile broker up --build -d daep-worker`。
+4. 检查 `docker compose -f docker-compose.rc8.yaml logs -f daep-worker`，确认 Worker 领取执行、按租约续约、读取授权上下文并回报结果。
+5. 回到执行中心核对 Worker ID、真实终态回报和事件记录。Worker 回报 SUCCEEDED 后，Artifact 仍须由授权人员逐个审核。
+
+Runtime 请求协议、上下文范围和响应格式见 `daep_worker/README.md`。未配置 Runtime 时，无需启动 Worker 来验证纯 Workflow 配置、阶段流转和人工审核。
 
 ## 7. 首次登录后的初始化
 
@@ -129,7 +143,7 @@ docker compose -f docker-compose.rc8.yaml logs -f daep-worker
 3. 需求与任务：创建需求、验收标准、任务及任务分配。
 4. Workflow：载入内置模板、检查阶段与分支、保存项目 Workflow。
 5. 执行中心：创建 Workflow Run，检查阶段轨迹和 Execution 列表。
-6. Agent 执行：先验证执行计划 / Dry Run；只有配置了可信外部 Runtime 后才验证真实调用。
+6. Agent 执行：默认只验证执行计划与队列观测（不是 Dry Run，也不会产生模拟执行结果）；只有配置可信外部 Runtime 后，才启动 Worker 并验证真实协议调用。
 7. Artifact：提交交付物，确认人工审核、批准和驳回行为。
 8. 返工 Loop：驳回 Artifact，确认生成返工 Execution、回到目标阶段，再次执行和审核。
 9. 审计追溯：检查阶段迁移事件、审核记录、返工来源和操作人。

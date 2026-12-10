@@ -73,3 +73,16 @@ def test_workflow_execution_timeline_distinguishes_node_actors_and_runtime_state
     assert "SYSTEM:'系统节点'" in view
     assert "未代表外部 Runtime 已启动" in view
     assert "不调用外部 Agent" in view
+
+
+def test_optional_agent_runtime_settings_reach_local_worker_container():
+    compose = (ROOT / "docker-compose.rc8.yaml").read_text(encoding="utf-8")
+    env = (ROOT / ".env.example").read_text(encoding="utf-8")
+    guide = (ROOT / "docs" / "LOCAL_DEVELOPMENT.md").read_text(encoding="utf-8")
+    worker_block = compose.split("  daep-worker:", 1)[1].split("\n  volumes:", 1)[0]
+    assert "DAEP_AGENT_RUNTIME_URL: ${DAEP_AGENT_RUNTIME_URL:-}" in worker_block
+    assert "DAEP_AGENT_RUNTIME_TOKEN: ${DAEP_AGENT_RUNTIME_TOKEN:-}" in worker_block
+    assert "DAEP_AGENT_RUNTIME_URL=" in env
+    assert "DAEP_AGENT_RUNTIME_TOKEN=" in env
+    assert "当前没有内置的 Agent 模拟器" in guide
+    assert "不是 Dry Run" in guide
