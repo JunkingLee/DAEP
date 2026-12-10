@@ -15,7 +15,7 @@ def _resolve_branch_rules(node_config: dict[str, Any], next_keys: list[str], con
     """Resolve allowlisted declarative branch predicates; never execute user expressions."""
     rules = node_config.get("branch_rules")
     if not isinstance(rules, list) or not rules:
-        return None, None
+        return None, {"reason": "MULTIPLE_NEXT_STAGES", "candidate_stage_keys": next_keys}
     acceptance = context["stage_acceptance"]
     allowed = {
         "stage_acceptance.all_accepted": acceptance["all_accepted"],
@@ -264,10 +264,12 @@ def evaluate_workflow_orchestration(
                 blockers.append(branch_error)
             else:
                 next_stage = by_key[selected_branch]
-                decision = "READY_FOR_NEXT_STAGE"
+                if decision != "REWORK_REQUIRED":
+                    decision = "READY_FOR_NEXT_STAGE"
         else:
-            decision = "READY_FOR_NEXT_STAGE"
-        if decision == "READY_FOR_NEXT_STAGE" and next_stage:
+            if decision != "REWORK_REQUIRED":
+                decision = "READY_FOR_NEXT_STAGE"
+        if decision in ("READY_FOR_NEXT_STAGE", "REWORK_REQUIRED") and next_stage:
             next_type = str((next_stage.get("node_config") or {}).get("node_type") or "MANUAL").upper()
             action = {
                 "AGENT": "PLAN_AGENT_EXECUTION",
