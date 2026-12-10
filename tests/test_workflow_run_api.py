@@ -1253,6 +1253,18 @@ def test_rejected_artifact_can_advance_to_configured_rework_agent_stage():
     assert result["status"] == "ADVANCED"
     assert result["to_stage_key"] == "REWORK"
     assert result["agent_execution"]["profile_key"] == "engineering.default"
+    assert result["agent_execution"]["retry_of_execution_id"] == "exec-rejected"
+    assert result["agent_executions"][0]["retry_of_execution_id"] == "exec-rejected"
+    rework = db.execute(
+        "SELECT stage_key,retry_of_execution_id,superseded_by_execution_id FROM workflow_agent_executions WHERE retry_of_execution_id='exec-rejected'"
+    ).fetchone()
+    assert rework["stage_key"] == "REWORK"
+    assert rework["retry_of_execution_id"] == "exec-rejected"
+    assert rework["superseded_by_execution_id"] is None
+    original = db.execute(
+        "SELECT superseded_by_execution_id FROM workflow_agent_executions WHERE id='exec-rejected'"
+    ).fetchone()
+    assert original["superseded_by_execution_id"] == result["agent_execution"]["id"]
     assert calls[0][3] == "Orchestrator 推进：IMPLEMENT → REWORK"
     audit = json.loads(db.execute(
         "SELECT stage_snapshot_json FROM workflow_run_events WHERE id='wfre-rework'"

@@ -666,8 +666,13 @@ def _retry_artifact_lineage(c, *, tenant_id: str, project_id: str,
 
 def create_retry_execution(c, *, tenant_id: str, project_id: str,
                            execution_id: str, actor_member_id: str,
-                           reason: str, timestamp: str) -> dict[str, Any] | None:
-    """Create a fresh execution for a rejected attempt and preserve its history."""
+                           reason: str, timestamp: str,
+                           target_stage_key: str | None = None,
+                           profile_key: str | None = None,
+                           timeout_seconds: int | None = None,
+                           max_retries: int | None = None,
+                           retry_delay_seconds: int | None = None) -> dict[str, Any] | None:
+    """Create a fresh execution for a rejected attempt, optionally at a Workflow-selected rework stage."""
     source = c.execute(
         """SELECT * FROM workflow_agent_executions
            WHERE tenant_id=? AND project_id=? AND id=?""",
@@ -717,8 +722,19 @@ def create_retry_execution(c, *, tenant_id: str, project_id: str,
            WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND status='ACTIVE'""",
         (tenant_id, project_id, source["task_id"], source["workflow_run_id"]),
     ).fetchone()
-    if (not active_run or
-            str(active_run["current_stage_key"] or "").upper() != str(source["stage_key"] or "").upper()):
+    target_stage = str(target_stage_key or source["stage_key"] or "").strip().upper()
+    if (not active_run or not target_stage or
+            str(active_run["current_stage_key"] or "").upper() != target_stage):
+        return None
+    if target_stage != str(source["stage_key"] or "").upper() and not is_artifact_rework:
+        return None
+    target_profile = str(profile_key or source["profile_key"] or "").strip()
+    target_timeout = int(timeout_seconds if timeout_seconds is not None else source["timeout_seconds"])
+    target_max_retries = int(max_retries if max_retries is not None else source["max_retries"])
+    target_retry_delay = int(retry_delay_seconds if retry_delay_seconds is not None else source["retry_delay_seconds"])
+    if (not target_profile or not 30 <= target_timeout <= 86400
+            or not 0 <= target_max_retries <= 10
+            or not 0 <= target_retry_delay <= 3600):
         return None
 
     retry_id = "wfaexec_" + uuid.uuid4().hex
@@ -738,19 +754,21 @@ def create_retry_execution(c, *, tenant_id: str, project_id: str,
             retry_delay_seconds,result_json,retry_of_execution_id,created_at,updated_at)
            VALUES(?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?,?)""",
         (retry_id, tenant_id, project_id, source["task_id"], source["workflow_run_id"],
-         source["stage_key"], source["profile_key"], actor_member_id, idempotency_key,
-         source["timeout_seconds"], source["max_retries"], source["retry_delay_seconds"],
+         target_stage, target_profile, actor_member_id, idempotency_key,
+         target_timeout, target_max_retries, target_retry_delay,
          execution_id, timestamp, timestamp),
     )
     _event(c, execution_id, tenant_id, "workflow.agent_execution.retry_requested",
            actor_member_id,
-           {"retry_execution_id": retry_id, "reason": reason,
+           {"retry_execution_id": retry_id, "source_stage_key": source["stage_key"],
+            "target_stage_key": target_stage, "reason": reason,
             "rejected_artifact_ids": [item["id"] for item in rejected],
             "source_artifacts": source_artifacts, "lineage_chain": lineage_chain}, timestamp)
     _event(c, retry_id, tenant_id, "workflow.agent_execution.retry_created",
            actor_member_id,
-           {"retry_of_execution_id": execution_id, "stage_key": source["stage_key"],
-            "reason": reason, "rejected_artifact_ids": [item["id"] for item in rejected],
+           {"retry_of_execution_id": execution_id, "source_stage_key": source["stage_key"],
+            "stage_key": target_stage, "reason": reason,
+            "rejected_artifact_ids": [item["id"] for item in rejected],
             "source_artifacts": source_artifacts, "lineage_chain": lineage_chain}, timestamp)
     row = c.execute(
         "SELECT * FROM workflow_agent_executions WHERE tenant_id=? AND id=?",

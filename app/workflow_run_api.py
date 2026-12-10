@@ -882,7 +882,48 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 )
                 workflow_run_event_id = workflow_event["id"]
             planned_execution = None
-            if next_type == "AGENT":
+            rework_executions = []
+            if next_type == "AGENT" and decision.get("decision") == "REWORK_REQUIRED":
+                from app.workflow_agent_execution_store import create_retry_execution
+                rework_sources = [
+                    item for item in executions
+                    if str(item.get("stage_key") or "").upper() == str(run["current_stage_key"] or "").upper()
+                    and not item.get("superseded_by_execution_id")
+                    and any(artifact.get("review_status") == "REJECTED"
+                            for artifact in item.get("artifacts") or [])
+                ]
+                if not rework_sources:
+                    raise HTTPException(409, detail={
+                        "message": "Rework transition has no explicitly rejected source execution",
+                        "decision": decision,
+                    })
+                try:
+                    for source_execution in rework_sources:
+                        created_rework = create_retry_execution(
+                            c, tenant_id=tenant_id, project_id=project_id,
+                            execution_id=source_execution["id"], actor_member_id=current["id"],
+                            reason=("Workflow 回退返工：" + run["current_stage_key"]
+                                    + " → " + decision["next_stage_key"]),
+                            timestamp=now(), target_stage_key=decision["next_stage_key"],
+                            profile_key=profile_key,
+                            timeout_seconds=int(node_config.get("timeout_seconds", 1800)),
+                            max_retries=int(node_config.get("max_retries", 1)),
+                            retry_delay_seconds=int(node_config.get("retry_delay_seconds", 30)),
+                        )
+                        if created_rework is None:
+                            raise HTTPException(409, detail={
+                                "message": "Rejected source execution could not be linked to the rework stage",
+                                "source_execution_id": source_execution["id"],
+                            })
+                        rework_executions.append(created_rework)
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(409, detail={
+                        "message": "Rework AGENT node execution policy is invalid",
+                        "reason": str(exc),
+                    })
+                planned_execution = rework_executions[0] if rework_executions else None
+                created = bool(rework_executions)
+            elif next_type == "AGENT":
                 from app.workflow_agent_execution_store import create_or_get_orchestrated_execution
                 try:
                     planned_execution, created = create_or_get_orchestrated_execution(
@@ -913,8 +954,13 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                     "id": planned_execution["id"],
                     "profile_key": planned_execution["profile_key"],
                     "status": planned_execution["status"],
+                    "retry_of_execution_id": planned_execution.get("retry_of_execution_id"),
                     "created": created,
                 } if planned_execution else None),
+                "agent_executions": [{
+                    "id": item["id"], "profile_key": item["profile_key"],
+                    "status": item["status"], "retry_of_execution_id": item.get("retry_of_execution_id"),
+                } for item in rework_executions],
                 "status": "ADVANCED",
             }
 
