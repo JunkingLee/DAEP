@@ -18,11 +18,21 @@ def ensure_workflow_run_schema(conn_factory):
             task_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('ACTIVE','COMPLETED','CANCELLED')),
             current_stage_key TEXT NOT NULL, workflow_snapshot_json TEXT NOT NULL,
             started_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT,
+            parent_run_id TEXT, restart_idempotency_key TEXT, restart_reason TEXT,
             UNIQUE(tenant_id, id)
         )""")
         columns = {row["name"] for row in c.execute("PRAGMA table_info(workflow_runs)").fetchall()}
         if "workflow_snapshot_sha256" not in columns:
             c.execute("ALTER TABLE workflow_runs ADD COLUMN workflow_snapshot_sha256 TEXT")
+        if "parent_run_id" not in columns:
+            c.execute("ALTER TABLE workflow_runs ADD COLUMN parent_run_id TEXT")
+        if "restart_idempotency_key" not in columns:
+            c.execute("ALTER TABLE workflow_runs ADD COLUMN restart_idempotency_key TEXT")
+        if "restart_reason" not in columns:
+            c.execute("ALTER TABLE workflow_runs ADD COLUMN restart_reason TEXT")
+        c.execute("""CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_restart_idempotency
+            ON workflow_runs(tenant_id,project_id,task_id,restart_idempotency_key)
+            WHERE restart_idempotency_key IS NOT NULL""")
         c.execute("""CREATE INDEX IF NOT EXISTS idx_workflow_runs_project_stage
             ON workflow_runs(tenant_id,project_id,status,current_stage_key,updated_at DESC)""")
         c.execute("""CREATE INDEX IF NOT EXISTS idx_workflow_runs_task

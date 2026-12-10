@@ -894,6 +894,76 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                     WHERE tenant_id=? AND workflow_run_id=?""", (tenant_id, run_id)).fetchone()["n"]))
             return {"id": run_id, "status": "CANCELLED", "completed_at": stamp}
 
+    @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/restart")
+    def restart_workflow_run(project_id: str, run_id: str, body: dict,
+                              authorization: str = Header(None)):
+        """Create a new immutable Run linked to a terminal parent Run."""
+        reason = body.get("reason") if isinstance(body, dict) else None
+        key = body.get("idempotency_key") if isinstance(body, dict) else None
+        if not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 1000:
+            raise HTTPException(422, "A restart reason of 1 to 1000 characters is required")
+        if not isinstance(key, str) or not (8 <= len(key.strip()) <= 128):
+            raise HTTPException(422, "An idempotency_key of 8 to 128 characters is required")
+        key = key.strip()
+        with conn() as c:
+            current, tenant_id = project_context(c, project_id, authorization)
+            require_project_access(c, project_id, current, write=True)
+            parent = c.execute("""SELECT id,task_id,status,workflow_snapshot_json,workflow_snapshot_sha256
+                FROM workflow_runs WHERE tenant_id=? AND project_id=? AND id=?""",
+                (tenant_id, project_id, run_id)).fetchone()
+            if not parent:
+                raise HTTPException(404, "Workflow Run not found")
+            if parent["status"] == "ACTIVE":
+                raise HTTPException(409, "An ACTIVE Workflow Run cannot be restarted; terminate it first")
+            require_valid_snapshot(parent["workflow_snapshot_json"], parent["workflow_snapshot_sha256"])
+            prior = c.execute("""SELECT id,parent_run_id FROM workflow_runs
+                WHERE tenant_id=? AND project_id=? AND task_id=? AND restart_idempotency_key=?""",
+                (tenant_id, project_id, parent["task_id"], key)).fetchone()
+            if prior:
+                if prior["parent_run_id"] != run_id:
+                    raise HTTPException(409, "Idempotency key was already used for another parent Workflow Run")
+                return {"id": prior["id"], "parent_run_id": run_id, "status": "ACTIVE",
+                        "created": False, "idempotent_replay": True}
+            active = c.execute("""SELECT id FROM workflow_runs
+                WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE' LIMIT 1""",
+                (tenant_id, project_id, parent["task_id"])).fetchone()
+            if active:
+                raise HTTPException(409, detail={
+                    "code": "WORKFLOW_RUN_ALREADY_ACTIVE",
+                    "active_workflow_run_id": active["id"],
+                    "message": "Task already has an ACTIVE Workflow Run",
+                })
+            try:
+                snapshot = json.loads(parent["workflow_snapshot_json"] or "[]")
+            except (TypeError, ValueError):
+                raise HTTPException(409, "Parent Workflow Run snapshot is malformed")
+            if not isinstance(snapshot, list) or not snapshot:
+                raise HTTPException(409, "Parent Workflow Run snapshot is empty or invalid")
+            ordered = sorted((node for node in snapshot if isinstance(node, dict)),
+                             key=lambda node: (int(node.get("order", 999)), str(node.get("key", ""))))
+            if not ordered or not str(ordered[0].get("key") or "").strip():
+                raise HTTPException(409, "Parent Workflow Run has no valid initial stage")
+            initial = ordered[0]
+            stage_key = str(initial["key"])
+            stamp = now()
+            new_id = "wfr_" + __import__("uuid").uuid4().hex[:16]
+            c.execute("""INSERT INTO workflow_runs
+                (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+                 workflow_snapshot_sha256,started_at,updated_at,parent_run_id,restart_idempotency_key,restart_reason)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (new_id,tenant_id,project_id,parent["task_id"],"ACTIVE",stage_key,
+                 parent["workflow_snapshot_json"],parent["workflow_snapshot_sha256"],stamp,stamp,
+                 run_id,key,reason.strip()))
+            c.execute("""INSERT INTO workflow_run_events
+                (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
+                 actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1)""",
+                ("wfre_"+__import__("uuid").uuid4().hex[:16],tenant_id,new_id,project_id,
+                 parent["task_id"],"RUN_RESTARTED",None,stage_key,current.get("id"),"MEMBER",
+                 reason.strip(),json.dumps(initial,ensure_ascii=False),stamp))
+            return {"id":new_id,"parent_run_id":run_id,"status":"ACTIVE",
+                    "current_stage_key":stage_key,"created":True,"idempotent_replay":False}
+
     @app.get("/api/v1/projects/{project_id}/workflow-runs/{run_id}/events")
     def list_workflow_run_events(project_id: str, run_id: str, before_sequence: int,
                                  limit: int = 50, authorization: str = Header(None)):

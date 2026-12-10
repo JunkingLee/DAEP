@@ -172,6 +172,66 @@ def test_workflow_run_termination_requires_project_manager_and_records_audit_eve
         raise AssertionError("termination reason is mandatory")
 
 
+
+
+def test_workflow_run_restart_creates_new_lineage_and_is_idempotent():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
+        CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL);
+        CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL);
+        INSERT INTO projects VALUES('p1','tenant-a');
+        INSERT INTO requirements VALUES('req1','p1','Requirement');
+        INSERT INTO tasks VALUES('task1','req1','Task');
+    """)
+    ensure_workflow_run_schema(lambda: db)
+    snapshot = [
+        {"key":"PLAN","name":"计划","order":1},
+        {"key":"BUILD","name":"开发","order":2},
+    ]
+    snapshot_json = json.dumps(snapshot, ensure_ascii=False)
+    db.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+         workflow_snapshot_sha256,started_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?)""",
+        ("parent","tenant-a","p1","task1","CANCELLED","BUILD",snapshot_json,
+         workflow_snapshot_digest(snapshot_json),"2026-12-07T00:00:00Z","2026-12-07T01:00:00Z"))
+    db.commit()
+    current = {"id":"manager1","actor_type":"MEMBER","tenant_id":"tenant-a","role":"manager"}
+    app = FakeApp()
+    def require_project_access(_c, project_id, _actor, write=False):
+        assert project_id == "p1"
+        if write:
+            assert _actor["role"] in ("owner","manager")
+    register_workflow_run_routes(app, lambda: db, lambda _: dict(current),
+                                 require_project_access, lambda: "2026-12-07T02:00:00Z")
+    restart = app.routes[("POST","/api/v1/projects/{project_id}/workflow-runs/{run_id}/restart")]
+    payload = {"reason":"按审核意见重新执行","idempotency_key":"restart-parent-001"}
+    created = restart("p1","parent",payload,authorization="manager")
+    assert created["created"] is True
+    assert created["status"] == "ACTIVE"
+    assert created["current_stage_key"] == "PLAN"
+    child = db.execute("SELECT * FROM workflow_runs WHERE id=?", (created["id"],)).fetchone()
+    assert child["parent_run_id"] == "parent"
+    assert child["restart_idempotency_key"] == payload["idempotency_key"]
+    assert child["restart_reason"] == payload["reason"]
+    event = db.execute("""SELECT event_type,comment,sequence_no FROM workflow_run_events
+        WHERE workflow_run_id=?""", (created["id"],)).fetchone()
+    assert dict(event) == {"event_type":"RUN_RESTARTED","comment":payload["reason"],"sequence_no":1}
+    replay = restart("p1","parent",payload,authorization="manager")
+    assert replay["id"] == created["id"]
+    assert replay["created"] is False
+    assert replay["idempotent_replay"] is True
+    assert db.execute("SELECT COUNT(*) AS n FROM workflow_runs WHERE task_id='task1'").fetchone()["n"] == 2
+    try:
+        restart("p1","parent",{"reason":"different","idempotency_key":"restart-parent-002"},authorization="manager")
+    except HTTPException as exc:
+        assert exc.status_code == 409
+        assert exc.detail["code"] == "WORKFLOW_RUN_ALREADY_ACTIVE"
+    else:
+        raise AssertionError("a task cannot have multiple ACTIVE Workflow Runs")
+
 def test_workflow_orchestration_api_reports_agent_acceptance_and_next_node():
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
