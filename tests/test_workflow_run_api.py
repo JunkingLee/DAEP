@@ -1126,6 +1126,8 @@ def test_workflow_manual_stage_can_be_explicitly_advanced_by_manager():
         INSERT INTO tasks VALUES('task1','req1','Task');
     """)
     ensure_workflow_run_schema(lambda: db)
+    from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
+    ensure_workflow_agent_execution_schema(lambda: db)
     snapshot = [
         {"key":"REVIEW","name":"人工审核","node_config":{"node_type":"MANUAL"},"next_keys":["DONE"]},
         {"key":"DONE","name":"完成","node_config":{"node_type":"SYSTEM"},"next_keys":[]},
