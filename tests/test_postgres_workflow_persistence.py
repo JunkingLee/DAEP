@@ -1,0 +1,67 @@
+"""PostgreSQL-backed Workflow Run persistence regression tests."""
+import uuid
+from fastapi.testclient import TestClient
+import app.main as main
+from app.workflow_run_store import record_workflow_transition
+
+
+def test_task_creation_and_workflow_rework_history_persist_in_postgres():
+    assert main.DATABASE_URL.startswith(("postgresql://", "postgres://"))
+    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    suffix = uuid.uuid4().hex[:10]
+    client = TestClient(main.app)
+    project = client.post("/api/v1/projects", headers=headers,
+                          json={"name": f"PG Workflow persistence {suffix}"})
+    assert project.status_code == 200, project.text
+    project_id = project.json()["id"]
+    requirement = client.post("/api/v1/requirements", headers=headers, json={
+        "project_id": project_id, "title": f"PG Workflow requirement {suffix}",
+        "description": "Exercise PostgreSQL Workflow persistence",
+        "acceptance_criteria": ["Workflow history is durable"],
+    })
+    assert requirement.status_code == 200, requirement.text
+    task = client.post("/api/v1/tasks", headers=headers, json={
+        "requirement_id": requirement.json()["id"],
+        "title": f"PG Workflow task {suffix}",
+        "description": "Task creation must create a Workflow Run atomically",
+    })
+    assert task.status_code == 200, task.text
+    task_id = task.json()["id"]
+
+    with main.conn() as db:
+        run = db.execute("""SELECT id,tenant_id,project_id,task_id,status,
+            current_stage_key,workflow_snapshot_sha256 FROM workflow_runs
+            WHERE project_id=? AND task_id=? AND status='ACTIVE'""",
+            (project_id, task_id)).fetchone()
+        assert run is not None
+        assert run["task_id"] == task_id and run["project_id"] == project_id
+        assert run["workflow_snapshot_sha256"]
+        started = db.execute("""SELECT event_type,sequence_no FROM workflow_run_events
+            WHERE tenant_id=? AND workflow_run_id=? ORDER BY sequence_no""",
+            (run["tenant_id"], run["id"])).fetchall()
+        assert [x["event_type"] for x in started] == ["RUN_STARTED"]
+        assert [x["sequence_no"] for x in started] == [1]
+        stages = [
+            {"key":"OPEN","name":"需求待办","order":1},
+            {"key":"IMPLEMENT","name":"研发实施","order":2},
+            {"key":"TEST","name":"测试验证","order":3},
+        ]
+        first_stage = run["current_stage_key"]
+        next_stage = "TEST" if first_stage != "TEST" else "IMPLEMENT"
+        record_workflow_transition(db, tenant_id=run["tenant_id"],
+            project_id=project_id, task_id=task_id, from_stage=first_stage,
+            to_stage=next_stage, actor_member_id=None, actor_type="SYSTEM",
+            comment="PostgreSQL persistence regression", stages=stages,
+            stamp="2026-12-10T00:00:00+00:00")
+
+    with main.conn() as db:
+        current = db.execute("SELECT current_stage_key FROM workflow_runs WHERE id=?",
+                             (run["id"],)).fetchone()
+        history = db.execute("""SELECT event_type,from_stage_key,to_stage_key,sequence_no
+            FROM workflow_run_events WHERE tenant_id=? AND workflow_run_id=?
+            ORDER BY sequence_no""", (run["tenant_id"],run["id"])).fetchall()
+    assert current["current_stage_key"] == next_stage
+    assert [x["sequence_no"] for x in history] == [1,2]
+    assert history[-1]["event_type"] == "STAGE_TRANSITIONED"
+    assert history[-1]["from_stage_key"] == first_stage
+    assert history[-1]["to_stage_key"] == next_stage
