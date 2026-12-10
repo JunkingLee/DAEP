@@ -6711,7 +6711,7 @@ def test_active_workflow_run_snapshot_remains_authoritative_after_project_config
         headers={'Authorization':'Bearer '+token},
         json={'target_stage':'SNAPSHOT_NEXT','comment':'Use immutable Run graph'})
     assert accepted.status_code == 200, accepted.text
-    assert accepted.json()['target_stage'] == 'SNAPSHOT_NEXT'
+    assert client.get(f'/api/v1/tasks/{tid}',headers={'Authorization':'Bearer '+token}).json()['status'] == 'SNAPSHOT_NEXT'
 
     rejected = client.post(f'/api/v1/tasks/{tid}/workflow-transition',
         headers={'Authorization':'Bearer '+token},
@@ -6725,7 +6725,7 @@ def test_human_approval_role_is_read_from_active_workflow_snapshot():
     headers={'Authorization':'Bearer '+token}
     artifact=client.post(f'/api/v1/tasks/{tid}/artifacts',headers=headers,json={
         'artifact_type':'git_commit','uri':'https://example.invalid/commit/snapshot-role',
-        'commit_sha':'snapshot-role-001','metadata':{}})
+        'commit_sha':'abcdef1234567','metadata':{}})
     assert artifact.status_code == 200, artifact.text
     with main_module.conn() as db:
         project=db.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
