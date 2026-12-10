@@ -823,3 +823,47 @@ def test_workflow_run_detail_reports_snapshot_integrity_and_flags_tampering():
     db.execute("UPDATE workflow_runs SET workflow_snapshot_json=? WHERE id='run1'",
                ('[{"key":"RELEASE","name":"发布"}]',))
     assert detail("p1","run1",authorization="member")["snapshot_integrity"]["status"] == "INVALID"
+
+
+def test_workflow_run_lineage_is_tenant_scoped_and_tracks_multiple_restarts():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
+        CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL);
+        CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL);
+        INSERT INTO projects VALUES('p1','tenant-a');
+        INSERT INTO requirements VALUES('req1','p1','Requirement');
+        INSERT INTO tasks VALUES('task1','req1','Task');
+    """)
+    ensure_workflow_run_schema(lambda: db)
+    snapshot = json.dumps([{"key":"PLAN","name":"计划","order":"bad"},{"key":"DONE","name":"完成","order":2}], ensure_ascii=False)
+    digest = workflow_snapshot_digest(snapshot)
+    for run_id,parent,status,started in [
+        ("run0",None,"CANCELLED","2026-12-07T00:00:00Z"),
+        ("run1","run0","CANCELLED","2026-12-07T01:00:00Z"),
+        ("run2","run1","ACTIVE","2026-12-07T02:00:00Z"),
+    ]:
+        db.execute("""INSERT INTO workflow_runs
+            (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+             workflow_snapshot_sha256,started_at,updated_at,parent_run_id,restart_reason)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (run_id,"tenant-a","p1","task1",status,"PLAN",snapshot,digest,started,started,parent,
+             "人工重新执行" if parent else None))
+    db.commit()
+    current={"id":"manager1","actor_type":"MEMBER","tenant_id":"tenant-a","role":"manager"}
+    app=FakeApp()
+    def access(_c, project_id, _actor, write=False):
+        if project_id!="p1": raise HTTPException(404,"Project not found")
+    register_workflow_run_routes(app, lambda: db, lambda _: dict(current), access,
+                                 lambda: "2026-12-07T03:00:00Z")
+    lineage=app.routes[("GET","/api/v1/projects/{project_id}/workflow-runs/{run_id}/lineage")]
+    result=lineage("p1","run2",authorization="manager")
+    assert [item["id"] for item in result["ancestors"]]==["run0","run1","run2"]
+    assert result["children"]==[]
+    detail=app.routes[("GET","/api/v1/projects/{project_id}/workflow-runs/{run_id}")]
+    assert [item["id"] for item in detail("p1","run0",authorization="manager")["child_runs"]]==["run1"]
+    current["tenant_id"]="tenant-b"
+    with pytest.raises(HTTPException) as exc:
+        lineage("p1","run2",authorization="other")
+    assert exc.value.status_code==404

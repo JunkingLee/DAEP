@@ -673,6 +673,11 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             data["events_total"] = event_total
             data["events_has_more"] = event_total > len(data["events"])
             data["events_before_sequence"] = data["events"][0]["sequence_no"] if data["events"] else None
+            children = c.execute("""SELECT id,status,current_stage_key,started_at,updated_at,completed_at,
+                    restart_reason FROM workflow_runs
+                    WHERE tenant_id=? AND project_id=? AND parent_run_id=?
+                    ORDER BY started_at,id""", (tenant_id, project_id, run_id)).fetchall()
+            data["child_runs"] = [dict(item) for item in children]
             return data
 
     @app.get("/api/v1/projects/{project_id}/workflow-runs/{run_id}/orchestration")
@@ -913,9 +918,8 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 (tenant_id, project_id, run_id)).fetchone()
             if not parent:
                 raise HTTPException(404, "Workflow Run not found")
-            if parent["status"] == "ACTIVE":
-                raise HTTPException(409, "An ACTIVE Workflow Run cannot be restarted; terminate it first")
-            require_valid_snapshot(parent["workflow_snapshot_json"], parent["workflow_snapshot_sha256"])
+            # Idempotent replay is resolved before parent-state validation: a retry of the
+            # same request must return the already-created child even if its parent later changes.
             prior = c.execute("""SELECT id,parent_run_id,status,current_stage_key FROM workflow_runs
                 WHERE tenant_id=? AND project_id=? AND task_id=? AND restart_idempotency_key=?""",
                 (tenant_id, project_id, parent["task_id"], key)).fetchone()
@@ -925,6 +929,13 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 return {"id": prior["id"], "parent_run_id": run_id, "status": prior["status"],
                         "current_stage_key": prior["current_stage_key"],
                         "created": False, "idempotent_replay": True}
+            if parent["status"] not in ("COMPLETED", "CANCELLED"):
+                raise HTTPException(409, detail={
+                    "code": "WORKFLOW_RUN_NOT_TERMINAL",
+                    "message": "Only a completed or cancelled Workflow Run can be restarted",
+                    "status": parent["status"],
+                })
+            require_valid_snapshot(parent["workflow_snapshot_json"], parent["workflow_snapshot_sha256"])
             active = c.execute("""SELECT id FROM workflow_runs
                 WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE' LIMIT 1""",
                 (tenant_id, project_id, parent["task_id"])).fetchone()
@@ -940,8 +951,17 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 raise HTTPException(409, "Parent Workflow Run snapshot is malformed")
             if not isinstance(snapshot, list) or not snapshot:
                 raise HTTPException(409, "Parent Workflow Run snapshot is empty or invalid")
-            ordered = sorted((node for node in snapshot if isinstance(node, dict)),
-                             key=lambda node: (int(node.get("order", 999)), str(node.get("key", ""))))
+            nodes = [node for node in snapshot if isinstance(node, dict) and str(node.get("key") or "").strip()]
+            if not nodes:
+                raise HTTPException(409, "Parent Workflow Run has no valid stages")
+            def stage_sort_key(node):
+                raw_order = node.get("order", 999)
+                try:
+                    order = int(raw_order)
+                except (TypeError, ValueError):
+                    order = 999
+                return (order, str(node.get("key", "")))
+            ordered = sorted(nodes, key=stage_sort_key)
             if not ordered or not str(ordered[0].get("key") or "").strip():
                 raise HTTPException(409, "Parent Workflow Run has no valid initial stage")
             initial = ordered[0]
@@ -981,6 +1001,37 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             return {"id":new_id,"parent_run_id":run_id,"status":"ACTIVE",
                     "current_stage_key":stage_key,"created":True,"idempotent_replay":False}
 
+    @app.get("/api/v1/projects/{project_id}/workflow-runs/{run_id}/lineage")
+    def get_workflow_run_lineage(project_id: str, run_id: str, authorization: str = Header(None)):
+        """Return the tenant/project-scoped parent/child restart lineage for one Run."""
+        with conn() as c:
+            _, tenant_id = project_context(c, project_id, authorization)
+            root = c.execute("""SELECT id,task_id,status,current_stage_key,started_at,updated_at,
+                    completed_at,parent_run_id,restart_reason FROM workflow_runs
+                    WHERE tenant_id=? AND project_id=? AND id=?""",
+                (tenant_id, project_id, run_id)).fetchone()
+            if not root:
+                raise HTTPException(404, "Workflow Run not found")
+            chain = []
+            cursor = root
+            seen = set()
+            while cursor and cursor["id"] not in seen:
+                seen.add(cursor["id"])
+                chain.append(dict(cursor))
+                parent_id = cursor["parent_run_id"]
+                if not parent_id:
+                    break
+                cursor = c.execute("""SELECT id,task_id,status,current_stage_key,started_at,updated_at,
+                        completed_at,parent_run_id,restart_reason FROM workflow_runs
+                        WHERE tenant_id=? AND project_id=? AND id=?""",
+                    (tenant_id, project_id, parent_id)).fetchone()
+            children = c.execute("""SELECT id,task_id,status,current_stage_key,started_at,updated_at,
+                    completed_at,parent_run_id,restart_reason FROM workflow_runs
+                    WHERE tenant_id=? AND project_id=? AND parent_run_id=?
+                    ORDER BY started_at,id""", (tenant_id, project_id, run_id)).fetchall()
+            return {"workflow_run_id":run_id,"ancestors":list(reversed(chain)),
+                    "children":[dict(item) for item in children]}
+    
     @app.get("/api/v1/projects/{project_id}/workflow-runs/{run_id}/events")
     def list_workflow_run_events(project_id: str, run_id: str, before_sequence: int,
                                  limit: int = 50, authorization: str = Header(None)):

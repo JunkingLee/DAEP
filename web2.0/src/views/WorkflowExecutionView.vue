@@ -79,6 +79,7 @@ interface WorkflowQuality {
 }
 interface RunDetail extends RunItem {
   parent_run_id?:string|null; restart_reason?:string|null;
+  child_runs?:Array<{id:string;status:'ACTIVE'|'COMPLETED'|'CANCELLED';current_stage_key:string;started_at:string;updated_at:string;completed_at:string|null;restart_reason:string|null}>;
   workflow_snapshot:Array<Record<string,unknown>>;
   events:RunEvent[]; events_total:number; events_has_more:boolean; events_before_sequence:number|null;
 }
@@ -1602,6 +1603,14 @@ onMounted(async()=>{
             <p class="text-sm font-medium">重新执行 Workflow</p>
             <p class="text-xs text-light-on-surface-variant mt-1">创建全新的 Run，从原始快照首阶段开始；旧 Run 和审计事件不会被重置。需要填写原因。</p>
             <p v-if="selected.parent_run_id" class="mt-2 text-[11px] text-light-on-surface-variant">父级 Run：{{selected.parent_run_id}}</p>
+            <div v-if="selected.child_runs?.length" class="mt-2 rounded-md bg-light-surface-container-low p-2">
+              <p class="text-[11px] font-medium">后续重启 Run（{{selected.child_runs.length}}）</p>
+              <div v-for="child in selected.child_runs" :key="child.id" class="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                <span class="font-mono break-all">{{child.id}} · {{child.current_stage_key}} · {{child.status}}</span>
+                <button type="button" class="rounded border border-light-outline-variant px-2 py-1 text-[10px]" @click="openQueueRun(child.id)">打开</button>
+              </div>
+            </div>
+            <p v-if="selected.restart_reason" class="mt-2 text-[11px] text-light-on-surface-variant">本 Run 重启原因：{{selected.restart_reason}}</p>
             <textarea v-model="restartReason" rows="2" maxlength="1000" placeholder="填写重新执行原因（必填）" class="mt-3 w-full rounded-lg border border-light-outline-variant bg-transparent p-2 text-sm"></textarea>
             <div class="mt-2 flex justify-end"><button class="h-9 px-3 rounded bg-light-primary text-white text-sm disabled:opacity-50" :disabled="restarting||!restartReason.trim()" @click="restartRun">{{restarting?'正在创建新 Run…':'创建新的 Workflow Run'}}</button></div>
           </div>
