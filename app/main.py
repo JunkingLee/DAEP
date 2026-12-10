@@ -2733,7 +2733,11 @@ def enforce_orchestrated_stage_exit(c,pid,tid,target_stage):
     current_key=str(run['current_stage_key'] or '').upper()
     current=stages.get(current_key)
     if not current:
-        raise HTTPException(409,detail={'message':'Current Workflow Run stage is missing from its snapshot','gate_key':'WORKFLOW_ORCHESTRATION','current_stage_key':current_key})
+        raise HTTPException(409,detail={'message':'Current Workflow Run stage is missing from its snapshot','gate_key':'WORKFLOW_RUN_STAGE_MISMATCH','workflow_run_id':run['id'],'workflow_run_stage':current_key})
+    task_row=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()
+    task_key=str(task_row['status'] or '').upper() if task_row else ''
+    if not (task_key==current_key or (task_key=='READY' and current_key in ('OPEN','READY'))):
+        raise HTTPException(409,detail={'message':'Task status and active Workflow Run stage are inconsistent','gate_key':'WORKFLOW_RUN_STAGE_MISMATCH','workflow_run_id':run['id'],'task_status':task_key,'workflow_run_stage':current_key})
     node_type=str((current.get('node_config') or {}).get('node_type') or ('SYSTEM' if current_key=='DONE' else 'MANUAL')).upper()
     if node_type != 'AGENT':
         return None
