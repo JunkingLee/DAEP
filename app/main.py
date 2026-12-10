@@ -3114,6 +3114,9 @@ def progress(tid:str,b:ProgressIn,authorization:str=Header(None),idempotency_key
             workflow_stages=active_workflow_run_stages(c,pid,tid,current_status)
             if workflow_stages is None: workflow_stages=project_workflow_config(c,pid).get('stages',[])
             enforce_workflow_transition(c,pid,current_status,'REVIEW',workflow_stages)
+            # A progress-based review request must not bypass an active Agent
+            # stage's Orchestrator decision or its human Artifact approvals.
+            enforce_orchestrated_stage_exit(c,pid,tid,'REVIEW')
             enforce_task_review_request(c,tid,a)
             enforce_task_quality_stage(c,tid,'REVIEW')
             active_packages=c.execute("SELECT w.child_task_id,t.status FROM task_work_packages w JOIN tasks t ON t.id=w.child_task_id WHERE w.parent_task_id=? AND w.status='ACTIVE'",(tid,)).fetchall()
@@ -5236,6 +5239,9 @@ def report_work_result(tid:str,b:WorkResultIn,authorization:str=Header(None)):
             workflow_stages=active_workflow_run_stages(c,package_pid,tid,package['task_status'])
             if workflow_stages is None: workflow_stages=project_workflow_config(c,package_pid).get('stages',[])
             enforce_workflow_transition(c,package_pid,package['task_status'],'REVIEW',workflow_stages)
+            # Work Package completion is another path into human review; apply
+            # the same Agent-stage exit gate before changing Task status.
+            enforce_orchestrated_stage_exit(c,package_pid,tid,'REVIEW')
             status='REVIEW'; progress=100
         else:
             status='BLOCKED'; progress=0
