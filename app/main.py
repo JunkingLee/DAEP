@@ -2604,9 +2604,9 @@ def enforce_project_gate(c,pid,gate_key,actor_member_id,task_id=None,target_stag
         if row:
             pending=c.execute("SELECT id FROM tasks WHERE requirement_id=? AND status!='DONE' AND id!=?",(row['requirement_id'],task_id)).fetchall()
             if pending: raise HTTPException(409,detail={'message':f'Gate {gate_key} requires all other requirement tasks to be DONE before this task closes','gate_key':gate_key,'pending_task_ids':[x['id'] for x in pending]})
-def enforce_workflow_exit(c,pid,current_stage,actor_member_id):
-    cfg=project_workflow_config(c,pid)
-    stage=next((x for x in cfg.get('stages',[]) if x.get('key')==current_stage),None)
+def enforce_workflow_exit(c,pid,current_stage,actor_member_id,workflow_stages=None):
+    stages=workflow_stages if workflow_stages is not None else project_workflow_config(c,pid).get('stages',[])
+    stage=next((x for x in stages if x.get('key')==current_stage),None)
     if not stage: raise HTTPException(409,detail={'message':'Current task status is not part of the configured workflow','current_stage':current_stage})
     approval_role=stage.get('approval_role','none')
     if approval_role!='none':
@@ -3935,9 +3935,11 @@ def review_task(tid:str,b:dict,authorization:str=Header(None)):
         if decision=='APPROVE':
             enforce_task_risk_resolution(c,tid)
             enforce_agent_execution_acceptance(c,pid,tid)
-            enforce_workflow_transition(c,pid,task['status'],'DONE')
-            enforce_workflow_exit(c,pid,task['status'],a['id'])
-            enforce_workflow_stage(c,pid,'DONE',a['id'],tid)
+            workflow_stages=active_workflow_run_stages(c,pid,tid,task['status'])
+            if workflow_stages is None: workflow_stages=project_workflow_config(c,pid).get('stages',[])
+            enforce_workflow_transition(c,pid,task['status'],'DONE',workflow_stages)
+            enforce_workflow_exit(c,pid,task['status'],a['id'],workflow_stages)
+            enforce_workflow_stage(c,pid,'DONE',a['id'],tid,workflow_stages)
             packages=c.execute("SELECT w.child_task_id,t.status FROM task_work_packages w JOIN tasks t ON t.id=w.child_task_id WHERE w.parent_task_id=? AND w.status='ACTIVE'",(tid,)).fetchall()
             pending=[x['child_task_id'] for x in packages if x['status']!='DONE']
             missing=[x['child_task_id'] for x in packages if c.execute('SELECT 1 FROM artifacts WHERE task_id=? LIMIT 1',(x['child_task_id'],)).fetchone() is None]
@@ -4001,10 +4003,12 @@ def review_work_package(package_id:str,b:dict,authorization:str=Header(None)):
                 raise HTTPException(409,'Work package review must target the latest submitted artifact version')
         if decision=='APPROVE':
             enforce_agent_execution_acceptance(c,pid,package['child_task_id'])
-            enforce_workflow_transition(c,pid,package['task_status'],'DONE')
+            workflow_stages=active_workflow_run_stages(c,pid,package['child_task_id'],package['task_status'])
+            if workflow_stages is None: workflow_stages=project_workflow_config(c,pid).get('stages',[])
+            enforce_workflow_transition(c,pid,package['task_status'],'DONE',workflow_stages)
             enforce_task_quality_stage(c,package['child_task_id'],'DONE')
-            enforce_workflow_exit(c,pid,package['task_status'],a['id'])
-            enforce_workflow_stage(c,pid,'DONE',a['id'],package['child_task_id'])
+            enforce_workflow_exit(c,pid,package['task_status'],a['id'],workflow_stages)
+            enforce_workflow_stage(c,pid,'DONE',a['id'],package['child_task_id'],workflow_stages)
             if not selected_version:
                 raise HTTPException(409,'Work package must have an artifact version before approval')
             selected_quality=artifact_version_quality(c,selected_version['id'])
