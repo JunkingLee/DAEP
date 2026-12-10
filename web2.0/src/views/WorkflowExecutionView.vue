@@ -87,10 +87,12 @@ interface WorkflowQuality {
 interface SdlcTrace {
   requirement:{id:string;title:string;description:string};
   task:{id:string;title:string;status:string;progress:number};
+  tasks:Array<{id:string;title:string;status:string;progress:number;requirement_id:string}>;
   workflow_run:{id:string;status:string;current_stage_key:string;parent_run_id:string|null};
-  work_packages:Array<{id:string;parent_task_id:string;child_task_id:string;status:string;agent_name:string;correlation_id:string;child_task_title:string;child_task_status:string}>;
-  executions:Array<{id:string;stage_key:string;profile_key:string|null;status:string;worker_outcome:string|null;retry_of_execution_id:string|null;superseded_by_execution_id:string|null;artifacts:Array<{id:string;title:string;review_status:string;reviewed_by_member_id:string|null;reviewed_at:string|null;review_comment:string|null}>}>;
-  artifacts:Array<{artifact_id:string;artifact_version_id:string|null;version_number:number|null;review_status:string|null;reviewed_by_member_id:string|null;reviewed_at:string|null;work_package_id:string|null;uri:string;commit_sha:string|null}>;
+  lineage_runs:Array<{id:string;task_id:string;status:string;current_stage_key:string;parent_run_id:string|null;started_at:string;completed_at:string|null;restart_reason:string|null}>;
+  work_packages:Array<{id:string;parent_task_id:string;child_task_id:string;status:string;agent_name:string;correlation_id:string;child_task_title:string;child_task_status:string;parent_task_title:string}>;
+  executions:Array<{id:string;task_id:string;workflow_run_id:string;stage_key:string;profile_key:string|null;status:string;worker_outcome:string|null;retry_of_execution_id:string|null;superseded_by_execution_id:string|null;artifacts:Array<{id:string;title:string;review_status:string;reviewed_by_member_id:string|null;reviewed_at:string|null;review_comment:string|null}>}>;
+  artifacts:Array<{artifact_id:string;task_id:string;artifact_version_id:string|null;version_number:number|null;review_status:string|null;reviewed_by_member_id:string|null;reviewed_at:string|null;work_package_id:string|null;uri:string;commit_sha:string|null}>;
 }
 interface RunDetail extends RunItem {
   parent_run_id?:string|null; restart_reason?:string|null;
@@ -1657,6 +1659,21 @@ onMounted(async()=>{
                 <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">正式需求</p><p class="text-xs font-medium">{{sdlcTrace.requirement.title}}</p><p class="text-[10px] text-light-on-surface-variant break-all">{{sdlcTrace.requirement.id}}</p></div>
                 <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">Task</p><p class="text-xs font-medium">{{sdlcTrace.task.title}} · {{sdlcTrace.task.status}} · {{sdlcTrace.task.progress}}%</p><p class="text-[10px] text-light-on-surface-variant break-all">{{sdlcTrace.task.id}}</p></div>
               </div>
+              <div v-if="sdlcTrace.lineage_runs.length" class="rounded-md bg-light-surface-container-low p-2">
+                <p class="text-[11px] font-medium">Workflow Run 重启 / 返工链（{{sdlcTrace.lineage_runs.length}}）</p>
+                <div v-for="(lineage,index) in sdlcTrace.lineage_runs" :key="lineage.id" class="mt-2 border-t border-light-outline-variant pt-2">
+                  <p class="text-[11px] font-medium">{{index===0?'原始执行':lineage.parent_run_id?'后续重启':'关联执行'}} · {{lineage.current_stage_key}} · {{lineage.status}}</p>
+                  <p class="text-[10px] text-light-on-surface-variant break-all">Run {{lineage.id}} · Task {{lineage.task_id}} · {{lineage.started_at?formatTime(lineage.started_at):'—'}}</p>
+                  <p v-if="lineage.restart_reason" class="text-[10px] text-light-on-surface-variant">重启原因：{{lineage.restart_reason}}</p>
+                </div>
+              </div>
+              <div v-if="sdlcTrace.tasks.length>1" class="rounded-md bg-light-surface-container-low p-2">
+                <p class="text-[11px] font-medium">关联 Task（{{sdlcTrace.tasks.length}}）</p>
+                <div v-for="task in sdlcTrace.tasks" :key="task.id" class="mt-2 border-t border-light-outline-variant pt-2">
+                  <p class="text-[11px]">{{task.title}} · {{task.status}} · {{task.progress}}%</p>
+                  <p class="text-[10px] text-light-on-surface-variant break-all">{{task.id}}</p>
+                </div>
+              </div>
               <div v-if="sdlcTrace.work_packages.length" class="rounded-md bg-light-surface-container-low p-2">
                 <p class="text-[11px] font-medium">Work Package（{{sdlcTrace.work_packages.length}}）</p>
                 <div v-for="wp in sdlcTrace.work_packages" :key="wp.id" class="mt-2 border-t border-light-outline-variant pt-2">
@@ -1668,14 +1685,14 @@ onMounted(async()=>{
                 <p class="text-[11px] font-medium">Agent Execution（{{sdlcTrace.executions.length}}）</p>
                 <div v-for="execution in sdlcTrace.executions" :key="execution.id" class="mt-2 border-t border-light-outline-variant pt-2">
                   <p class="text-[11px] font-medium">{{execution.profile_key||'Agent'}} · {{execution.stage_key}} · {{execution.worker_outcome||execution.status}}</p>
-                  <p class="text-[10px] text-light-on-surface-variant break-all">Execution {{execution.id}} · 返工来源 {{execution.retry_of_execution_id||'—'}}{{execution.superseded_by_execution_id?' · 已被后续执行替代':''}}</p>
+                  <p class="text-[10px] text-light-on-surface-variant break-all">Run {{execution.workflow_run_id}} · Task {{execution.task_id}} · Execution {{execution.id}} · 返工来源 {{execution.retry_of_execution_id||'—'}}{{execution.superseded_by_execution_id?' · 已被后续执行替代':''}}</p>
                   <div v-for="artifact in execution.artifacts" :key="artifact.id" class="mt-1 pl-2 text-[10px] text-light-on-surface-variant">
                     <p>{{artifact.title||artifact.id}} · {{artifact.review_status}} · 审核人 {{artifact.reviewed_by_member_id||'—'}} · {{artifact.reviewed_at?formatTime(artifact.reviewed_at):'未审核'}}</p>
                     <p v-if="artifact.review_comment">审核意见：{{artifact.review_comment}}</p>
                   </div>
                 </div>
               </div>
-              <p class="text-[10px] text-light-on-surface-variant">当前 Task 正式 Artifact 版本：{{sdlcTrace.artifacts.length}} 条；历史审核记录以版本和事件为准。</p>
+              <p class="text-[10px] text-light-on-surface-variant">关联 Task 的正式 Artifact 版本：{{sdlcTrace.artifacts.length}} 条；历史审核记录以版本和事件为准。</p>
             </div>
             <p v-else-if="!sdlcTraceLoading" class="mt-2 text-[11px] text-light-on-surface-variant">无法读取链路详情；原有阶段时间线和执行列表仍可独立使用。</p>
           </div>
