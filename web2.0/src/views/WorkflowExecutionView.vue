@@ -276,6 +276,7 @@ const syncingGitlabArtifactId=ref('');
 const engineeringEvidenceByArtifact=ref<Record<string,EngineeringEvidenceHistory>>({});
 const selectedExecutions=ref<AgentExecution[]>([]);
 const highlightedExecutionId=ref('');
+const selectedStageFilter=ref('');
 const taskHistoryExecutions=ref<AgentExecution[]>([]);
 const loadingTaskHistory=ref(false);
 const executionEvents=ref<Record<string,AgentExecutionEvent[]>>({});
@@ -414,21 +415,50 @@ const selectedExecutionStageFlow=computed(()=> {
     items.push(execution);
     byStage.set(execution.stage_key,items);
   }
-  return [...byStage.entries()].map(([stage_key,executions])=>({
-    stage_key,
-    executions:[...executions].sort((a,b)=>a.created_at.localeCompare(b.created_at)),
-    review:executions.reduce((summary,execution)=>{
-      const review=artifactReviewSummary(execution);
-      summary.total+=review.total; summary.approved+=review.approved; summary.rejected+=review.rejected; summary.pending+=review.pending;
+  const snapshot=selected.value?.workflow_snapshot||[];
+  const keys=[...snapshot.map(stage=>String(stage.key||'')).filter(Boolean)];
+  for(const key of byStage.keys())if(!keys.includes(key))keys.push(key);
+  const events=selected.value?.events||[];
+  return keys.map((stage_key,index)=>{
+    const executions=[...(byStage.get(stage_key)||[])].sort((a,b)=>a.created_at.localeCompare(b.created_at));
+    const review=executions.reduce((summary,execution)=>{
+      const item=artifactReviewSummary(execution);
+      summary.total+=item.total; summary.approved+=item.approved; summary.rejected+=item.rejected; summary.pending+=item.pending;
       return summary;
-    },{total:0,approved:0,rejected:0,pending:0}),
-  }));
+    },{total:0,approved:0,rejected:0,pending:0});
+    const definition=snapshot.find(stage=>stage.key===stage_key)||{};
+    const transitionOut=events.some(event=>event.from_stage_key===stage_key&&event.to_stage_key!==stage_key);
+    const isCurrent=selected.value?.current_stage_key===stage_key;
+    const isManual=['MANUAL','HUMAN'].includes(String(definition.node_type||definition.type||'').toUpperCase());
+    const state=review.rejected>0?'REWORK':isCurrent?(isManual?'WAITING_HUMAN':'CURRENT'):transitionOut?'COMPLETED':'PENDING';
+    return {
+      stage_key,name:typeof definition.name==='string'?definition.name:stageName(stage_key),
+      nodeType:isManual?'人工节点':'Agent / 系统节点',
+      index,executions,review,state,
+      reworkCount:executions.filter(item=>!!item.retry_of_execution_id).length,
+    };
+  });
 });
-const executionFlowState=(item:{review:{total:number;approved:number;rejected:number;pending:number}})=>{
-  if(item.review.rejected>0)return '人工驳回 · 需要返工';
-  if(item.review.pending>0)return '执行完成 · 等待人工验收';
-  if(item.review.total>0&&item.review.approved===item.review.total)return '人工验收通过';
-  return '执行中 / 待产生交付物';
+const executionFlowState=(item:{state:string;review:{total:number;approved:number;rejected:number;pending:number}})=>{
+  if(item.state==='REWORK')return '人工驳回 · 返工分支';
+  if(item.state==='WAITING_HUMAN')return '当前节点 · 等待人工确认';
+  if(item.state==='CURRENT')return '当前执行阶段';
+  if(item.state==='COMPLETED')return '已完成阶段';
+  return '尚未进入';
+};
+const visibleSelectedExecutions=computed(()=>selectedStageFilter.value
+  ?selectedExecutions.value.filter(item=>item.stage_key===selectedStageFilter.value)
+  :selectedExecutions.value);
+async function focusStageExecutions(stageKey:string){
+  selectedStageFilter.value=selectedStageFilter.value===stageKey?'':stageKey;
+  await nextTick();
+  const target=selectedExecutions.value.find(item=>item.stage_key===stageKey);
+  if(target){
+    highlightedExecutionId.value=target.id;
+    document.getElementById('workflow-execution-'+target.id)?.scrollIntoView({behavior:'smooth',block:'center'});
+  }else{
+    document.getElementById('workflow-execution-list')?.scrollIntoView({behavior:'smooth',block:'start'});
+  }
 };
 const executionDiagnosis=(execution:AgentExecution)=>{
   const review=artifactReviewSummary(execution);
@@ -1883,21 +1913,24 @@ onMounted(async()=>{
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 class="text-sm font-semibold">当前 Run 阶段执行轨迹</h3>
-                <p class="mt-1 text-[10px] text-light-on-surface-variant">把本 Run 的 Agent Execution 与人工 Artifact 验收状态串成一条阶段链；返工产生的新 Execution 会保留原阶段证据。</p>
+                <p class="mt-1 text-[10px] text-light-on-surface-variant">按 Run 的不可变 Workflow 快照展示全部阶段；区分已完成、当前、待进入和人工驳回返工节点。阶段节点可定位下方执行记录。</p>
               </div>
-              <span class="text-[10px] text-light-on-surface-variant">{{selectedExecutionStageFlow.length}} 个已产生执行的阶段</span>
+              <span class="text-[10px] text-light-on-surface-variant">{{selectedExecutionStageFlow.length}} 个流程阶段 · {{selectedExecutions.length}} 条 Execution</span>
             </div>
             <div class="mt-4 overflow-x-auto pb-1">
               <div class="flex min-w-max items-stretch gap-2">
                 <template v-for="(item,index) in selectedExecutionStageFlow" :key="item.stage_key">
-                  <div class="w-56 rounded-lg border border-light-outline-variant bg-light-surface-container-low p-3">
+                  <div class="w-56 rounded-lg border border-light-outline-variant bg-light-surface-container-low p-3" :class="item.state==='CURRENT'?'border-light-primary ring-1 ring-light-primary/30':item.state==='REWORK'?'border-light-error/50':''">
                     <div class="flex items-center justify-between gap-2">
                       <span class="text-[10px] text-light-on-surface-variant">阶段 {{index+1}}</span>
                       <span class="rounded-full bg-light-surface-container px-2 py-1 text-[9px]">{{item.executions.length}} 次执行</span>
                     </div>
-                    <p class="mt-2 text-sm font-semibold">{{stageName(item.stage_key)}}</p>
-                    <p class="mt-1 break-all font-mono text-[9px] text-light-on-surface-variant">{{item.stage_key}}</p>
-                    <p class="mt-2 text-[10px] font-medium" :class="item.review.rejected?'text-light-error':item.review.total&&item.review.pending===0?'text-light-primary':'text-light-on-surface-variant'">{{executionFlowState(item)}}</p>
+                    <button type="button" class="mt-2 w-full text-left" @click="focusStageExecutions(item.stage_key)">
+                      <span class="block text-sm font-semibold">{{item.name}}</span>
+                      <span class="mt-1 block break-all font-mono text-[9px] text-light-on-surface-variant">{{item.stage_key}}</span>
+                      <span class="mt-2 block text-[10px] font-medium" :class="item.state==='REWORK'?'text-light-error':item.state==='CURRENT'?'text-light-primary':'text-light-on-surface-variant'">{{executionFlowState(item)}}</span>
+                      <span class="mt-1 block text-[9px] text-light-on-surface-variant">{{item.nodeType}} · 点击定位执行</span>
+                    </button>
                     <div class="mt-2 space-y-1">
                       <button v-for="execution in item.executions" :key="execution.id" type="button" class="w-full rounded border border-light-outline-variant bg-light-surface p-2 text-left hover:border-light-primary/50" @click="openRelatedExecution(execution)">
                         <p class="break-all font-mono text-[9px]">{{execution.id}}</p>
@@ -1957,13 +1990,14 @@ onMounted(async()=>{
             </div>
             <p v-else class="py-3 text-xs text-light-on-surface-variant">该 Task 尚无 Agent 执行历史。</p>
           </div>
-          <div class="mt-5 border-t border-light-outline-variant pt-4">
-            <div class="flex items-center justify-between gap-2"><h3 class="text-sm font-semibold">关联 Agent 执行记录</h3><span class="text-xs text-light-on-surface-variant">{{selectedExecutions.length}} 条</span></div>
+          <div id="workflow-execution-list" class="mt-5 border-t border-light-outline-variant pt-4">
+            <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="text-sm font-semibold">关联 Agent 执行记录</h3>
+              <div class="flex items-center gap-2"><span class="text-xs text-light-on-surface-variant">{{visibleSelectedExecutions.length}} / {{selectedExecutions.length}} 条</span><button v-if="selectedStageFilter" type="button" class="text-[11px] text-light-primary" @click="selectedStageFilter=''">清除阶段筛选</button></div><span class="text-xs text-light-on-surface-variant">{{selectedExecutions.length}} 条</span></div>
             <p class="text-xs text-light-on-surface-variant mt-1">按 Workflow Run ID 关联。Worker 回报成功仅代表 Worker 报告完成，不代表产物已通过业务验收；真实 Agent 执行取决于外部 Runtime 是否已配置并成功连接。</p>
             <p v-if="loadingExecutions" class="text-xs text-light-on-surface-variant py-4">正在加载 Agent 执行记录…</p>
-            <p v-else-if="!selectedExecutions.length" class="text-xs text-light-on-surface-variant py-4">该 Run 暂无关联的 Agent 执行记录。</p>
+            <p v-else-if="!visibleSelectedExecutions.length" class="text-xs text-light-on-surface-variant py-4">{{selectedStageFilter?'该阶段暂无 Execution。':'该 Run 暂无关联的 Agent 执行记录。'}}</p>
             <div v-else class="mt-3 space-y-2">
-              <article v-for="execution in selectedExecutions" :key="execution.id" :id="'workflow-execution-'+execution.id" class="rounded-lg border border-light-outline-variant p-3" :class="highlightedExecutionId===execution.id?'border-light-primary ring-2 ring-light-primary/30':''">
+              <article v-for="execution in visibleSelectedExecutions" :key="execution.id" :id="'workflow-execution-'+execution.id" class="rounded-lg border border-light-outline-variant p-3" :class="highlightedExecutionId===execution.id?'border-light-primary ring-2 ring-light-primary/30':''">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <p class="text-sm font-medium">{{stageName(execution.stage_key)}} · {{execution.profile_key}}</p>
                   <span class="text-[11px] px-2 py-1 rounded-full" :class="execution.status==='FAILED'?'bg-light-error-container text-light-error':execution.status==='PLANNED'?'bg-light-secondary-container text-light-on-secondary-container':'bg-light-surface-container text-light-on-surface-variant'">{{execution.worker_outcome==='SUCCEEDED'?'Worker 已完成（待验收）':execution.status==='PLANNED'?'待执行（计划）':execution.status==='DRY_RUN'?'Dry Run（演练）':execution.status==='FAILED'?'执行失败':'已取消'}}</span>
