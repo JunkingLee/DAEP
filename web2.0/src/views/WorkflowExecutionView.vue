@@ -1977,32 +1977,38 @@ onMounted(async()=>{
                   <p class="mt-1 text-[10px] text-light-on-surface-variant">旧执行及其审核记录保留；新执行不会覆盖历史失败或驳回结论。</p>
                 </div>
                 <div v-if="execution.retry_of_execution_id&&retryParentExecution(execution)" class="mt-3 rounded-md border border-light-outline-variant bg-light-surface-container-low p-3">
-                <div v-if="execution.retry_of_execution_id&&retryLineageExecutions(execution).length" class="mt-3 rounded-md border border-light-outline-variant bg-light-surface-container-low p-3">
-                  <p class="text-xs font-medium">完整返工来源链（由最初交付物至直接上游）</p>
-                  <div v-for="ancestor in retryLineageExecutions(execution)" :key="ancestor.id" class="mt-2 border-l-2 border-light-outline pl-2">
-                    <p class="text-[10px] font-medium">Execution：{{ancestor.id}}</p>
-                    <div v-for="artifact in (ancestor.artifacts||[]).filter(item=>item.review_status==='REJECTED')" :key="String(artifact.id)" class="mt-1 rounded border border-light-error/20 p-2">
-                      <p class="text-[11px] font-medium">{{artifact.title}}</p>
-                      <p class="text-[10px] text-light-on-surface-variant">Artifact：{{artifact.id}} · 审核人：{{artifact.reviewed_by_member_id||'未记录'}}</p>
-                      <p class="text-[11px] text-light-on-surface-variant">审核意见：{{artifact.review_comment||'未记录具体驳回意见'}}</p>
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <p class="text-xs font-semibold">跨阶段返工记录</p>
+                    <span class="text-[10px] text-light-on-surface-variant">来源与审核历史只读保留</span>
+                  </div>
+                  <p v-if="retryCreationReason(execution)" class="mt-2 text-[11px]">本轮返工要求：{{retryCreationReason(execution)}}</p>
+                  <p v-if="typeof retryParentExecution(execution)?.worker_result?.summary==='string'" class="mt-1 text-[11px] text-light-on-surface-variant">上游 Worker 回报：{{retryParentExecution(execution)?.worker_result?.summary}}</p>
+                  <div v-if="retryLineageExecutions(execution).length" class="mt-3 space-y-2">
+                    <div v-for="(ancestor,index) in retryLineageExecutions(execution)" :key="ancestor.id" class="rounded-md border border-light-outline-variant bg-light-surface p-2">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <p class="text-[11px] font-semibold">{{index===0?'最初来源执行':'第 '+(index+1)+' 轮来源执行'}}</p>
+                          <p class="mt-1 break-all font-mono text-[10px] text-light-on-surface-variant">{{ancestor.id}}</p>
+                        </div>
+                        <button type="button" class="shrink-0 rounded border border-light-primary/40 px-2 py-1 text-[10px] font-medium text-light-primary hover:bg-light-primary/5" @click="openRelatedExecution(ancestor)">定位来源执行</button>
+                      </div>
+                      <p class="mt-1 break-all text-[10px] text-light-on-surface-variant">来源阶段：{{stageName(ancestor.stage_key)}}（{{ancestor.stage_key}}） · Run：{{ancestor.workflow_run_id}}</p>
+                      <div class="mt-2 flex flex-wrap items-center gap-2 text-[10px]">
+                        <span class="rounded bg-light-surface-container px-2 py-1">{{stageName(ancestor.stage_key)}}</span>
+                        <span class="font-semibold text-light-primary">→</span>
+                        <span class="rounded bg-light-primary/10 px-2 py-1 text-light-primary">{{stageName(index+1<retryLineageExecutions(execution).length?retryLineageExecutions(execution)[index+1].stage_key:execution.stage_key)}}</span>
+                        <span v-if="ancestor.stage_key!== (index+1<retryLineageExecutions(execution).length?retryLineageExecutions(execution)[index+1].stage_key:execution.stage_key)" class="text-light-on-surface-variant">跨阶段返工</span>
+                        <span v-else class="text-light-on-surface-variant">同阶段重试</span>
+                      </div>
+                      <div v-for="artifact in (ancestor.artifacts||[]).filter(item=>item.review_status==='REJECTED')" :key="String(artifact.id)" class="mt-2 rounded border border-light-error/30 bg-light-error-container/20 p-2">
+                        <p class="text-[11px] font-semibold text-light-error">被驳回交付物：{{artifact.title||artifact.artifact_key||artifact.id}}</p>
+                        <p class="mt-1 break-all text-[10px] text-light-on-surface-variant">Artifact：{{artifact.id}} · 审核人：{{artifact.reviewed_by_member_id||'未记录'}} · 审核时间：{{artifact.reviewed_at?formatTime(String(artifact.reviewed_at)):'未记录'}}</p>
+                        <p class="mt-1 whitespace-pre-wrap break-words text-[11px]">审核意见：{{artifact.review_comment||'未记录具体驳回意见'}}</p>
+                      </div>
+                      <p v-if="!(ancestor.artifacts||[]).some(item=>item.review_status==='REJECTED')" class="mt-2 text-[10px] text-light-on-surface-variant">该轮没有已记录的驳回 Artifact。</p>
                     </div>
                   </div>
-                  <p class="mt-2 text-[10px] text-light-on-surface-variant">链路仅展示历史记录；任何一轮的 Artifact 和人工审核结论都不会被新一轮返工覆盖。</p>
-                </div>
-                  <p class="text-xs font-medium">本次返工的来源与反馈</p>
-                  <p class="mt-1 text-[10px] text-light-on-surface-variant">上游执行：{{retryParentExecution(execution)?.id}}</p>
-                  <p v-if="retryCreationReason(execution)" class="mt-2 text-[11px]">人工重新执行原因：{{retryCreationReason(execution)}}</p>
-                  <p v-if="typeof retryParentExecution(execution)?.worker_result?.summary==='string'" class="mt-2 text-[11px] text-light-on-surface-variant">上次 Worker 回报：{{retryParentExecution(execution)?.worker_result?.summary}}</p>
-                  <div v-if="retryParentExecution(execution)?.artifacts?.some(item=>item.review_status==='REJECTED')" class="mt-2 space-y-2">
-                    <p class="text-[11px] font-medium text-light-error">上次被驳回的交付物及审核意见</p>
-                    <div v-for="artifact in retryParentExecution(execution)?.artifacts?.filter(item=>item.review_status==='REJECTED')" :key="String(artifact.id)" class="rounded border border-light-error/20 p-2">
-                      <p class="text-[11px] font-medium">{{artifact.title}}</p>
-                      <p class="mt-1 text-[10px] text-light-on-surface-variant">来源 Artifact ID：{{artifact.id}}</p>
-                      <p v-if="artifact.review_comment" class="mt-1 text-[11px] text-light-on-surface-variant">审核意见：{{artifact.review_comment}}</p>
-                      <p v-else class="mt-1 text-[11px] text-light-on-surface-variant">未记录具体驳回意见</p>
-                    </div>
-                  </div>
-                  <p v-else class="mt-2 text-[11px] text-light-on-surface-variant">上游执行没有被驳回的 Artifact；请结合失败回报与人工重新执行原因处理。</p>
+                  <p class="mt-2 text-[10px] text-light-on-surface-variant">返工链按 retry_of_execution_id 追溯；每轮保留独立 Execution、阶段、交付物和人工审核结论，不覆盖历史记录。</p>
                 </div>
                 <div v-if="((execution.artifacts?.some(a=>a.review_status==='REJECTED'))||(execution.worker_outcome==='FAILED'&&!(execution.artifacts?.length)&&((execution.attempt_count||0)>(execution.max_retries||0))))&&!execution.superseded_by_execution_id&&(isManager||isReviewer)" class="mt-3 rounded-md border border-light-error/30 p-3">
                   <p class="text-xs font-medium text-light-error">{{execution.artifacts?.some(a=>a.review_status==='REJECTED')?'Artifact 已被人工驳回，可按审核意见发起 Agent 返工':'Worker 自动重试额度已耗尽，可由负责人决定是否创建人工重试'}}</p>
