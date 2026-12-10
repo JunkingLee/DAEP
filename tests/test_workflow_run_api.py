@@ -1041,6 +1041,21 @@ def test_workflow_run_sdlc_trace_links_requirement_work_package_execution_and_re
         ("exec1","tenant-a","p1","task1","run1","BUILD","developer","SUCCEEDED",
          "SUCCEEDED","worker1",1,2,None,None,"2026-12-07T01:00:00Z",
          "2026-12-07T01:01:00Z","2026-12-07T01:05:00Z"))
+    db.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+         workflow_snapshot_sha256,started_at,updated_at,parent_run_id,restart_reason)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+        ("run2","tenant-a","p1","task1","COMPLETED","REVIEW","[]",
+         workflow_snapshot_digest("[]"),"2026-12-08T00:00:00Z","2026-12-08T01:00:00Z",
+         "run1","重新验收"))
+    db.execute("""INSERT INTO workflow_agent_executions
+        (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,status,
+         worker_outcome,worker_id,attempt_count,max_retries,retry_of_execution_id,
+         superseded_by_execution_id,created_at,worker_started_at,worker_finished_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        ("exec2","tenant-a","p1","task1","run2","BUILD","developer","SUCCEEDED",
+         "SUCCEEDED","worker1",1,2,"exec1",None,"2026-12-08T01:00:00Z",
+         "2026-12-08T01:01:00Z","2026-12-08T01:05:00Z"))
     db.execute("""INSERT INTO workflow_agent_execution_artifacts
         (id,tenant_id,execution_id,artifact_key,title,review_status,review_comment,
          reviewed_by_member_id,reviewed_at,created_at)
@@ -1068,6 +1083,11 @@ def test_workflow_run_sdlc_trace_links_requirement_work_package_execution_and_re
     assert result["task"]["id"]=="task1"
     assert result["work_packages"][0]["id"]=="wp1"
     assert result["executions"][0]["id"]=="exec1"
+    assert [item["id"] for item in result["lineage_runs"]]==["run1","run2"]
+    assert {item["workflow_run_id"] for item in result["executions"]}=={"run1","run2"}
+    assert result["executions"][1]["retry_of_execution_id"]=="exec1"
+    assert {item["id"] for item in result["tasks"]}=={"task1","child1"}
+    assert result["work_packages"][0]["child_task_id"]=="child1"
     assert result["executions"][0]["artifacts"][0]["reviewed_by_member_id"]=="reviewer1"
     assert result["artifacts"][0]["artifact_version_id"]=="av1"
     assert result["task_events"][0]["payload"]["artifact_id"]=="artifact1"
