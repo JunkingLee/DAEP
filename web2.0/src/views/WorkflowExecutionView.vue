@@ -440,7 +440,6 @@ const selectedExecutionStageFlow=computed(()=> {
       stage_key,name:typeof definition.name==='string'?definition.name:stageName(stage_key),
       nodeType:nodeTypeLabels[rawNodeType]||'未识别节点类型',
       index,executions,review,state,
-      nodeType:isManual?'人工节点':'Agent / 系统节点',
       index,executions,review,state,
       reworkCount:executions.filter(item=>!!item.retry_of_execution_id).length,
     };
