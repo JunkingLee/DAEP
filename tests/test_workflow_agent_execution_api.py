@@ -725,6 +725,7 @@ def test_rejected_artifact_retry_creates_new_execution_and_passes_review_feedbac
     record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
     c.execute(
         """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
            VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[{"key":"IMPLEMENT","name":"实施","node_config":{"node_type":"AGENT"},"next_keys":["REVIEW"]},{"key":"REVIEW","name":"人工审核","node_config":{"node_type":"MANUAL"},"next_keys":[]}]',
                   '2026-12-07T00:00:00+00:00','2026-12-07T00:00:00+00:00')"""
     )
@@ -928,6 +929,7 @@ def test_manager_can_manually_retry_failed_execution_after_retry_budget_exhausti
     record, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
     c.execute(
         """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
            VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]',
                   '2026-12-07T00:00:00+00:00','2026-12-07T00:00:00+00:00')"""
     )
@@ -2109,6 +2111,7 @@ def test_multi_round_rework_preserves_root_artifact_lineage():
     original, _ = create_or_get_execution(c, _plan(), "2026-12-07T00:00:00+00:00")
     c.execute(
         """INSERT INTO workflow_runs
+           (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
            VALUES('run-a','tenant-a','project-a','task-a','ACTIVE','IMPLEMENT','[]',
                   '2026-12-07T00:00:00+00:00','2026-12-07T00:00:00+00:00')"""
     )
