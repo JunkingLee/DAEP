@@ -13,6 +13,10 @@ def workflow_snapshot_digest(snapshot_json):
 
 def ensure_workflow_run_schema(conn_factory):
     with conn_factory() as c:
+        # PostgreSQL schema and event-sequence backfill are owned by Alembic.
+        # This helper remains only for the temporary legacy SQLite test suite.
+        if hasattr(c, "c"):
+            return
         c.execute("""CREATE TABLE IF NOT EXISTS workflow_runs (
             id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, project_id TEXT NOT NULL,
             task_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('ACTIVE','COMPLETED','CANCELLED')),

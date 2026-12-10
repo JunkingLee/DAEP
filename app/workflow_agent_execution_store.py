@@ -14,8 +14,11 @@ _TERMINAL = frozenset({"DRY_RUN", "FAILED", "CANCELLED"})
 
 
 def ensure_workflow_agent_execution_schema(conn) -> None:
-    """Create the SQLite schema. PostgreSQL is managed by Alembic migrations."""
+    """Create the legacy SQLite schema; PostgreSQL schema is managed by Alembic."""
     with conn() as c:
+        # PostgreSQL is migration-only; do not perform opportunistic DDL at runtime.
+        if hasattr(c, "c"):
+            return
         c.execute("""
             CREATE TABLE IF NOT EXISTS workflow_workers (
                 id TEXT PRIMARY KEY,

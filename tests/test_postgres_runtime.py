@@ -22,6 +22,12 @@ def test_postgres_runtime_and_api_crud():
     assert main.DATABASE_URL.startswith(("postgresql://", "postgres://"))
     assert main.PRIVILEGED_DATABASE_URL.startswith(("postgresql://", "postgres://"))
 
+    from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
+    from app.workflow_run_store import ensure_workflow_run_schema
+
+    # PostgreSQL must already have the complete schema from Alembic.
+    ensure_workflow_agent_execution_schema(main.conn)
+    ensure_workflow_run_schema(main.conn)
     token = main.ADMIN_TOKEN
     headers = {"Authorization": f"Bearer {token}"}
     suffix = uuid.uuid4().hex[:10]
