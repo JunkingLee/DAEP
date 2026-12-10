@@ -111,7 +111,18 @@ docker compose -f docker-compose.rc8.yaml logs -f daep-worker
 5. 登录后可从右上角“个人资料与密码”修改管理员密码。
 
 平台账号管理与项目成员管理分属两个入口：“用户与租户”创建账号；项目总览中的“项目成员与角色”负责项目成员关系。Owner 角色仅平台管理员可直接授予，项目经理角色仅 Owner 或平台管理员可授予；现有成员角色变更需走角色变更申请。
-## 8. 建议的本地验证顺序
+## 8. 从项目初始化到第一个 Workflow Run
+
+请按这个顺序操作，避免在没有流程快照时就创建任务：
+
+1. 创建项目并确认当前项目已切换到新项目。
+2. 进入“治理与门禁”→“流程模板库”，选择适合项目的模板并点击“一键应用模板”。模板应用会同时写入阶段配置和推荐质量策略；可在“当前流程”检查阶段顺序、节点类型和回退目标。
+3. 创建至少一条正式需求，并补充验收标准。需求分析/评审阶段的人审结论通过后，再创建正式需求；不要把 Agent 的分析草稿当成已审核需求。
+4. 在“工作与看板”中基于该需求创建 Task。**创建 Task 时，后端会在同一业务操作中读取项目当前 Workflow 配置并创建首个 Workflow Run**，Run 会保存当时的 Workflow 快照，从首阶段开始。因此，建议先应用并确认模板，再创建用于验证的 Task。
+5. 进入“Workflow 执行中心”，按 Task 标题找到自动创建的 Run，打开详情检查首阶段、快照和审计事件。此处主要负责观测、处理执行队列、审核和阶段推进；不是另一个独立的“新建 Run”入口。
+6. 如果 Run 没有出现，先检查 Task 是否创建成功、项目是否已应用 Workflow、Workflow Run 列表过滤器是否清空，再检查 API 日志；不要通过重复创建 Task 来盲目重试。
+
+## 9. 建议的本地验证顺序
 
 1. 登录与会话：确认页面加载、登录、刷新后会话恢复和退出。
 2. 项目基础：创建项目、切换项目、查看成员和角色权限。
@@ -125,7 +136,7 @@ docker compose -f docker-compose.rc8.yaml logs -f daep-worker
 
 业务规则：Agent 不得自我审批；Worker 回报成功不等于 Artifact 已批准；只读 Orchestrator 决策不会推进阶段；人工验收和最终关闭仍由授权成员完成。
 
-## 9. 常见操作
+## 10. 常见操作
 
 查看所有服务日志：
 
@@ -151,7 +162,7 @@ docker compose -f docker-compose.rc8.yaml up --build -d
 docker compose -f docker-compose.rc8.yaml down -v
 ```
 
-## 10. 故障排查
+## 11. 故障排查
 
 - `DAEP_ADMIN_TOKEN` / `DAEP_WORKER_TOKEN` / `DAEP_BOOTSTRAP_ADMIN_PASSWORD` 缺失：检查 `.env` 文件是否位于仓库根目录，并确认变量已替换模板占位值。
 - Web 登录提示用户名或密码错误：确认首次启动前已设置 `DAEP_BOOTSTRAP_ADMIN_PASSWORD`；用户名为 `admin`。如果数据库卷中已有管理员密码，后续修改 `.env` 不会覆盖已有密码。
@@ -162,13 +173,13 @@ docker compose -f docker-compose.rc8.yaml down -v
 - 浏览器 API 请求失败：打开开发者工具 Network，检查 API 响应及浏览器控制台，不要仅凭页面空白推断后端故障。
 - 端口 8000 被占用：停止占用进程，或调整 Compose 的宿主机端口映射。
 
-## 11. 本地验证边界
+## 12. 本地验证边界
 
 - GitLab / TAPD 外部集成暂缓，不作为本地验证阻塞项。
 - 外部 Agent Runtime 默认不启用；真实执行必须单独配置和验收。
 - 真实浏览器多角色验收、生产备份恢复演练、双成员双 Agent 实机互操作仍属于独立验收门禁。
 - CI 全绿代表自动化流水线通过，不替代用户本地浏览器体验和真实环境验收。
 
-## 12. 停止与反馈
+## 13. 停止与反馈
 
 本地启动成功后，请保留 `docker compose ps`、`/health`、`/readyz` 的结果；如出现问题，提供对应容器日志和浏览器 Console / Network 错误即可定位。

@@ -49,3 +49,16 @@ def test_platform_member_ui_requires_a_known_initial_web_password():
     assert "初始密码（必填，12-256 位）" in modal
     assert 'type="password" required minlength="12" maxlength="256"' in modal
     assert "留空自动生成随机安全密码" not in modal
+
+
+def test_task_creation_starts_workflow_run_from_current_project_snapshot():
+    modal = (ROOT / "web2.0" / "src" / "components" / "modals" / "ProjectAndWorkModals.vue").read_text(encoding="utf-8")
+    main = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+    run_store = (ROOT / "app" / "workflow_run_store.py").read_text(encoding="utf-8")
+    guide = (ROOT / "docs" / "LOCAL_DEVELOPMENT.md").read_text(encoding="utf-8")
+    assert "await api('/api/v1/tasks'" in modal
+    assert "start_workflow_run(" in main
+    assert "workflow_config=project_workflow_config(c,req['project_id'])" in main
+    assert "workflow_snapshot_digest(snapshot_json)" in run_store
+    assert "创建 Task 时，后端会在同一业务操作中" in guide
+    assert "建议先应用并确认模板，再创建用于验证的 Task" in guide
