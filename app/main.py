@@ -2562,7 +2562,7 @@ def active_workflow_run_stages(c,pid,tid,task_status=None):
         raise HTTPException(409,detail={'message':'Current Workflow Run stage is missing from its snapshot','gate_key':'WORKFLOW_RUN_STAGE_MISMATCH','workflow_run_id':run['id'],'workflow_run_stage':current})
     if task_status is not None:
         task_key=str(task_status or '').upper()
-        if not (task_key==current or (task_key=='READY' and current in ('OPEN','READY'))):
+        if not ((task_key==current) or (task_key=='READY' and current in ('OPEN','READY')) or (task_key in ('IN_PROGRESS','BLOCKED') and current not in ('REVIEW','DONE','CANCELLED','CLOSED','ARCHIVED'))):
             raise HTTPException(409,detail={'message':'Task status and active Workflow Run stage are inconsistent','gate_key':'WORKFLOW_RUN_STAGE_MISMATCH','workflow_run_id':run['id'],'task_status':task_key,'workflow_run_stage':current})
     return stages
 def enforce_workflow_transition(c,pid,current_stage,target_stage,workflow_stages=None):
@@ -2766,7 +2766,7 @@ def enforce_orchestrated_stage_exit(c,pid,tid,target_stage):
         raise HTTPException(409,detail={'message':'Current Workflow Run stage is missing from its snapshot','gate_key':'WORKFLOW_RUN_STAGE_MISMATCH','workflow_run_id':run['id'],'workflow_run_stage':current_key})
     task_row=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()
     task_key=str(task_row['status'] or '').upper() if task_row else ''
-    if not (task_key==current_key or (task_key=='READY' and current_key in ('OPEN','READY'))):
+    if not ((task_key==current_key) or (task_key=='READY' and current_key in ('OPEN','READY')) or (task_key in ('IN_PROGRESS','BLOCKED') and current_key not in ('REVIEW','DONE','CANCELLED','CLOSED','ARCHIVED'))):
         raise HTTPException(409,detail={'message':'Task status and active Workflow Run stage are inconsistent','gate_key':'WORKFLOW_RUN_STAGE_MISMATCH','workflow_run_id':run['id'],'task_status':task_key,'workflow_run_stage':current_key})
     node_type=str((current.get('node_config') or {}).get('node_type') or ('SYSTEM' if current_key=='DONE' else 'MANUAL')).upper()
     if node_type != 'AGENT':
@@ -3072,7 +3072,9 @@ def progress(tid:str,b:ProgressIn,authorization:str=Header(None),idempotency_key
         pid=task_project(c,tid)
         current_status=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status']
         if b.progress==100:
-            enforce_workflow_transition(c,pid,current_status,'REVIEW')
+            workflow_stages=active_workflow_run_stages(c,pid,tid,current_status)
+            if workflow_stages is None: workflow_stages=project_workflow_config(c,pid).get('stages',[])
+            enforce_workflow_transition(c,pid,current_status,'REVIEW',workflow_stages)
             enforce_task_review_request(c,tid,a)
             enforce_task_quality_stage(c,tid,'REVIEW')
             active_packages=c.execute("SELECT w.child_task_id,t.status FROM task_work_packages w JOIN tasks t ON t.id=w.child_task_id WHERE w.parent_task_id=? AND w.status='ACTIVE'",(tid,)).fetchall()
