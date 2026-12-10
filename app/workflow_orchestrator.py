@@ -242,7 +242,7 @@ def evaluate_workflow_orchestration(
     }
     selected_branch = None
     next_stage = by_key.get(next_keys[0]) if len(next_keys) == 1 else None
-    if decision == "READY_TO_EVALUATE_EXIT":
+    if decision in ("READY_TO_EVALUATE_EXIT", "REWORK_REQUIRED"):
         if not next_keys:
             decision, action = "NO_NEXT_STAGE", "REVIEW_WORKFLOW_TERMINAL_CONFIGURATION"
             blockers.append({"reason": "NO_CONFIGURED_NEXT_STAGE"})

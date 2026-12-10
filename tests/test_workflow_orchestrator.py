@@ -272,10 +272,11 @@ def test_declarative_branch_rules_select_approved_path():
 
 
 def test_declarative_branch_rules_default_to_rework_for_rejected_artifact():
-    snapshot = _snapshot(next_keys=["REVIEW", "DONE"])
+    snapshot = _snapshot(next_keys=["REVIEW", "REWORK"])
+    snapshot.append({"key": "REWORK", "name": "返工", "node_config": {"node_type": "AGENT"}, "next_keys": ["REVIEW"]})
     snapshot[0]["node_config"]["branch_rules"] = [
         {"to": "REVIEW", "when": {"field": "stage_acceptance.all_accepted", "value": True}},
-        {"to": "DONE", "default": True},
+        {"to": "REWORK", "default": True},
     ]
     result = evaluate_workflow_orchestration(
         workflow_snapshot=snapshot, current_stage_key="IMPLEMENT",
@@ -283,7 +284,7 @@ def test_declarative_branch_rules_default_to_rework_for_rejected_artifact():
                      "artifacts": [{"id": "a1", "review_status": "REJECTED"}] }],
     )
     assert result["decision"] == "READY_FOR_NEXT_STAGE"
-    assert result["next_stage_key"] == "DONE"
+    assert result["next_stage_key"] == "REWORK"
 
 
 def test_branch_rules_reject_targets_outside_configured_edges():
