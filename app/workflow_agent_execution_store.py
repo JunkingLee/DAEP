@@ -905,7 +905,8 @@ def create_or_get_orchestrated_execution(
            (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
             initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
             retry_delay_seconds,result_json,created_at,updated_at)
-           VALUES(?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?)""",
+           VALUES(?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?)
+           ON CONFLICT (tenant_id, idempotency_key) DO NOTHING""",
         (plan_id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
          initiated_by_member_id,idempotency_key,timeout_seconds,max_retries,
          retry_delay_seconds,timestamp,timestamp),
