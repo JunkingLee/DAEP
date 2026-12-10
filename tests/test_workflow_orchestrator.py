@@ -288,6 +288,72 @@ def test_declarative_branch_rules_default_to_rework_for_rejected_artifact():
     assert result["action"] == "CREATE_REWORK_EXECUTION"
 
 
+def test_rework_stage_loops_back_to_itself_when_new_artifact_is_rejected():
+    snapshot = [
+        {"key": "IMPLEMENT", "name": "开发",
+         "node_config": {"node_type": "AGENT", "agent_profile_key": "engineering.default"},
+         "next_keys": ["REVIEW", "REWORK"]},
+        {"key": "REVIEW", "name": "人工验收", "node_config": {"node_type": "MANUAL"},
+         "next_keys": ["DONE"]},
+        {"key": "REWORK", "name": "返工开发",
+         "node_config": {
+             "node_type": "AGENT", "agent_profile_key": "engineering.default",
+             "branch_rules": [
+                 {"to": "REVIEW", "when": {"field": "stage_acceptance.all_accepted", "value": True}},
+                 {"to": "REWORK", "default": True},
+             ],
+         }, "next_keys": ["REVIEW", "REWORK"]},
+        {"key": "DONE", "name": "完成", "node_config": {"node_type": "SYSTEM"}, "next_keys": []},
+    ]
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=snapshot, current_stage_key="REWORK",
+        executions=[{
+            "id": "rework-attempt-2", "stage_key": "REWORK",
+            "worker_outcome": "SUCCEEDED",
+            "artifacts": [{"id": "artifact-rework-2", "review_status": "REJECTED"}],
+        }],
+    )
+    assert result["decision"] == "REWORK_REQUIRED"
+    assert result["next_stage_key"] == "REWORK"
+    assert result["selected_branch_stage_key"] == "REWORK"
+    assert result["action"] == "CREATE_REWORK_EXECUTION"
+
+
+def test_rework_stage_exits_to_human_acceptance_only_after_all_artifacts_approved():
+    snapshot = [
+        {"key": "IMPLEMENT", "name": "开发",
+         "node_config": {"node_type": "AGENT", "agent_profile_key": "engineering.default"},
+         "next_keys": ["REVIEW", "REWORK"]},
+        {"key": "REVIEW", "name": "人工验收", "node_config": {"node_type": "MANUAL"},
+         "next_keys": ["DONE"]},
+        {"key": "REWORK", "name": "返工开发",
+         "node_config": {
+             "node_type": "AGENT", "agent_profile_key": "engineering.default",
+             "branch_rules": [
+                 {"to": "REVIEW", "when": {"field": "stage_acceptance.all_accepted", "value": True}},
+                 {"to": "REWORK", "default": True},
+             ],
+         }, "next_keys": ["REVIEW", "REWORK"]},
+        {"key": "DONE", "name": "完成", "node_config": {"node_type": "SYSTEM"}, "next_keys": []},
+    ]
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=snapshot, current_stage_key="REWORK",
+        executions=[{
+            "id": "rework-attempt-2", "stage_key": "REWORK",
+            "worker_outcome": "SUCCEEDED",
+            "artifacts": [
+                {"id": "artifact-rework-2a", "review_status": "APPROVED"},
+                {"id": "artifact-rework-2b", "review_status": "APPROVED"},
+            ],
+        }],
+    )
+    assert result["decision"] == "READY_FOR_NEXT_STAGE"
+    assert result["next_stage_key"] == "REVIEW"
+    assert result["selected_branch_stage_key"] == "REVIEW"
+    assert result["next_node_type"] == "MANUAL"
+    assert result["action"] == "WAIT_FOR_HUMAN_STAGE"
+
+
 def test_branch_rules_reject_targets_outside_configured_edges():
     snapshot = _snapshot(next_keys=["REVIEW", "DONE"])
     snapshot[0]["node_config"]["branch_rules"] = [
