@@ -501,7 +501,7 @@ def test_workflow_advance_cannot_skip_pending_human_artifact_acceptance():
         (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,worker_outcome,superseded_by_execution_id,created_at)
         VALUES(?,?,?,?,?,?,?,?,?)""",
         ("exec1","tenant-a","p1","task1","run1","IMPLEMENT","SUCCEEDED",None,"2026-12-07T01:00:00Z"))
-    db.execute("INSERT INTO workflow_agent_execution_artifacts VALUES(?,?,?,?,?)",
+    db.execute("INSERT INTO workflow_agent_execution_artifacts (id,tenant_id,execution_id,review_status,created_at) VALUES(?,?,?,?,?)",
         ("artifact1","tenant-a","exec1","PENDING","2026-12-07T01:01:00Z"))
     current = {"actor_type":"MEMBER","tenant_id":"tenant-a","role":"owner","id":"member1"}
     calls = []
