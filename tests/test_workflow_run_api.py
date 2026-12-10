@@ -1013,7 +1013,7 @@ def test_workflow_run_sdlc_trace_links_requirement_work_package_execution_and_re
             execution_id TEXT NOT NULL,artifact_key TEXT,title TEXT,review_status TEXT NOT NULL,
             review_comment TEXT,reviewed_by_member_id TEXT,reviewed_at TEXT,created_at TEXT NOT NULL);
         CREATE TABLE artifacts(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,task_id TEXT NOT NULL,
-            artifact_type TEXT,uri TEXT,commit_sha TEXT,created_at TEXT NOT NULL);
+            artifact_type TEXT,uri TEXT,commit_sha TEXT,metadata TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL);
         CREATE TABLE artifact_versions(id TEXT PRIMARY KEY,artifact_id TEXT NOT NULL,task_id TEXT NOT NULL,
             work_package_id TEXT,version_number INTEGER,review_status TEXT,review_comment TEXT,
             reviewed_by_member_id TEXT,reviewed_at TEXT,actor_type TEXT,actor_member_id TEXT,agent_id TEXT);
@@ -1062,8 +1062,13 @@ def test_workflow_run_sdlc_trace_links_requirement_work_package_execution_and_re
         VALUES(?,?,?,?,?,?,?,?,?,?)""",
         ("ea1","tenant-a","exec1","source","源码交付","APPROVED","验收通过",
          "reviewer1","2026-12-07T01:06:00Z","2026-12-07T01:05:00Z"))
-    db.execute("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)",
-        ("artifact1","tenant-a","task1","SOURCE","https://example.test/repo","abc123","2026-12-07T01:05:00Z"))
+    db.execute("""INSERT INTO artifacts(id,tenant_id,task_id,artifact_type,uri,commit_sha,metadata,created_at)
+        VALUES(?,?,?,?,?,?,?,?)""",
+        ("artifact1","tenant-a","task1","SOURCE","https://example.test/repo","abc123",
+         json.dumps({"repository_url":"https://git.example.test/team/repo",
+                     "branch":"main","merge_request_url":"https://git.example.test/team/repo/merge_requests/7",
+                     "pipeline_url":"https://ci.example.test/pipelines/88","pipeline_status":"success",
+                     "test_report_url":"https://ci.example.test/reports/88"}),"2026-12-07T01:05:00Z"))
     db.execute("""INSERT INTO artifact_versions
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
         ("av1","artifact1","task1","wp1",1,"APPROVED","通过","reviewer1",
@@ -1078,6 +1083,7 @@ def test_workflow_run_sdlc_trace_links_requirement_work_package_execution_and_re
     register_workflow_run_routes(app,lambda:db,lambda _:dict(current),access,
                                  lambda:"2026-12-07T02:00:00Z")
     trace=app.routes[("GET","/api/v1/projects/{project_id}/workflow-runs/{run_id}/trace")]
+    reverse_trace=app.routes[("GET","/api/v1/projects/{project_id}/artifacts/{artifact_id}/trace")]
     result=trace("p1","run1",authorization="member")
     assert result["requirement"]["id"]=="req1"
     assert result["task"]["id"]=="task1"
@@ -1090,8 +1096,18 @@ def test_workflow_run_sdlc_trace_links_requirement_work_package_execution_and_re
     assert result["work_packages"][0]["child_task_id"]=="child1"
     assert result["executions"][0]["artifacts"][0]["reviewed_by_member_id"]=="reviewer1"
     assert result["artifacts"][0]["artifact_version_id"]=="av1"
+    assert result["artifacts"][0]["engineering_evidence"]["commit_sha"]=="abc123"
+    assert result["artifacts"][0]["engineering_evidence"]["submitted_evidence"]["pipeline_status"]=="success"
+    reverse=reverse_trace("p1","artifact1",authorization="member")
+    assert reverse["artifact"]["id"]=="artifact1"
+    assert reverse["requirement"]["id"]=="req1"
+    assert reverse["workflow_run_ids"]==["run1"]
+    assert reverse["workflow_traces"][0]["workflow_run"]["id"]=="run1"
     assert result["task_events"][0]["payload"]["artifact_id"]=="artifact1"
     current["tenant_id"]="tenant-b"
     with pytest.raises(HTTPException) as exc:
         trace("p1","run1",authorization="other")
     assert exc.value.status_code==404
+    with pytest.raises(HTTPException) as artifact_exc:
+        reverse_trace("p1","artifact1",authorization="other")
+    assert artifact_exc.value.status_code==404
