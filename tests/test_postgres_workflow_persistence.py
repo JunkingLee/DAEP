@@ -1,6 +1,14 @@
 """PostgreSQL-backed Workflow Run persistence regression tests."""
+import os
 import uuid
+
+import pytest
 from fastapi.testclient import TestClient
+pytestmark = pytest.mark.skipif(
+    not os.getenv('DATABASE_URL', '').startswith(('postgresql://', 'postgres://')),
+    reason='requires the PostgreSQL service configured by the migrations CI job',
+)
+
 import app.main as main
 from app.workflow_run_store import record_workflow_transition
 
