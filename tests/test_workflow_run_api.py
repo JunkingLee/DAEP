@@ -284,7 +284,7 @@ def test_workflow_orchestration_api_reports_agent_acceptance_and_next_node():
         CREATE TABLE workflow_agent_executions(
             id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,
             task_id TEXT NOT NULL,workflow_run_id TEXT NOT NULL,stage_key TEXT NOT NULL,
-            worker_outcome TEXT,superseded_by_execution_id TEXT,created_at TEXT NOT NULL,
+            profile_key TEXT,worker_outcome TEXT,superseded_by_execution_id TEXT,created_at TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'SUCCEEDED',attempt_count INTEGER NOT NULL DEFAULT 1,
             max_retries INTEGER NOT NULL DEFAULT 0,available_at TEXT
         );
@@ -365,7 +365,7 @@ def test_workflow_advance_rechecks_decision_and_uses_governed_transition_adapter
         CREATE TABLE workflow_agent_executions(
             id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,
             task_id TEXT NOT NULL,workflow_run_id TEXT NOT NULL,stage_key TEXT NOT NULL,
-            worker_outcome TEXT,superseded_by_execution_id TEXT,created_at TEXT NOT NULL,
+            profile_key TEXT,worker_outcome TEXT,superseded_by_execution_id TEXT,created_at TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'SUCCEEDED',attempt_count INTEGER NOT NULL DEFAULT 1,
             max_retries INTEGER NOT NULL DEFAULT 0,available_at TEXT
         );
@@ -453,7 +453,7 @@ def test_workflow_advance_cannot_skip_pending_human_artifact_acceptance():
         CREATE TABLE workflow_agent_executions(
             id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,
             task_id TEXT NOT NULL,workflow_run_id TEXT NOT NULL,stage_key TEXT NOT NULL,
-            worker_outcome TEXT,superseded_by_execution_id TEXT,created_at TEXT NOT NULL,
+            profile_key TEXT,worker_outcome TEXT,superseded_by_execution_id TEXT,created_at TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'SUCCEEDED',attempt_count INTEGER NOT NULL DEFAULT 1,
             max_retries INTEGER NOT NULL DEFAULT 0,available_at TEXT
         );
