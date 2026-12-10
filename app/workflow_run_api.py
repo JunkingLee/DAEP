@@ -936,6 +936,18 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                     "status": parent["status"],
                 })
             require_valid_snapshot(parent["workflow_snapshot_json"], parent["workflow_snapshot_sha256"])
+            # A child Task cannot be reopened underneath a completed Work Package parent.
+            # Restart the parent workflow first so aggregate state remains truthful.
+            package_parent = c.execute("""SELECT w.parent_task_id,parent.status
+                FROM task_work_packages w JOIN tasks parent ON parent.id=w.parent_task_id
+                WHERE w.tenant_id=? AND w.project_id=? AND w.child_task_id=? AND w.status='ACTIVE'
+                LIMIT 1""", (tenant_id, project_id, parent["task_id"])).fetchone()
+            if package_parent and package_parent["status"] == "DONE":
+                raise HTTPException(409, detail={
+                    "code": "WORK_PACKAGE_PARENT_TERMINAL",
+                    "parent_task_id": package_parent["parent_task_id"],
+                    "message": "Restart the completed Work Package parent before restarting this child Task",
+                })
             active = c.execute("""SELECT id FROM workflow_runs
                 WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE' LIMIT 1""",
                 (tenant_id, project_id, parent["task_id"])).fetchone()

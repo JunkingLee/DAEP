@@ -188,6 +188,17 @@ def test_workflow_run_restart_creates_new_lineage_and_is_idempotent():
         INSERT INTO projects VALUES('p1','tenant-a');
         INSERT INTO requirements VALUES('req1','p1','Requirement');
         INSERT INTO tasks(id,requirement_id,title) VALUES('task1','req1','Task');
+        INSERT INTO tasks(id,requirement_id,title,status) VALUES('parent-task','req1','Parent Task','DONE');
+        CREATE TABLE task_work_packages(
+            id TEXT PRIMARY KEY,parent_task_id TEXT NOT NULL,child_task_id TEXT NOT NULL UNIQUE,
+            project_id TEXT NOT NULL,tenant_id TEXT NOT NULL,assignee_member_id TEXT NOT NULL,
+            agent_name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'ACTIVE',
+            created_at TEXT NOT NULL,updated_at TEXT NOT NULL
+        );
+        INSERT INTO task_work_packages VALUES(
+            'package1','parent-task','task1','p1','tenant-a','manager1','engineering','ACTIVE',
+            '2026-12-07T00:00:00Z','2026-12-07T00:00:00Z'
+        );
         CREATE TABLE events(
             id TEXT PRIMARY KEY,event_type TEXT NOT NULL,actor_member_id TEXT,
             task_id TEXT,payload TEXT NOT NULL,created_at TEXT NOT NULL,
@@ -217,6 +228,13 @@ def test_workflow_run_restart_creates_new_lineage_and_is_idempotent():
                                  require_project_access, lambda: "2026-12-07T02:00:00Z")
     restart = app.routes[("POST","/api/v1/projects/{project_id}/workflow-runs/{run_id}/restart")]
     payload = {"reason":"按审核意见重新执行","idempotency_key":"restart-parent-001"}
+    with pytest.raises(HTTPException) as blocked_child_restart:
+        restart("p1","parent",payload,authorization="manager")
+    assert blocked_child_restart.value.status_code == 409
+    assert blocked_child_restart.value.detail["code"] == "WORK_PACKAGE_PARENT_TERMINAL"
+    assert blocked_child_restart.value.detail["parent_task_id"] == "parent-task"
+    db.execute("UPDATE tasks SET status='IN_PROGRESS' WHERE id='parent-task'")
+    db.commit()
     created = restart("p1","parent",payload,authorization="manager")
     assert created["created"] is True
     assert created["status"] == "ACTIVE"
