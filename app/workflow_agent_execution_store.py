@@ -699,11 +699,18 @@ def create_retry_execution(c, *, tenant_id: str, project_id: str,
         c, tenant_id=tenant_id, project_id=project_id,
         execution_id=execution_id,
     )
-    # A Worker failure alone is not a human acceptance/rework decision.
-    # Every submitted Artifact must first receive an explicit human rejection;
-    # only that review decision authorizes a new execution.
+    # A Worker failure alone is not a rework decision. A manager may manually
+    # retry a pure failure only after the configured automatic retry budget is
+    # exhausted; submitted Artifacts instead require an explicit human rejection.
+    is_worker_failure_retry = (
+        source["worker_outcome"] == "FAILED"
+        and not rejected
+        and int(source["attempt_count"] or 0) > int(source["max_retries"] or 0)
+    )
+    # An explicit human rejection authorizes rework even when the Worker
+    # reported a partial failure after submitting reviewable output.
     is_artifact_rework = source["worker_outcome"] in ("SUCCEEDED", "FAILED") and bool(rejected)
-    if not is_artifact_rework:
+    if not (is_worker_failure_retry or is_artifact_rework):
         return None
     active_run = c.execute(
         """SELECT current_stage_key FROM workflow_runs
