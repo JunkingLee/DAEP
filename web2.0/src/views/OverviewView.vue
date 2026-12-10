@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { projectRoleLabel, taskStatusMeta, workFunctionLabel } from '../api';
 import StatusTag from '../components/StatusTag.vue';
+import ProjectMembersPanel from '../components/ProjectMembersPanel.vue';
 import {
   api,
   appState,
@@ -34,6 +35,7 @@ type ProjectIntervention = {
   rejected_artifacts:Array<{id:string;title:string;review_comment:string|null;artifact_key:string}>;
 };
 const projectInterventions = ref<ProjectIntervention[]>([]);
+const projectMembersOpen = ref(false);
 const projectInterventionError = ref('');
 const interventionByExecutionId = computed(()=>new Map(projectInterventions.value.map(item=>[item.execution_id,item])));
 const issueWorkbenchFilter=ref<'ALL'|'UNASSIGNED'|'ASSIGNED'|'OPEN'|'IN_PROGRESS'>('ALL');
@@ -365,6 +367,14 @@ async function submitLifecycle() {
 
       <div class="flex flex-wrap items-center gap-2.5 shrink-0">
         <button
+          v-if="isManager"
+          type="button"
+          class="px-3.5 py-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low text-[13px] font-medium whitespace-nowrap shrink-0"
+          @click="projectMembersOpen = !projectMembersOpen"
+        >
+          {{ projectMembersOpen ? '收起成员管理' : '项目成员与角色' }}
+        </button>
+        <button
           v-if="!closed && isManager"
           type="button"
           class="px-3.5 py-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low text-[13px] font-medium whitespace-nowrap shrink-0"
@@ -390,6 +400,13 @@ async function submitLifecycle() {
         </button>
       </div>
     </section>
+
+    <ProjectMembersPanel
+      v-if="projectMembersOpen && isManager"
+      :project-id="currentProject.id"
+      :can-grant-manager="isAdmin || currentProjectRole === 'owner'"
+      :can-grant-owner="isAdmin"
+    />
 
     <div
       v-if="closed"

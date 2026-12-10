@@ -31,3 +31,14 @@ def test_local_guide_distinguishes_platform_accounts_from_project_roles():
     assert "项目成员账号与项目角色是两件事" in guide
     assert "平台角色（admin / manager / member）" in guide
     assert "一次性 API Token" in guide
+
+
+def test_project_member_panel_uses_existing_membership_apis_and_role_boundaries():
+    panel = (ROOT / "web2.0" / "src" / "components" / "ProjectMembersPanel.vue").read_text(encoding="utf-8")
+    overview = (ROOT / "web2.0" / "src" / "views" / "OverviewView.vue").read_text(encoding="utf-8")
+    assert "/member-candidates" in panel
+    assert "method: 'POST'" in panel and "work_function: workFunction.value" in panel
+    assert "method: 'PATCH'" in panel and "work_function: value" in panel
+    assert "method: 'DELETE'" in panel
+    assert "canGrantManager" in panel and "canGrantOwner" in panel
+    assert "ProjectMembersPanel" in overview and "项目成员与角色" in overview
