@@ -283,8 +283,9 @@ def test_declarative_branch_rules_default_to_rework_for_rejected_artifact():
         executions=[{"id": "e1", "stage_key": "IMPLEMENT", "worker_outcome": "SUCCEEDED",
                      "artifacts": [{"id": "a1", "review_status": "REJECTED"}] }],
     )
-    assert result["decision"] == "READY_FOR_NEXT_STAGE"
+    assert result["decision"] == "REWORK_REQUIRED"
     assert result["next_stage_key"] == "REWORK"
+    assert result["action"] == "PLAN_AGENT_EXECUTION"
 
 
 def test_branch_rules_reject_targets_outside_configured_edges():
