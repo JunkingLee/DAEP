@@ -2645,7 +2645,7 @@ def enforce_task_review_request(c,tid,a):
                 raise HTTPException(403,'Agent cannot satisfy human role gates')
             enforce_project_gate(c,pid,gate_key,a['id'],tid,'REVIEW')
         return
-    enforce_workflow_stage(c,pid,'REVIEW',a['id'],tid)
+    enforce_workflow_stage(c,pid,'REVIEW',a['id'],tid,workflow_stages)
 
 def enforce_agent_execution_acceptance(c,pid,tid):
     """Require every current-Run Agent execution to succeed and every artifact to be human-approved."""
@@ -4004,6 +4004,8 @@ def review_task(tid:str,b:dict,authorization:str=Header(None)):
         if decision=='APPROVE':
             _close_task_agent_grants(c,tid,'DONE',a['id'],stamp)
             record_human_task_completion(c,pid,tid,a['id'],stamp,str(b.get('comment',''))[:4000])
+        else:
+            record_task_review_rejection_stage(c,pid,tid,a['id'],stamp,str(b.get('comment',''))[:4000])
         version_status=latest_version['review_status'] if latest_version else None
         if latest_version and latest_version['review_status']=='PENDING':
             version_status='APPROVED' if decision=='APPROVE' else 'REJECTED'
