@@ -6641,7 +6641,7 @@ def test_rc62_workflow_template_migration_adds_tenant_rls():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert '0078_rc91_gitlab_engineering_evidence (head)' in heads
+    assert '0079_rc92_workflow_worker_schema_owner (head)' in heads
     migration_0054=(root/'alembic/versions/0054_rc64_requirement_analysis_and_workflow_runs.py').read_text()
     assert 'down_revision = "0053_rc63_workflow_agent_executions"' in migration_0054
     migration=(root/'alembic/versions/0052_rc62_workflow_templates.py').read_text()
