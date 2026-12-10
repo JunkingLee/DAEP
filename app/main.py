@@ -2542,14 +2542,37 @@ def project_workflow_config(c,pid):
             stage['next_keys']=[str(x).strip().upper() for x in next_keys if str(x).strip().upper() in keys]
     return cfg
 
-def enforce_workflow_transition(c,pid,current_stage,target_stage):
+def active_workflow_run_stages(c,pid,tid,task_status=None):
+    project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
+    if not project: raise HTTPException(404,'Project not found')
+    run=c.execute("""SELECT id,current_stage_key,workflow_snapshot_json FROM workflow_runs
+        WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
+        ORDER BY started_at DESC LIMIT 1""",(project['tenant_id'],pid,tid)).fetchone()
+    if not run: return None
+    try: stages=json.loads(run['workflow_snapshot_json'] or '[]')
+    except (TypeError,ValueError):
+        raise HTTPException(409,detail={'message':'Workflow Run snapshot is invalid','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':run['id']})
+    if not isinstance(stages,list) or not stages or any(not isinstance(x,dict) or not isinstance(x.get('key'),str) or not x.get('key').strip() for x in stages):
+        raise HTTPException(409,detail={'message':'Workflow Run snapshot must be a non-empty list of keyed stages','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':run['id']})
+    keys=[x['key'].strip().upper() for x in stages]
+    if len(keys)!=len(set(keys)):
+        raise HTTPException(409,detail={'message':'Workflow Run snapshot contains duplicate stage keys','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':run['id']})
+    current=str(run['current_stage_key'] or '').upper()
+    if current not in keys:
+        raise HTTPException(409,detail={'message':'Current Workflow Run stage is missing from its snapshot','gate_key':'WORKFLOW_RUN_STAGE_MISMATCH','workflow_run_id':run['id'],'workflow_run_stage':current})
+    if task_status is not None:
+        task_key=str(task_status or '').upper()
+        if not (task_key==current or (task_key=='READY' and current in ('OPEN','READY'))):
+            raise HTTPException(409,detail={'message':'Task status and active Workflow Run stage are inconsistent','gate_key':'WORKFLOW_RUN_STAGE_MISMATCH','workflow_run_id':run['id'],'task_status':task_key,'workflow_run_stage':current})
+    return stages
+def enforce_workflow_transition(c,pid,current_stage,target_stage,workflow_stages=None):
     if current_stage==target_stage: return
-    cfg=project_workflow_config(c,pid)
+    stages=workflow_stages if workflow_stages is not None else project_workflow_config(c,pid).get('stages',[])
     effective_current=current_stage
-    if current_stage=='READY' and not any(x.get('key')=='READY' for x in cfg.get('stages',[])) and any(x.get('key')=='OPEN' for x in cfg.get('stages',[])):
+    if current_stage=='READY' and not any(x.get('key')=='READY' for x in stages) and any(x.get('key')=='OPEN' for x in stages):
         effective_current='OPEN'
-    current=next((x for x in cfg.get('stages',[]) if x.get('key')==effective_current),None)
-    target=next((x for x in cfg.get('stages',[]) if x.get('key')==target_stage),None)
+    current=next((x for x in stages if x.get('key')==effective_current),None)
+    target=next((x for x in stages if x.get('key')==target_stage),None)
     if not current: raise HTTPException(409,detail={'message':'Current task status is not part of the configured workflow','current_stage':current_stage})
     if not target: raise HTTPException(409,detail={'message':'Target workflow stage is not configured','stage_key':target_stage})
     allowed=current.get('next_keys',[])
@@ -2591,9 +2614,9 @@ def enforce_workflow_exit(c,pid,current_stage,actor_member_id):
         if not platform or not (platform['role']=='admin' and platform['tenant_id']=='tenant-default'):
             role=project_role(c,pid,{'id':actor_member_id})
             if role!=approval_role: raise HTTPException(403,f'Leaving workflow stage {current_stage} requires {approval_role} role')
-def enforce_workflow_stage(c,pid,stage_key,actor_member_id,task_id=None):
-    cfg=project_workflow_config(c,pid)
-    stage=next((x for x in cfg.get('stages',[]) if x.get('key')==stage_key),None)
+def enforce_workflow_stage(c,pid,stage_key,actor_member_id,task_id=None,workflow_stages=None):
+    stages=workflow_stages if workflow_stages is not None else project_workflow_config(c,pid).get('stages',[])
+    stage=next((x for x in stages if x.get('key')==stage_key),None)
     if not stage: raise HTTPException(409,detail={'message':'Target workflow stage is not configured','stage_key':stage_key})
     for gate_key in [x['gate_key'] for x in c.execute('SELECT gate_key FROM project_gates WHERE project_id=?',(pid,)).fetchall()]:
         enforce_project_gate(c,pid,gate_key,actor_member_id,task_id,stage_key)
@@ -2782,10 +2805,12 @@ def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
     if not pid: raise HTTPException(404,'Task not found')
     task=c.execute('SELECT status,progress FROM tasks WHERE id=?',(tid,)).fetchone()
     if not task: raise HTTPException(404,'Task not found')
-    # Validate the immutable Run projection before consulting mutable project workflow config.
+    # Pin every transition gate to the ACTIVE Run snapshot, never mutable project config.
+    workflow_stages=active_workflow_run_stages(c,pid,tid,task['status'])
+    if workflow_stages is None: workflow_stages=project_workflow_config(c,pid).get('stages',[])
     enforce_orchestrated_stage_exit(c,pid,tid,target_stage)
-    enforce_workflow_transition(c,pid,task['status'],target_stage)
-    enforce_workflow_stage(c,pid,target_stage,actor_member_id,tid)
+    enforce_workflow_transition(c,pid,task['status'],target_stage,workflow_stages)
+    enforce_workflow_stage(c,pid,target_stage,actor_member_id,tid,workflow_stages)
     if target_stage == 'DONE':
         enforce_agent_execution_acceptance(c,pid,tid)
     progress=100 if target_stage=='DONE' else (100 if target_stage=='REVIEW' else task['progress'])
@@ -3092,8 +3117,10 @@ def transition_task_workflow_endpoint(tid:str,b:dict,authorization:str=Header(No
     with conn() as c:
         pid=task_project(c,tid)
         if not pid: raise HTTPException(404,'Task not found')
-        cfg=project_workflow_config(c,pid)
-        stage=next((x for x in cfg.get('stages',[]) if x.get('key')==target),None)
+        current=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status']
+        workflow_stages=active_workflow_run_stages(c,pid,tid,current)
+        if workflow_stages is None: workflow_stages=project_workflow_config(c,pid).get('stages',[])
+        stage=next((x for x in workflow_stages if x.get('key')==target),None)
         if not stage: raise HTTPException(409,'Target workflow stage is not configured')
         if a.get('actor_type')=='AGENT' and (target=='DONE' or stage.get('approval_role','none') not in ('none',None,'')):
             raise HTTPException(403,'Agent cannot enter approval or completion stages; human review is required')
@@ -3110,8 +3137,8 @@ def transition_task_workflow_endpoint(tid:str,b:dict,authorization:str=Header(No
                 if prior['payload']!=json.dumps({'target_stage':target,'comment':comment}): raise HTTPException(409,'Idempotency-Key was already used with a different workflow transition')
                 return {'task_id':tid,'target_stage':target,'event_id':prior['id'],'idempotent_replay':True}
         current=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status']
-        enforce_workflow_transition(c,pid,current,target)
-        enforce_workflow_stage(c,pid,target,a['id'],tid)
+        enforce_workflow_transition(c,pid,current,target,workflow_stages)
+        enforce_workflow_stage(c,pid,target,a['id'],tid,workflow_stages)
         quality_result=enforce_task_quality_stage(c,tid,target)
         eid=transition_task_workflow(c,tid,target,a['id'],comment)
         event(c,'task.quality_stage.checked',a['id'],tid,{'target_stage':target,'quality_gate':quality_result})
