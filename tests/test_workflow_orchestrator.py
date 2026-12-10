@@ -192,3 +192,65 @@ def test_missing_current_stage_is_a_configuration_error():
     )
     assert result["decision"] == "CONFIGURATION_ERROR"
     assert result["reason"] == "CURRENT_STAGE_NOT_IN_SNAPSHOT"
+
+def test_agent_stage_reports_per_execution_and_artifact_acceptance_ledger():
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=_snapshot(),
+        current_stage_key="IMPLEMENT",
+        executions=[
+            {
+                "id": "exec-approved", "stage_key": "IMPLEMENT",
+                "profile_key": "engineering.frontend", "status": "DRY_RUN",
+                "worker_outcome": "SUCCEEDED",
+                "artifacts": [
+                    {"id": "a1", "review_status": "APPROVED"},
+                    {"id": "a2", "review_status": "APPROVED"},
+                ],
+            },
+            {
+                "id": "exec-pending", "stage_key": "IMPLEMENT",
+                "profile_key": "engineering.backend", "status": "PLANNED",
+                "worker_outcome": "SUCCEEDED",
+                "artifacts": [
+                    {"id": "a3", "review_status": "PENDING"},
+                    {"id": "a4", "review_status": None},
+                ],
+            },
+        ],
+    )
+    ledger = result["stage_acceptance"]
+    assert ledger["execution_count"] == 2
+    assert ledger["accepted_execution_count"] == 1
+    assert ledger["all_accepted"] is False
+    assert ledger["artifact_counts"] == {
+        "total": 4, "approved": 2, "pending": 1, "rejected": 0, "unknown": 1,
+    }
+    assert [item["execution_id"] for item in ledger["executions"]] == [
+        "exec-approved", "exec-pending",
+    ]
+    assert ledger["executions"][0]["accepted"] is True
+    assert ledger["executions"][1]["accepted"] is False
+    assert result["decision"] == "WAITING_FOR_HUMAN_ACCEPTANCE"
+
+
+def test_agent_stage_acceptance_ledger_excludes_superseded_executions():
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=_snapshot(),
+        current_stage_key="IMPLEMENT",
+        executions=[
+            {
+                "id": "old", "stage_key": "IMPLEMENT", "worker_outcome": "FAILED",
+                "superseded_by_execution_id": "new", "artifacts": [],
+            },
+            {
+                "id": "new", "stage_key": "IMPLEMENT", "worker_outcome": "SUCCEEDED",
+                "artifacts": [{"id": "new-artifact", "review_status": "APPROVED"}],
+            },
+        ],
+    )
+    ledger = result["stage_acceptance"]
+    assert ledger["execution_count"] == 1
+    assert ledger["accepted_execution_count"] == 1
+    assert ledger["all_accepted"] is True
+    assert [item["execution_id"] for item in ledger["executions"]] == ["new"]
+

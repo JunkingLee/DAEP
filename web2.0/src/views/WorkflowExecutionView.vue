@@ -1853,6 +1853,27 @@ onMounted(async()=>{
             </div>
           </div>
           <div v-if="orchestrationDecision" class="mt-5 rounded-lg border border-light-outline-variant p-3">
+            <div v-if="orchestrationDecision.stage_acceptance" class="mb-3 rounded-md bg-light-surface-container-low p-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="text-xs font-semibold">当前阶段验收汇总</p>
+                <span class="text-[10px] text-light-on-surface-variant">{{orchestrationDecision.stage_acceptance.accepted_execution_count}} / {{orchestrationDecision.stage_acceptance.execution_count}} 个执行已通过</span>
+              </div>
+              <div class="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">
+                <div v-for="item in [{key:'total',label:'交付物'}, {key:'approved',label:'已批准'}, {key:'pending',label:'待审核'}, {key:'rejected',label:'已驳回'}, {key:'unknown',label:'状态异常'}]" :key="item.key" class="rounded bg-light-surface p-2">
+                  <p class="text-[10px] text-light-on-surface-variant">{{item.label}}</p>
+                  <p class="text-sm font-semibold tabular-nums">{{orchestrationDecision.stage_acceptance.artifact_counts[item.key]}}</p>
+                </div>
+              </div>
+              <div v-if="orchestrationDecision.stage_acceptance.executions?.length" class="mt-3 space-y-2">
+                <div v-for="item in orchestrationDecision.stage_acceptance.executions" :key="item.execution_id" class="flex flex-wrap items-center justify-between gap-2 border-t border-light-outline-variant/60 pt-2">
+                  <div class="min-w-0">
+                    <p class="text-[11px] font-medium break-all">{{item.profile_key||'Agent'}} · {{item.execution_id}}</p>
+                    <p class="text-[10px] text-light-on-surface-variant">Worker：{{item.worker_outcome||'尚无回报'}} · 交付物 {{item.artifact_counts.approved}}/{{item.artifact_counts.total}} 已批准</p>
+                  </div>
+                  <span class="text-[10px] rounded-full px-2 py-1" :class="item.accepted?'bg-light-tertiary/15 text-light-tertiary':'bg-light-error/10 text-light-error'">{{item.accepted?'验收通过':'尚未通过'}}</span>
+                </div>
+              </div>
+            </div>
             <div class="flex flex-wrap items-center justify-between gap-2">
               <p class="text-xs font-semibold">Orchestrator 决策</p>
               <span class="text-[10px] rounded-full px-2 py-1 bg-light-surface-container-high">{{orchestrationDecision.decision}}</span>

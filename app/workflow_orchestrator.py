@@ -54,6 +54,42 @@ def evaluate_workflow_orchestration(
     decision = "READY_TO_EVALUATE_EXIT"
     action = "EVALUATE_NEXT_STAGE"
 
+    # Stage-level ledger exposes the result of every current execution.
+    execution_ledger: list[dict[str, Any]] = []
+    artifact_totals = {"total": 0, "approved": 0, "pending": 0, "rejected": 0, "unknown": 0}
+    for execution in stage_executions:
+        artifacts = execution.get("artifacts") or []
+        counts = {
+            "total": len(artifacts),
+            "approved": sum(1 for item in artifacts if item.get("review_status") == "APPROVED"),
+            "pending": sum(1 for item in artifacts if item.get("review_status") == "PENDING"),
+            "rejected": sum(1 for item in artifacts if item.get("review_status") == "REJECTED"),
+            "unknown": sum(1 for item in artifacts if item.get("review_status") not in ("PENDING", "APPROVED", "REJECTED")),
+        }
+        for key, value in counts.items():
+            artifact_totals[key] += value
+        execution_ledger.append({
+            "execution_id": execution.get("id"),
+            "profile_key": execution.get("profile_key"),
+            "status": execution.get("status"),
+            "worker_outcome": execution.get("worker_outcome"),
+            "attempt_count": int(execution.get("attempt_count") or 0),
+            "max_retries": int(execution.get("max_retries") or 0),
+            "artifact_counts": counts,
+            "accepted": (
+                execution.get("worker_outcome") == "SUCCEEDED"
+                and counts["total"] > 0
+                and counts["approved"] == counts["total"]
+            ),
+        })
+    stage_acceptance = {
+        "execution_count": len(stage_executions),
+        "accepted_execution_count": sum(1 for item in execution_ledger if item["accepted"]),
+        "artifact_counts": artifact_totals,
+        "all_accepted": bool(execution_ledger) and all(item["accepted"] for item in execution_ledger),
+        "executions": execution_ledger,
+    }
+
     if node_type == "MANUAL":
         decision, action = "WAITING_FOR_HUMAN", "HUMAN_STAGE_ACTION"
     elif node_type == "AGENT":
@@ -178,4 +214,5 @@ def evaluate_workflow_orchestration(
         "action": action,
         "blockers": blockers,
         "execution_count": len(stage_executions),
+        "stage_acceptance": stage_acceptance,
     }
