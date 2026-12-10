@@ -208,8 +208,9 @@ class _NoopCursor:
     def fetchall(self): return []
 
 def _sqlite_test_mode():
-    """Temporary compatibility switch for the legacy SQLite-only test suite."""
-    return os.getenv('DAEP_TEST_ALLOW_SQLITE') == '1'
+    """Temporary compatibility switch for legacy tests, never active on PostgreSQL."""
+    return (os.getenv('DAEP_TEST_ALLOW_SQLITE') == '1'
+            and not DATABASE_URL.startswith(('postgresql://','postgres://'))
 
 def conn():
     if DATABASE_URL.startswith(('postgresql://','postgres://')):

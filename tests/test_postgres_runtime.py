@@ -4,9 +4,16 @@ These tests run in the migrations CI job against the same PostgreSQL 17
 instance used for Alembic/RLS verification. They deliberately do not use the
 legacy SQLite test database.
 """
+import os
 import uuid
 
+import pytest
 from fastapi.testclient import TestClient
+
+pytestmark = pytest.mark.skipif(
+    not os.getenv('DATABASE_URL', '').startswith(('postgresql://', 'postgres://')),
+    reason='requires the PostgreSQL service configured by the migrations CI job',
+)
 
 import app.main as main
 
