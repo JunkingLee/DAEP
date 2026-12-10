@@ -916,13 +916,14 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             if parent["status"] == "ACTIVE":
                 raise HTTPException(409, "An ACTIVE Workflow Run cannot be restarted; terminate it first")
             require_valid_snapshot(parent["workflow_snapshot_json"], parent["workflow_snapshot_sha256"])
-            prior = c.execute("""SELECT id,parent_run_id FROM workflow_runs
+            prior = c.execute("""SELECT id,parent_run_id,status,current_stage_key FROM workflow_runs
                 WHERE tenant_id=? AND project_id=? AND task_id=? AND restart_idempotency_key=?""",
                 (tenant_id, project_id, parent["task_id"], key)).fetchone()
             if prior:
                 if prior["parent_run_id"] != run_id:
                     raise HTTPException(409, "Idempotency key was already used for another parent Workflow Run")
-                return {"id": prior["id"], "parent_run_id": run_id, "status": "ACTIVE",
+                return {"id": prior["id"], "parent_run_id": run_id, "status": prior["status"],
+                        "current_stage_key": prior["current_stage_key"],
                         "created": False, "idempotent_replay": True}
             active = c.execute("""SELECT id FROM workflow_runs
                 WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE' LIMIT 1""",
@@ -947,13 +948,29 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             stage_key = str(initial["key"])
             stamp = now()
             new_id = "wfr_" + __import__("uuid").uuid4().hex[:16]
-            c.execute("""INSERT INTO workflow_runs
+            inserted = c.execute("""INSERT INTO workflow_runs
                 (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
                  workflow_snapshot_sha256,started_at,updated_at,parent_run_id,restart_idempotency_key,restart_reason)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
                 (new_id,tenant_id,project_id,parent["task_id"],"ACTIVE",stage_key,
                  parent["workflow_snapshot_json"],parent["workflow_snapshot_sha256"],stamp,stamp,
                  run_id,key,reason.strip()))
+            if inserted.rowcount != 1:
+                prior = c.execute("""SELECT id,parent_run_id,status,current_stage_key FROM workflow_runs
+                    WHERE tenant_id=? AND project_id=? AND task_id=? AND restart_idempotency_key=?""",
+                    (tenant_id, project_id, parent["task_id"], key)).fetchone()
+                if prior and prior["parent_run_id"] == run_id:
+                    return {"id":prior["id"],"parent_run_id":run_id,"status":prior["status"],
+                            "current_stage_key":prior["current_stage_key"],
+                            "created":False,"idempotent_replay":True}
+                active = c.execute("""SELECT id FROM workflow_runs
+                    WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE' LIMIT 1""",
+                    (tenant_id, project_id, parent["task_id"])).fetchone()
+                raise HTTPException(409, detail={
+                    "code":"WORKFLOW_RUN_ALREADY_ACTIVE",
+                    "active_workflow_run_id":active["id"] if active else None,
+                    "message":"Task already has an ACTIVE Workflow Run",
+                })
             c.execute("""INSERT INTO workflow_run_events
                 (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
                  actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
