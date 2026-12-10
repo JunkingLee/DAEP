@@ -269,7 +269,7 @@ def evaluate_workflow_orchestration(
         else:
             if decision != "REWORK_REQUIRED":
                 decision = "READY_FOR_NEXT_STAGE"
-        if decision in ("READY_FOR_NEXT_STAGE", "REWORK_REQUIRED") and next_stage:
+        if decision == "READY_FOR_NEXT_STAGE" and next_stage:
             next_type = str((next_stage.get("node_config") or {}).get("node_type") or "MANUAL").upper()
             action = {
                 "AGENT": "PLAN_AGENT_EXECUTION",
