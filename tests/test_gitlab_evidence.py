@@ -87,7 +87,8 @@ def make_api():
         INSERT INTO artifacts VALUES('artifact1','tenant-a','task1','abc123','{}','2026-12-10T00:00:00Z');
     """)
     ensure_gitlab_evidence_schema(lambda: db)
-    current = {"id":"manager1","actor_type":"MEMBER","tenant_id":"tenant-a","role":"member"}
+    current = {"id":"member1","actor_type":"MEMBER","tenant_id":"tenant-a","role":"member"}
+    db.execute("INSERT INTO project_members VALUES('p1','member1','member')")
     events = []
     def actor(_):
         return dict(current)
@@ -113,6 +114,7 @@ def test_gitlab_integration_config_is_manager_only_and_never_returns_token(monke
     with pytest.raises(HTTPException) as forbidden:
         put("p1",body,authorization="member")
     assert forbidden.value.status_code==403
+    current["id"]="manager1"
     current["role"]="manager"
     saved=put("p1",body,authorization="manager")
     assert saved["token_configured"] is True
