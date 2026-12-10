@@ -62,6 +62,8 @@ class GitLabClient:
             ) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise GitLabApiError("GitLab network request failed", retryable=True) from exc
+        except UnicodeError as exc:
+            raise GitLabApiError("GitLab returned a non-UTF-8 response", retryable=True) from exc
         try:
             return json.loads(raw)
         except (TypeError, ValueError) as exc:

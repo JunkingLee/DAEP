@@ -105,7 +105,7 @@ def register_gitlab_evidence_routes(app, conn, actor, require_project_access, no
                     updated_by_member_id=excluded.updated_by_member_id,updated_at=excluded.updated_at
                 WHERE project_gitlab_integrations.tenant_id=excluded.tenant_id""",
                 (project_id,tenant_id,base_url,body.gitlab_project_id.strip(),body.token_secret_ref,
-                 1 if body.enabled else 0,current.get("id"),current.get("id"),stamp,stamp))
+                 body.enabled,current.get("id"),current.get("id"),stamp,stamp))
             event(c, "project.gitlab.integration.updated", current.get("id"), None,
                   {"project_id":project_id,"gitlab_project_id":body.gitlab_project_id.strip(),
                    "base_url":base_url,"token_secret_ref":body.token_secret_ref,
