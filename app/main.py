@@ -2574,6 +2574,8 @@ def enforce_workflow_transition(c,pid,current_stage,target_stage,workflow_stages
     current=next((x for x in stages if x.get('key')==effective_current),None)
     target=next((x for x in stages if x.get('key')==target_stage),None)
     if not current: raise HTTPException(409,detail={'message':'Current task status is not part of the configured workflow','current_stage':current_stage})
+    if not target and target_stage in ('CANCELLED','CLOSED','ARCHIVED'):
+        target={'key':target_stage,'name':target_stage,'approval_role':'none','next_keys':[]}
     if not target: raise HTTPException(409,detail={'message':'Target workflow stage is not configured','stage_key':target_stage})
     allowed=current.get('next_keys',[])
     if target_stage not in allowed:
@@ -2617,6 +2619,8 @@ def enforce_workflow_exit(c,pid,current_stage,actor_member_id,workflow_stages=No
 def enforce_workflow_stage(c,pid,stage_key,actor_member_id,task_id=None,workflow_stages=None):
     stages=workflow_stages if workflow_stages is not None else project_workflow_config(c,pid).get('stages',[])
     stage=next((x for x in stages if x.get('key')==stage_key),None)
+    if not stage and stage_key in ('CANCELLED','CLOSED','ARCHIVED'):
+        stage={'key':stage_key,'name':stage_key,'approval_role':'none'}
     if not stage: raise HTTPException(409,detail={'message':'Target workflow stage is not configured','stage_key':stage_key})
     for gate_key in [x['gate_key'] for x in c.execute('SELECT gate_key FROM project_gates WHERE project_id=?',(pid,)).fetchall()]:
         enforce_project_gate(c,pid,gate_key,actor_member_id,task_id,stage_key)
@@ -3121,7 +3125,9 @@ def transition_task_workflow_endpoint(tid:str,b:dict,authorization:str=Header(No
         workflow_stages=active_workflow_run_stages(c,pid,tid,current)
         if workflow_stages is None: workflow_stages=project_workflow_config(c,pid).get('stages',[])
         stage=next((x for x in workflow_stages if x.get('key')==target),None)
-        if not stage: raise HTTPException(409,'Target workflow stage is not configured')
+        if not stage and target not in ('CANCELLED','CLOSED','ARCHIVED'):
+            raise HTTPException(409,'Target workflow stage is not configured')
+        if not stage: stage={'key':target,'name':target,'approval_role':'none'}
         if a.get('actor_type')=='AGENT' and (target=='DONE' or stage.get('approval_role','none') not in ('none',None,'')):
             raise HTTPException(403,'Agent cannot enter approval or completion stages; human review is required')
         current=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status']

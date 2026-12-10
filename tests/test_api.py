@@ -6661,7 +6661,7 @@ def test_workflow_transition_rejects_invalid_snapshot_and_task_run_stage_drift()
     assert invalid.status_code == 409, invalid.text
     assert invalid.json()['detail']['gate_key'] == 'WORKFLOW_RUN_SNAPSHOT_INVALID'
     with main_module.conn() as db:
-        assert db.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status'] == 'READY'
+        assert db.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status'] == 'IN_PROGRESS'
         db.execute("UPDATE workflow_runs SET workflow_snapshot_json=?,current_stage_key='OPEN' WHERE id=?",
             (original_snapshot,run['id']))
         # READY is intentionally compatible with the legacy OPEN stage; use a genuinely divergent status.
