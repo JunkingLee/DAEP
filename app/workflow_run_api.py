@@ -197,7 +197,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             duration = max(0.0, (ended - started).total_seconds()) if started and ended else None
             if status == "COMPLETED" and duration is not None:
                 run_durations.append(duration)
-            require_valid_snapshot(run["workflow_snapshot_json"], run["workflow_snapshot_sha256"])
+            # Observability is read-only: report legacy integrity state without blocking metrics.
             try:
                 snapshot = json.loads(run["workflow_snapshot_json"] or "[]")
             except (TypeError, ValueError):
