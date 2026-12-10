@@ -188,6 +188,11 @@ def test_workflow_run_restart_creates_new_lineage_and_is_idempotent():
         INSERT INTO projects VALUES('p1','tenant-a');
         INSERT INTO requirements VALUES('req1','p1','Requirement');
         INSERT INTO tasks(id,requirement_id,title) VALUES('task1','req1','Task');
+        CREATE TABLE events(
+            id TEXT PRIMARY KEY,event_type TEXT NOT NULL,actor_member_id TEXT,
+            task_id TEXT,payload TEXT NOT NULL,created_at TEXT NOT NULL,
+            idempotency_key TEXT UNIQUE,tenant_id TEXT NOT NULL DEFAULT 'tenant-default'
+        );
     """)
     ensure_workflow_run_schema(lambda: db)
     snapshot = [
@@ -223,6 +228,17 @@ def test_workflow_run_restart_creates_new_lineage_and_is_idempotent():
     event = db.execute("""SELECT event_type,comment,sequence_no FROM workflow_run_events
         WHERE workflow_run_id=?""", (created["id"],)).fetchone()
     assert dict(event) == {"event_type":"RUN_RESTARTED","comment":payload["reason"],"sequence_no":1}
+    task_event = db.execute("""SELECT event_type,actor_member_id,task_id,payload
+        FROM events WHERE task_id='task1' AND event_type='task.workflow.restarted'""").fetchone()
+    assert task_event["event_type"] == "task.workflow.restarted"
+    assert task_event["actor_member_id"] == "manager1"
+    assert task_event["task_id"] == "task1"
+    task_payload = json.loads(task_event["payload"])
+    assert task_payload["from_status"] == "READY"
+    assert task_payload["to_status"] == "PLAN"
+    assert task_payload["parent_workflow_run_id"] == "parent"
+    assert task_payload["workflow_run_id"] == created["id"]
+    assert task_payload["reason"] == payload["reason"]
     replay = restart("p1","parent",payload,authorization="manager")
     assert replay["id"] == created["id"]
     assert replay["created"] is False
