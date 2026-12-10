@@ -1228,7 +1228,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 item["artifacts"]=[dict(a) for a in artifact_rows]
                 executions.append(item)
 
-            artifact_rows=c.execute(f"""SELECT a.id AS artifact_id,a.task_id,a.artifact_type,a.uri,a.commit_sha,
+            artifact_rows=c.execute(f"""SELECT a.id AS artifact_id,a.task_id,a.artifact_type,a.uri,a.commit_sha,a.metadata AS metadata_json,
                     a.created_at,v.id AS artifact_version_id,v.version_number,v.review_status,
                     v.review_comment,v.reviewed_by_member_id,v.reviewed_at,v.work_package_id,
                     v.actor_type,v.actor_member_id,v.agent_id
@@ -1258,6 +1258,30 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 except (TypeError,ValueError):
                     value.pop("stage_snapshot_json",None); value["stage_snapshot"]={}
                 parsed_run_events.append(value)
+            parsed_artifacts=[]
+            for raw_artifact in artifact_rows:
+                artifact=dict(raw_artifact)
+                try:
+                    metadata=json.loads(artifact.pop("metadata_json",None) or "{}")
+                except (TypeError,ValueError):
+                    metadata={}
+                if not isinstance(metadata,dict):
+                    metadata={}
+                # These are submitted claims/links, not proof that an external
+                # Git provider or CI system was queried by DAEP.
+                evidence_fields=("repository_url","repository","branch","commit_url",
+                    "merge_request_url","merge_request_id","merge_request_iid",
+                    "pipeline_url","pipeline_id","pipeline_status","pipeline_provider",
+                    "test_report_url","test_report_uri","test_status","coverage_percent",
+                    "failed_tests","passed_tests","total_tests")
+                evidence={key:metadata[key] for key in evidence_fields if key in metadata}
+                artifact["metadata"]=metadata
+                artifact["engineering_evidence"]={
+                    "commit_sha":artifact.get("commit_sha"),
+                    "submitted_evidence":evidence,
+                    "source":"artifact_submission_metadata" if evidence else "commit_sha_only" if artifact.get("commit_sha") else "not_provided",
+                }
+                parsed_artifacts.append(artifact)
             return {
                 "workflow_run":dict(run),
                 "requirement":{"id":run["requirement_id"],"title":run["requirement_title"],
@@ -1268,9 +1292,36 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 "lineage_runs":lineage_runs,
                 "work_packages":package_rows,
                 "executions":executions,
-                "artifacts":[dict(item) for item in artifact_rows],
+                "artifacts":parsed_artifacts,
                 "workflow_events":parsed_run_events,
                 "task_events":parsed_task_events,
+            }
+
+    @app.get("/api/v1/projects/{project_id}/artifacts/{artifact_id}/trace")
+    def get_artifact_sdlc_trace(project_id: str, artifact_id: str, authorization: str = Header(None)):
+        """Reverse lookup from a formal Artifact to its Task and all associated Workflow Runs."""
+        with conn() as c:
+            _, tenant_id = project_context(c, project_id, authorization)
+            artifact = c.execute("""SELECT a.id,a.task_id,a.artifact_type,a.uri,a.commit_sha,
+                    a.metadata,a.created_at,t.title AS task_title,r.id AS requirement_id,
+                    r.title AS requirement_title
+                FROM artifacts a JOIN tasks t ON t.id=a.task_id
+                JOIN requirements r ON r.id=t.requirement_id
+                JOIN projects p ON p.id=r.project_id
+                WHERE a.id=? AND a.tenant_id=? AND p.id=? AND p.tenant_id=?""",
+                (artifact_id,tenant_id,project_id,tenant_id)).fetchone()
+            if not artifact:
+                raise HTTPException(404,"Artifact not found")
+            run_rows=c.execute("""SELECT id FROM workflow_runs
+                WHERE tenant_id=? AND project_id=? AND task_id=?
+                ORDER BY started_at,id""",(tenant_id,project_id,artifact["task_id"])).fetchall()
+            run_ids=[row["id"] for row in run_rows]
+            return {
+                "artifact":dict(artifact),
+                "requirement":{"id":artifact["requirement_id"],"title":artifact["requirement_title"]},
+                "task":{"id":artifact["task_id"],"title":artifact["task_title"]},
+                "workflow_run_ids":run_ids,
+                "workflow_traces":[get_workflow_run_trace(project_id,item,authorization) for item in run_ids],
             }
 
     @app.get("/api/v1/projects/{project_id}/workflow-runs/{run_id}/events")
