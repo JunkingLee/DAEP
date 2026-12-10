@@ -1112,3 +1112,64 @@ def test_workflow_run_sdlc_trace_links_requirement_work_package_execution_and_re
     with pytest.raises(HTTPException) as artifact_exc:
         reverse_trace("p1","artifact1",authorization="other")
     assert artifact_exc.value.status_code==404
+
+
+def test_workflow_manual_stage_can_be_explicitly_advanced_by_manager():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
+        CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL);
+        CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL);
+        INSERT INTO projects VALUES('p1','tenant-a');
+        INSERT INTO requirements VALUES('req1','p1','Requirement');
+        INSERT INTO tasks VALUES('task1','req1','Task');
+    """)
+    ensure_workflow_run_schema(lambda: db)
+    snapshot = [
+        {"key":"REVIEW","name":"人工审核","node_config":{"node_type":"MANUAL"},"next_keys":["DONE"]},
+        {"key":"DONE","name":"完成","node_config":{"node_type":"SYSTEM"},"next_keys":[]},
+    ]
+    db.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+         workflow_snapshot_sha256,started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+        ("run-manual","tenant-a","p1","task1","ACTIVE","REVIEW",json.dumps(snapshot),
+         workflow_snapshot_digest(json.dumps(snapshot)),"2026-12-10T00:00:00Z","2026-12-10T00:00:00Z"))
+    current = {"actor_type":"MEMBER","tenant_id":"tenant-a","role":"manager","id":"manager1"}
+    calls = []
+
+    def advance_task(c, task_id, target, member_id, comment):
+        calls.append((task_id,target,member_id,comment))
+        c.execute("UPDATE workflow_runs SET current_stage_key=? WHERE id='run-manual'",(target,))
+        c.execute("""INSERT INTO workflow_run_events
+            (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,
+             to_stage_key,actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ("wfre-manual","tenant-a","run-manual","p1","task1","STAGE_TRANSITIONED",
+             "REVIEW",target,member_id,"MEMBER",comment,"{}","2026-12-10T01:00:00Z",1))
+        return "transition-manual"
+
+    app = FakeApp()
+    register_workflow_run_routes(
+        app, lambda: db, lambda _: dict(current),
+        lambda *_args, **_kwargs: None, lambda: "2026-12-10T01:00:00Z",
+        advance_task=advance_task,
+    )
+    decision_route = app.routes[("GET","/api/v1/projects/{project_id}/workflow-runs/{run_id}/orchestration")]
+    advance_route = app.routes[("POST","/api/v1/projects/{project_id}/workflow-runs/{run_id}/advance")]
+    decision = decision_route("p1","run-manual",authorization="manager")
+    assert decision["decision"] == "WAITING_FOR_HUMAN"
+    assert decision["current_node_type"] == "MANUAL"
+    assert decision["next_stage_key"] == "DONE"
+
+    result = advance_route("p1","run-manual",{"expected_current_stage_key":"REVIEW"},authorization="manager")
+    assert result["status"] == "ADVANCED"
+    assert result["to_stage_key"] == "DONE"
+    assert calls[0][3] == "人工确认推进：REVIEW → DONE"
+    audit = json.loads(db.execute(
+        "SELECT stage_snapshot_json FROM workflow_run_events WHERE id='wfre-manual'"
+    ).fetchone()["stage_snapshot_json"])["acceptance_audit"]
+    assert audit["stage_decision"] == "WAITING_FOR_HUMAN"
+    assert audit["actor_member_id"] == "manager1"
+    assert audit["from_stage_key"] == "REVIEW"
+    assert audit["to_stage_key"] == "DONE"

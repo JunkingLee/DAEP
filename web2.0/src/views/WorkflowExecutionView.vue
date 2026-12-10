@@ -693,7 +693,9 @@ async function reviewAgentArtifact(execution:AgentExecution,artifact:Record<stri
 async function advanceWorkflowRun(){
   if(!projectId.value||!selected.value||!orchestrationDecision.value||advancingWorkflow.value)return;
   const decision=orchestrationDecision.value;
-  if(decision.decision!=='READY_FOR_NEXT_STAGE'||!['MANUAL','SYSTEM'].includes(decision.next_node_type))return;
+  const humanManualAction=decision.decision==='WAITING_FOR_HUMAN'&&decision.current_node_type==='MANUAL';
+  if((decision.decision!=='READY_FOR_NEXT_STAGE'&&!humanManualAction)||!decision.next_stage_key)return;
+  if(!humanManualAction&&!['MANUAL','SYSTEM'].includes(decision.next_node_type))return;
   advancingWorkflow.value=true;
   try{
     await api(`/api/v1/projects/${projectId.value}/workflow-runs/${selected.value.id}/advance`,{
@@ -2092,12 +2094,12 @@ onMounted(async()=>{
             <ul v-if="orchestrationDecision.blockers?.length" class="mt-2 space-y-1 text-xs text-light-error">
               <li v-for="(blocker,index) in orchestrationDecision.blockers" :key="index">{{blocker.reason||blocker.reasons?.join('、')}}</li>
             </ul>
-            <div v-if="isManager&&orchestrationDecision.decision==='READY_FOR_NEXT_STAGE'&&['MANUAL','SYSTEM'].includes(orchestrationDecision.next_node_type)" class="mt-3 flex justify-end">
+            <div v-if="isManager&&orchestrationDecision.next_stage_key&&((orchestrationDecision.decision==='READY_FOR_NEXT_STAGE'&&['MANUAL','SYSTEM'].includes(orchestrationDecision.next_node_type))||(orchestrationDecision.decision==='WAITING_FOR_HUMAN'&&orchestrationDecision.current_node_type==='MANUAL'))" class="mt-3 flex justify-end">
               <button class="h-8 px-3 rounded bg-light-primary text-white text-xs disabled:opacity-50" :disabled="advancingWorkflow" @click="advanceWorkflowRun">
-                {{advancingWorkflow?'正在推进…':'确认系统推进到下一阶段'}}
+                {{advancingWorkflow?'正在推进…':orchestrationDecision.decision==='WAITING_FOR_HUMAN'?'人工确认并推进到下一阶段':'确认推进到下一阶段'}}
               </button>
             </div>
-            <p class="mt-2 text-[10px] text-light-on-surface-variant">推进会重新计算决策，并通过现有 Task 阶段门禁、权限检查和审计事务；不会自动启动未接入的 Agent 或脚本运行时。</p>
+            <p class="mt-2 text-[10px] text-light-on-surface-variant">人工阶段由项目管理者明确确认后推进；其他阶段由 Orchestrator 重新计算决策。所有推进均经过 Task 阶段门禁、权限检查和同事务审计，不会自动启动未接入的 Agent 或脚本运行时。</p>
           </div>
           <div class="mt-5 p-3 rounded-lg bg-light-surface-container-low"><p class="text-xs font-semibold mb-2">Workflow 阶段快照</p><div class="flex flex-wrap gap-2"><span v-for="stage in selected.workflow_snapshot" :key="String(stage.key)" class="text-[11px] px-2 py-1 rounded border border-light-outline-variant">{{stage.name}} <span class="text-light-on-surface-variant">({{stage.key}})</span></span></div></div>
           <p class="text-[11px] text-light-on-surface-variant mt-3">Agent 节点执行记录独立展示于任务详情；只有配置并成功连接外部 Agent Runtime 后才会执行，Worker 回报成功仍须经过交付物人工审核，不代表业务验收完成。</p>

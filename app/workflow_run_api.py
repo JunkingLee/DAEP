@@ -821,7 +821,8 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 })
             result = advance_task(
                 c, run["task_id"], decision["next_stage_key"], current["id"],
-                "Orchestrator 自动推进：" + run["current_stage_key"] + " → " + decision["next_stage_key"],
+                ("人工确认推进：" if human_manual_action else "Orchestrator 推进：")
+                + run["current_stage_key"] + " → " + decision["next_stage_key"],
             )
             # Freeze the exact stage acceptance evidence into the immutable transition
             # event. This is written in the same transaction as the stage change.
