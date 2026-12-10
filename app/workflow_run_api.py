@@ -1,10 +1,29 @@
 """Project-scoped Workflow execution center read APIs."""
 from __future__ import annotations
 import json
+from app.workflow_run_store import workflow_snapshot_digest
 from fastapi import Header, HTTPException
 
 
 def register_workflow_run_routes(app, conn, actor, require_project_access, now, advance_task=None):
+    def snapshot_integrity(snapshot_json, expected_digest):
+        if not expected_digest:
+            return {"status": "UNVERIFIED", "algorithm": "SHA-256"}
+        try:
+            actual = workflow_snapshot_digest(snapshot_json)
+        except (TypeError, ValueError):
+            return {"status": "INVALID", "algorithm": "SHA-256"}
+        return {"status": "VALID" if actual == expected_digest else "INVALID", "algorithm": "SHA-256"}
+
+    def require_valid_snapshot(snapshot_json, expected_digest):
+        integrity = snapshot_integrity(snapshot_json, expected_digest)
+        if integrity["status"] == "INVALID":
+            raise HTTPException(409, detail={
+                "code": "WORKFLOW_RUN_SNAPSHOT_INTEGRITY_FAILED",
+                "message": "Workflow Run snapshot integrity check failed",
+            })
+        return integrity
+
     def project_context(c, project_id, authorization):
         current = actor(authorization)
         if current.get("actor_type") != "MEMBER":
@@ -173,6 +192,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             duration = max(0.0, (ended - started).total_seconds()) if started and ended else None
             if status == "COMPLETED" and duration is not None:
                 run_durations.append(duration)
+            require_valid_snapshot(run["workflow_snapshot_json"], run["workflow_snapshot_sha256"])
             try:
                 snapshot = json.loads(run["workflow_snapshot_json"] or "[]")
             except (TypeError, ValueError):
@@ -626,7 +646,9 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 (tenant_id,project_id,run_id)).fetchone()
             if not row: raise HTTPException(404,"Workflow Run not found")
             data = dict(row)
-            data["workflow_snapshot"] = json.loads(data.pop("workflow_snapshot_json") or "[]")
+            snapshot_json = data.pop("workflow_snapshot_json") or "[]"
+            data["snapshot_integrity"] = snapshot_integrity(snapshot_json, data.get("workflow_snapshot_sha256"))
+            data["workflow_snapshot"] = json.loads(snapshot_json)
             event_total = c.execute("""SELECT COUNT(*) AS n FROM workflow_run_events
                 WHERE tenant_id=? AND project_id=? AND workflow_run_id=?""",
                 (tenant_id,project_id,run_id)).fetchone()["n"]
@@ -655,7 +677,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
         with conn() as c:
             _, tenant_id = project_context(c, project_id, authorization)
             run = c.execute(
-                """SELECT id,task_id,status,current_stage_key,workflow_snapshot_json
+                """SELECT id,task_id,status,current_stage_key,workflow_snapshot_json,workflow_snapshot_sha256
                    FROM workflow_runs
                    WHERE tenant_id=? AND project_id=? AND id=?""",
                 (tenant_id, project_id, run_id),
@@ -731,6 +753,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                     "message": "Workflow stage changed; refresh orchestration decision",
                     "current_stage_key": run["current_stage_key"],
                 })
+            require_valid_snapshot(run["workflow_snapshot_json"], run["workflow_snapshot_sha256"])
             snapshot = json.loads(run["workflow_snapshot_json"] or "[]")
             rows = c.execute(
                 """SELECT id,stage_key,status,worker_outcome,attempt_count,max_retries,available_at,superseded_by_execution_id

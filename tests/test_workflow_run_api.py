@@ -699,3 +699,47 @@ def test_workflow_run_quality_groups_snapshot_profiles_workers_and_human_reviews
         assert exc.status_code == 422
     else:
         raise AssertionError("unsupported quality time window must be rejected")
+
+
+def test_workflow_snapshot_digest_is_stable_and_detects_content_changes():
+    from app.workflow_run_store import workflow_snapshot_digest
+    first = '[{"key":"BUILD","name":"构建","order":1}]'
+    reordered = '[ { "order": 1, "name": "构建", "key": "BUILD" } ]'
+    changed = '[{"key":"BUILD","name":"发布","order":1}]'
+    assert workflow_snapshot_digest(first) == workflow_snapshot_digest(reordered)
+    assert workflow_snapshot_digest(first) != workflow_snapshot_digest(changed)
+
+
+def test_workflow_run_detail_reports_snapshot_integrity_and_flags_tampering():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
+        CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL);
+        CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL);
+        INSERT INTO projects VALUES('p1','tenant-a');
+        INSERT INTO requirements VALUES('req1','p1','Requirement');
+        INSERT INTO tasks VALUES('task1','req1','Task');
+    """)
+    ensure_workflow_run_schema(lambda: db)
+    from app.workflow_run_store import workflow_snapshot_digest
+    snapshot = '[{"key":"BUILD","name":"构建"}]'
+    digest = workflow_snapshot_digest(snapshot)
+    db.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+         workflow_snapshot_sha256,started_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?)""",
+        ("run1","tenant-a","p1","task1","ACTIVE","BUILD",snapshot,digest,
+         "2026-12-10T00:00:00Z","2026-12-10T00:00:00Z"))
+    app = FakeApp()
+    register_workflow_run_routes(
+        app, lambda: db,
+        lambda _: {"actor_type":"MEMBER","tenant_id":"tenant-a","role":"member"},
+        lambda *_args, **_kwargs: None,
+        lambda: "2026-12-10T01:00:00Z",
+    )
+    detail = app.routes[("GET","/api/v1/projects/{project_id}/workflow-runs/{run_id}")]
+    assert detail("p1","run1",authorization="member")["snapshot_integrity"]["status"] == "VALID"
+    db.execute("UPDATE workflow_runs SET workflow_snapshot_json=? WHERE id='run1'",
+               ('[{"key":"RELEASE","name":"发布"}]',))
+    assert detail("p1","run1",authorization="member")["snapshot_integrity"]["status"] == "INVALID"

@@ -2,6 +2,13 @@
 from __future__ import annotations
 import json
 import uuid
+import hashlib
+
+
+def workflow_snapshot_digest(snapshot_json):
+    parsed = json.loads(snapshot_json)
+    canonical = json.dumps(parsed, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def ensure_workflow_run_schema(conn_factory):
@@ -13,6 +20,9 @@ def ensure_workflow_run_schema(conn_factory):
             started_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT,
             UNIQUE(tenant_id, id)
         )""")
+        columns = {row["name"] for row in c.execute("PRAGMA table_info(workflow_runs)").fetchall()}
+        if "workflow_snapshot_sha256" not in columns:
+            c.execute("ALTER TABLE workflow_runs ADD COLUMN workflow_snapshot_sha256 TEXT")
         c.execute("""CREATE INDEX IF NOT EXISTS idx_workflow_runs_project_stage
             ON workflow_runs(tenant_id,project_id,status,current_stage_key,updated_at DESC)""")
         c.execute("""CREATE INDEX IF NOT EXISTS idx_workflow_runs_task
@@ -76,11 +86,13 @@ def start_workflow_run(c, *, tenant_id, project_id, task_id, actor_member_id,
     initial = ordered[0] if ordered else {"key": "READY", "name": "待开始"}
     stage_key = str(initial.get("key") or "READY")
     run_id = "wfr_" + uuid.uuid4().hex[:16]
+    snapshot_json = json.dumps(stages, ensure_ascii=False)
     c.execute("""INSERT INTO workflow_runs
-        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?)""",
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+         workflow_snapshot_sha256,started_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?)""",
         (run_id,tenant_id,project_id,task_id,"ACTIVE",stage_key,
-         json.dumps(stages,ensure_ascii=False),stamp,stamp))
+         snapshot_json,workflow_snapshot_digest(snapshot_json),stamp,stamp))
     c.execute("""INSERT INTO workflow_run_events
         (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
          actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
@@ -105,11 +117,13 @@ def record_workflow_transition(c, *, tenant_id, project_id, task_id, from_stage,
         # Existing tasks predating run tracking are baselined at the first observed transition.
         run_id = "wfr_" + uuid.uuid4().hex[:16]
         initial = stage_by_key.get(from_stage, {"key": from_stage, "name": from_stage})
+        snapshot_json = json.dumps(stages, ensure_ascii=False)
         c.execute("""INSERT INTO workflow_runs
-            (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,started_at,updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?)""",
+            (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+             workflow_snapshot_sha256,started_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?)""",
             (run_id, tenant_id, project_id, task_id, "ACTIVE", from_stage,
-             json.dumps(stages, ensure_ascii=False), stamp, stamp))
+             snapshot_json, workflow_snapshot_digest(snapshot_json), stamp, stamp))
         c.execute("""INSERT INTO workflow_run_events
             (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
              actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
