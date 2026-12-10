@@ -703,7 +703,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             except (TypeError, ValueError):
                 snapshot = []
             execution_rows = c.execute(
-                """SELECT id,stage_key,status,worker_outcome,attempt_count,max_retries,available_at,superseded_by_execution_id
+                """SELECT id,stage_key,profile_key,status,worker_outcome,attempt_count,max_retries,available_at,superseded_by_execution_id
                    FROM workflow_agent_executions
                    WHERE tenant_id=? AND project_id=? AND task_id=? AND workflow_run_id=?
                      AND superseded_by_execution_id IS NULL
@@ -770,7 +770,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             require_valid_snapshot(run["workflow_snapshot_json"], run["workflow_snapshot_sha256"])
             snapshot = json.loads(run["workflow_snapshot_json"] or "[]")
             rows = c.execute(
-                """SELECT id,stage_key,status,worker_outcome,attempt_count,max_retries,available_at,superseded_by_execution_id
+                """SELECT id,stage_key,profile_key,status,worker_outcome,attempt_count,max_retries,available_at,superseded_by_execution_id
                    FROM workflow_agent_executions
                    WHERE tenant_id=? AND project_id=? AND task_id=? AND workflow_run_id=?
                      AND superseded_by_execution_id IS NULL ORDER BY created_at,id""",
