@@ -500,6 +500,26 @@ function selectedStageName(){
   const original=selected.value.workflow_snapshot.find(stage=>stage.key===selected.value.current_stage_key);
   return typeof original?.name==='string'?original.name:stageName(selected.value.current_stage_key);
 }
+function eventTargetNodeType(ev:RunEvent){
+  const stage=selected.value?.workflow_snapshot.find(item=>item.key===ev.to_stage_key);
+  const config=stage?.node_config;
+  if(!config||typeof config!=='object')return '节点类型未记录';
+  const type=(config as Record<string,unknown>).node_type;
+  const labels:Record<string,string>={AGENT:'Agent',MANUAL:'人工验收',SYSTEM:'系统',SCRIPT:'脚本',SUBWORKFLOW:'子流程'};
+  return typeof type==='string'?(labels[type.toUpperCase()]||type):'节点类型未记录';
+}
+function eventDecisionLabel(ev:RunEvent){
+  const audit=eventAcceptanceAudit(ev);
+  const decision=audit?.stage_decision;
+  const labels:Record<string,string>={
+    READY_FOR_NEXT_STAGE:'验收通过 · 允许推进',
+    REWORK_REQUIRED:'验收驳回 · 进入返工',
+    WAITING_FOR_HUMAN:'等待人工确认',
+    WAITING_FOR_HUMAN_ACCEPTANCE:'等待交付物审核',
+    MANUAL_INTERVENTION_REQUIRED:'需要人工介入',
+  };
+  return typeof decision==='string'?(labels[decision]||decision):'历史事件未记录决策快照';
+}
 async function load(){
   if(!projectId.value)return;
   loading.value=true;error.value='';
@@ -1876,8 +1896,12 @@ onMounted(async()=>{
             </div>
             <div v-for="(ev,index) in selected.events" :key="ev.id" class="relative pl-6 pb-5 last:pb-0">
               <span class="absolute left-[5px] top-1 w-2.5 h-2.5 rounded-full bg-light-primary"></span><span v-if="index!==selected.events.length-1" class="absolute left-[9px] top-4 bottom-0 border-l border-light-outline-variant"></span>
-              <p class="text-sm font-medium">{{ev.event_type==='RUN_STARTED'?'任务创建 · Workflow 启动':ev.event_type==='RUN_BASELINED'?'首次纳入执行追踪':ev.event_type==='RUN_TERMINATED'?'人工终止执行':ev.from_stage_key+' → '+ev.to_stage_key}}</p>
-              <p class="text-xs text-light-on-surface-variant mt-1">{{formatTime(ev.created_at)}} · {{ev.actor_type==='AGENT'?'Agent':'Human / System'}} · {{ev.actor_member_id||'系统事件'}}</p>
+              <p class="text-sm font-medium">{{ev.event_type==='RUN_STARTED'?'任务创建 · Workflow 启动':ev.event_type==='RUN_BASELINED'?'首次纳入执行追踪':ev.event_type==='RUN_RESTARTED'?'Workflow Run 重新启动':ev.event_type==='RUN_TERMINATED'?'人工终止执行':(ev.from_stage_key||'起点')+' → '+ev.to_stage_key}}</p>
+              <p class="text-xs text-light-on-surface-variant mt-1">{{formatTime(ev.created_at)}} · {{ev.actor_type==='AGENT'?'Agent':ev.actor_type==='MEMBER'?'人工成员':'系统'}} · {{ev.actor_member_id||'系统事件'}} · 序号 {{ev.sequence_no??'—'}}</p>
+              <div v-if="ev.from_stage_key&&ev.event_type==='STAGE_TRANSITIONED'" class="mt-2 flex flex-wrap items-center gap-2 text-[10px]">
+                <span class="rounded bg-light-surface-container px-2 py-1">目标节点：{{eventTargetNodeType(ev)}}</span>
+                <span class="rounded bg-light-surface-container px-2 py-1">{{eventDecisionLabel(ev)}}</span>
+              </div>
               <p v-if="ev.comment" class="text-xs mt-1 text-light-on-surface-variant">{{ev.comment}}</p>
               <div v-if="eventAcceptanceAudit(ev)" class="mt-2 rounded-lg border border-light-outline-variant bg-light-surface-container-low p-3">
                 <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1886,7 +1910,10 @@ onMounted(async()=>{
                 </div>
                 <p class="mt-1 text-[10px] text-light-on-surface-variant">决策：{{eventAcceptanceAudit(ev)?.stage_decision}} · 操作人：{{eventAcceptanceAudit(ev)?.actor_member_id}} · {{formatTime(eventAcceptanceAudit(ev)?.advanced_at||'')}}</p>
                 <div v-for="execution in (eventAcceptanceAudit(ev)?.executions||[])" :key="execution.execution_id" class="mt-2 border-t border-light-outline-variant pt-2">
-                  <p class="text-[11px] font-medium">{{execution.profile_key||'Agent'}} · {{execution.execution_id}} · {{execution.worker_outcome||execution.status||'未知'}}</p>
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <p class="text-[11px] font-medium break-all">{{execution.profile_key||'Agent'}} · {{execution.execution_id}} · {{execution.worker_outcome||execution.status||'未知'}}</p>
+                    <button type="button" class="shrink-0 text-[10px] text-light-primary" @click="openRelatedExecution({id:execution.execution_id,workflow_run_id:selected.id} as AgentExecution)">定位 Execution</button>
+                  </div>
                   <div v-for="artifact in execution.artifacts" :key="artifact.artifact_id" class="mt-1 pl-2 text-[10px] text-light-on-surface-variant">
                     <p>{{artifact.title||artifact.artifact_id}} · {{artifact.review_status}} · 审核人 {{artifact.reviewer_member_id||'—'}} · {{artifact.reviewed_at?formatTime(artifact.reviewed_at):'未审核'}}</p>
                     <p v-if="artifact.review_comment" class="mt-0.5">审核意见：{{artifact.review_comment}}</p>
