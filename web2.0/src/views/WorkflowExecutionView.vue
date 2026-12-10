@@ -1754,11 +1754,50 @@ onMounted(async()=>{
                   </div>
                 </div>
               </div>
+              <div v-if="isManager" class="rounded-md border border-light-outline-variant p-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <p class="text-xs font-semibold">GitLab 研发证据连接</p>
+                  <span class="text-[10px] text-light-on-surface-variant">{{gitlabIntegration.configured?(gitlabIntegration.enabled?'已启用':'已停用'):'尚未配置'}}</span>
+                </div>
+                <div class="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label class="text-[10px] text-light-on-surface-variant">GitLab API 地址
+                    <input v-model="gitlabIntegration.base_url" class="mt-1 w-full rounded border border-light-outline-variant bg-transparent px-2 py-1.5 text-xs" placeholder="https://gitlab.com/api/v4">
+                  </label>
+                  <label class="text-[10px] text-light-on-surface-variant">GitLab Project ID / 路径
+                    <input v-model="gitlabIntegration.gitlab_project_id" class="mt-1 w-full rounded border border-light-outline-variant bg-transparent px-2 py-1.5 text-xs" placeholder="group/project">
+                  </label>
+                  <label class="text-[10px] text-light-on-surface-variant">Token 环境变量名（不填写 Token 本身）
+                    <input v-model="gitlabIntegration.token_secret_ref" class="mt-1 w-full rounded border border-light-outline-variant bg-transparent px-2 py-1.5 text-xs" placeholder="DAEP_GITLAB_ACCESS_TOKEN">
+                  </label>
+                  <label class="flex items-center gap-2 self-end pb-1 text-xs">
+                    <input v-model="gitlabIntegration.enabled" type="checkbox"> 启用 GitLab 同步
+                  </label>
+                </div>
+                <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+                  <p class="text-[10px] text-light-on-surface-variant">{{gitlabIntegration.token_configured?'服务端 Token 已配置':'服务端尚未找到对应 Token 环境变量'}} · 主机需加入 DAEP_GITLAB_ALLOWED_HOSTS 白名单</p>
+                  <button class="h-8 rounded bg-light-primary px-3 text-xs text-white disabled:opacity-50" :disabled="savingGitlabIntegration||gitlabIntegrationLoading||!gitlabIntegration.gitlab_project_id.trim()||!gitlabIntegration.token_secret_ref.trim()" @click="saveGitLabIntegration">{{savingGitlabIntegration?'正在保存…':'保存 GitLab 配置'}}</button>
+                </div>
+              </div>
               <div v-if="sdlcTrace.artifacts.length" class="rounded-md bg-light-surface-container-low p-2">
                 <p class="text-[11px] font-medium">正式交付物与研发验证证据（{{sdlcTrace.artifacts.length}} 个版本记录）</p>
                 <div v-for="artifact in sdlcTrace.artifacts" :key="artifact.artifact_version_id||artifact.artifact_id" class="mt-2 border-t border-light-outline-variant pt-2">
                   <p class="text-[11px] font-medium">{{artifact.artifact_type}} · V{{artifact.version_number??'—'}} · {{artifact.review_status||'未审核'}}</p>
                   <p class="text-[10px] text-light-on-surface-variant break-all">Artifact {{artifact.artifact_id}} · Task {{artifact.task_id}} · 审核人 {{artifact.reviewed_by_member_id||'—'}}</p>
+                  <div class="mt-2 flex flex-wrap items-center gap-2">
+                    <button class="h-7 rounded border border-light-outline-variant px-2 text-[10px] disabled:opacity-50" :disabled="!!syncingGitlabArtifactId||!gitlabIntegration.configured||!gitlabIntegration.enabled" @click="syncGitLabEvidence(artifact.artifact_id)">{{syncingGitlabArtifactId===artifact.artifact_id?'正在同步…':'同步 GitLab 研发证据'}}</button>
+                    <span v-if="engineeringEvidenceByArtifact[artifact.artifact_id]?.latest" class="text-[10px] text-light-on-surface-variant">最近同步：{{formatTime(engineeringEvidenceByArtifact[artifact.artifact_id].latest.fetched_at)}}</span>
+                  </div>
+                  <div v-if="engineeringEvidenceByArtifact[artifact.artifact_id]?.latest?.sync_status==='SUCCEEDED'" class="mt-2 rounded border border-light-outline-variant p-2">
+                    <p class="text-[10px] font-semibold">GitLab 实时证据快照 · {{engineeringEvidenceByArtifact[artifact.artifact_id].latest?.evidence?.commit_sha}}</p>
+                    <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[10px]">
+                      <a v-if="engineeringEvidenceByArtifact[artifact.artifact_id].latest?.evidence?.commit?.web_url" :href="engineeringEvidenceByArtifact[artifact.artifact_id].latest?.evidence?.commit?.web_url" target="_blank" rel="noopener noreferrer" class="text-light-primary underline">Commit</a>
+                      <a v-if="engineeringEvidenceByArtifact[artifact.artifact_id].latest?.evidence?.pipeline?.web_url" :href="engineeringEvidenceByArtifact[artifact.artifact_id].latest?.evidence?.pipeline?.web_url" target="_blank" rel="noopener noreferrer" class="text-light-primary underline">Pipeline · {{engineeringEvidenceByArtifact[artifact.artifact_id].latest?.evidence?.pipeline?.status}}</a>
+                      <a v-for="mr in (engineeringEvidenceByArtifact[artifact.artifact_id].latest?.evidence?.merge_requests||[])" :key="mr.id" :href="mr.web_url" target="_blank" rel="noopener noreferrer" class="text-light-primary underline">MR !{{mr.iid}} · {{mr.state}}</a>
+                    </div>
+                    <p v-if="engineeringEvidenceByArtifact[artifact.artifact_id].latest?.evidence?.test_report?.total" class="mt-1 text-[10px] text-light-on-surface-variant">测试：{{engineeringEvidenceByArtifact[artifact.artifact_id].latest?.evidence?.test_report?.total?.success||0}} 通过 · {{engineeringEvidenceByArtifact[artifact.artifact_id].latest?.evidence?.test_report?.total?.failed||0}} 失败</p>
+                    <p class="mt-1 text-[10px] text-light-on-surface-variant">快照历史 {{engineeringEvidenceByArtifact[artifact.artifact_id].items.length}} 条；仅作研发证据，不替代人工 Artifact 审批。</p>
+                  </div>
+                  <p v-else-if="engineeringEvidenceByArtifact[artifact.artifact_id]?.latest?.sync_status==='FAILED'" class="mt-1 text-[10px] text-light-error">最近一次 GitLab 同步失败：{{engineeringEvidenceByArtifact[artifact.artifact_id].latest?.error_code}}</p>
                   <p v-if="artifact.commit_sha" class="text-[10px] text-light-on-surface-variant break-all">Git Commit：{{artifact.commit_sha}}</p>
                   <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[10px]">
                     <a v-if="artifact.engineering_evidence.submitted_evidence.merge_request_url" :href="String(artifact.engineering_evidence.submitted_evidence.merge_request_url)" target="_blank" rel="noopener noreferrer" class="text-light-primary underline">查看 Merge Request</a>
@@ -1771,7 +1810,7 @@ onMounted(async()=>{
                   <p v-if="artifact.engineering_evidence.source==='not_provided'" class="mt-1 text-[10px] text-light-on-surface-variant">尚未提交 MR / Pipeline / 测试报告关联信息。</p>
                 </div>
               </div>
-              <p class="text-[10px] text-light-on-surface-variant">研发证据来自 Artifact 提交时的元数据；当前不代表 DAEP 已连接 GitLab 或 CI 平台实时校验。</p>
+              <p class="text-[10px] text-light-on-surface-variant">研发证据区分提交时声明的数据与 GitLab API 实际同步的历史快照；外部 Pipeline 成功不会自动审批 Artifact 或推进 Workflow。</p>
             </div>
             <p v-else-if="!sdlcTraceLoading" class="mt-2 text-[11px] text-light-on-surface-variant">无法读取链路详情；原有阶段时间线和执行列表仍可独立使用。</p>
           </div>
