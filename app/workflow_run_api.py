@@ -713,7 +713,9 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             executions = []
             for execution in execution_rows:
                 artifacts = c.execute(
-                    """SELECT id,review_status FROM workflow_agent_execution_artifacts
+                    """SELECT id,artifact_key,title,review_status,review_comment,
+                              reviewed_by_member_id,reviewed_at
+                       FROM workflow_agent_execution_artifacts
                        WHERE tenant_id=? AND execution_id=? ORDER BY created_at,id""",
                     (tenant_id, execution["id"]),
                 ).fetchall()
@@ -779,7 +781,9 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             executions = []
             for execution in rows:
                 artifacts = c.execute(
-                    """SELECT id,review_status FROM workflow_agent_execution_artifacts
+                    """SELECT id,artifact_key,title,review_status,review_comment,
+                              reviewed_by_member_id,reviewed_at
+                       FROM workflow_agent_execution_artifacts
                        WHERE tenant_id=? AND execution_id=? ORDER BY created_at,id""",
                     (tenant_id, execution["id"]),
                 ).fetchall()
@@ -819,6 +823,62 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 c, run["task_id"], decision["next_stage_key"], current["id"],
                 "Orchestrator 自动推进：" + run["current_stage_key"] + " → " + decision["next_stage_key"],
             )
+            # Freeze the exact stage acceptance evidence into the immutable transition
+            # event. This is written in the same transaction as the stage change.
+            audit_stamp = now()
+            acceptance_audit = {
+                "schema_version": 1,
+                "stage_key": run["current_stage_key"],
+                "stage_decision": decision.get("decision"),
+                "stage_acceptance": decision.get("stage_acceptance") or {},
+                "actor_member_id": current["id"],
+                "actor_type": "MEMBER",
+                "advanced_at": audit_stamp,
+                "from_stage_key": run["current_stage_key"],
+                "to_stage_key": decision["next_stage_key"],
+                "executions": [{
+                    "execution_id": item.get("id"),
+                    "profile_key": item.get("profile_key"),
+                    "status": item.get("status"),
+                    "worker_outcome": item.get("worker_outcome"),
+                    "attempt_count": item.get("attempt_count"),
+                    "max_retries": item.get("max_retries"),
+                    "artifacts": [{
+                        "artifact_id": artifact.get("id"),
+                        "artifact_key": artifact.get("artifact_key"),
+                        "title": artifact.get("title"),
+                        "review_status": artifact.get("review_status"),
+                        "reviewer_member_id": artifact.get("reviewed_by_member_id"),
+                        "reviewed_at": artifact.get("reviewed_at"),
+                        "review_comment": artifact.get("review_comment") or "",
+                    } for artifact in item.get("artifacts") or []],
+                } for item in executions if str(item.get("stage_key") or "").upper()
+                     == str(run["current_stage_key"] or "").upper()
+                     and not item.get("superseded_by_execution_id")],
+            }
+            workflow_event = c.execute(
+                """SELECT id,stage_snapshot_json FROM workflow_run_events
+                   WHERE tenant_id=? AND project_id=? AND workflow_run_id=?
+                     AND actor_member_id=? AND from_stage_key=? AND to_stage_key=?
+                   ORDER BY sequence_no DESC,id DESC LIMIT 1""",
+                (tenant_id, project_id, run_id, current["id"],
+                 run["current_stage_key"], decision["next_stage_key"]),
+            ).fetchone()
+            workflow_run_event_id = None
+            if workflow_event:
+                try:
+                    transition_snapshot = json.loads(workflow_event["stage_snapshot_json"] or "{}")
+                except (TypeError, ValueError):
+                    transition_snapshot = {}
+                if not isinstance(transition_snapshot, dict):
+                    transition_snapshot = {}
+                transition_snapshot["acceptance_audit"] = acceptance_audit
+                c.execute(
+                    "UPDATE workflow_run_events SET stage_snapshot_json=? WHERE tenant_id=? AND id=?",
+                    (json.dumps(transition_snapshot, ensure_ascii=False, sort_keys=True),
+                     tenant_id, workflow_event["id"]),
+                )
+                workflow_run_event_id = workflow_event["id"]
             planned_execution = None
             if next_type == "AGENT":
                 from app.workflow_agent_execution_store import create_or_get_orchestrated_execution
@@ -846,6 +906,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 "to_stage_key": decision["next_stage_key"],
                 "next_node_type": next_type,
                 "transition_event_id": result,
+                "workflow_run_event_id": workflow_run_event_id,
                 "agent_execution": ({
                     "id": planned_execution["id"],
                     "profile_key": planned_execution["profile_key"],

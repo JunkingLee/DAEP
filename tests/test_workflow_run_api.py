@@ -290,7 +290,9 @@ def test_workflow_orchestration_api_reports_agent_acceptance_and_next_node():
         );
         CREATE TABLE workflow_agent_execution_artifacts(
             id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,execution_id TEXT NOT NULL,
-            review_status TEXT NOT NULL,created_at TEXT NOT NULL
+            review_status TEXT NOT NULL,review_comment TEXT,
+            reviewed_by_member_id TEXT,reviewed_at TEXT,artifact_key TEXT,title TEXT,
+            created_at TEXT NOT NULL
         );
     """)
     ensure_workflow_run_schema(lambda: db)
@@ -310,6 +312,7 @@ def test_workflow_orchestration_api_reports_agent_acceptance_and_next_node():
         VALUES(?,?,?,?,?,?,?,?,?)""",
         ("exec1","tenant-a","p1","task1","run1","IMPLEMENT","SUCCEEDED",None,"2026-12-07T01:00:00Z"))
     db.execute("""INSERT INTO workflow_agent_execution_artifacts
+        (id,tenant_id,execution_id,review_status,created_at)
         VALUES(?,?,?,?,?)""",
         ("artifact1","tenant-a","exec1","APPROVED","2026-12-07T01:01:00Z"))
 
@@ -371,7 +374,9 @@ def test_workflow_advance_rechecks_decision_and_uses_governed_transition_adapter
         );
         CREATE TABLE workflow_agent_execution_artifacts(
             id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,execution_id TEXT NOT NULL,
-            review_status TEXT NOT NULL,created_at TEXT NOT NULL
+            review_status TEXT NOT NULL,review_comment TEXT,
+            reviewed_by_member_id TEXT,reviewed_at TEXT,artifact_key TEXT,title TEXT,
+            created_at TEXT NOT NULL
         );
     """)
     ensure_workflow_run_schema(lambda: db)
@@ -389,7 +394,7 @@ def test_workflow_advance_rechecks_decision_and_uses_governed_transition_adapter
         (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,worker_outcome,superseded_by_execution_id,created_at)
         VALUES(?,?,?,?,?,?,?,?,?)""",
         ("exec1","tenant-a","p1","task1","run1","IMPLEMENT","SUCCEEDED",None,"2026-12-07T01:00:00Z"))
-    db.execute("INSERT INTO workflow_agent_execution_artifacts VALUES(?,?,?,?,?)",
+    db.execute("INSERT INTO workflow_agent_execution_artifacts (id,tenant_id,execution_id,review_status,created_at) VALUES(?,?,?,?,?)",
         ("artifact1","tenant-a","exec1","APPROVED","2026-12-07T01:01:00Z"))
     current = {"actor_type":"MEMBER","tenant_id":"tenant-a","role":"owner","id":"member1"}
     calls = []
@@ -405,6 +410,12 @@ def test_workflow_advance_rechecks_decision_and_uses_governed_transition_adapter
     def advance_task(c, task_id, target, member_id, comment):
         calls.append((task_id,target,member_id,comment))
         c.execute("UPDATE workflow_runs SET current_stage_key=? WHERE id='run1'", (target,))
+        c.execute("""INSERT INTO workflow_run_events
+            (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,
+             to_stage_key,actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ("wfre-test","tenant-a","run1","p1","task1","STAGE_TRANSITIONED",
+             "IMPLEMENT",target,member_id,"MEMBER",comment,"{}", "2026-12-07T02:00:00Z",2))
         return "transition-event-1"
 
     app = FakeApp()
@@ -428,6 +439,18 @@ def test_workflow_advance_rechecks_decision_and_uses_governed_transition_adapter
     assert result["from_stage_key"] == "IMPLEMENT"
     assert result["to_stage_key"] == "REVIEW"
     assert result["transition_event_id"] == "transition-event-1"
+    assert result["workflow_run_event_id"] == "wfre-test"
+    audit_event = db.execute(
+        "SELECT stage_snapshot_json FROM workflow_run_events WHERE id='wfre-test'"
+    ).fetchone()
+    audit = json.loads(audit_event["stage_snapshot_json"])["acceptance_audit"]
+    assert audit["stage_key"] == "IMPLEMENT"
+    assert audit["from_stage_key"] == "IMPLEMENT"
+    assert audit["to_stage_key"] == "REVIEW"
+    assert audit["actor_member_id"] == "member1"
+    assert audit["stage_acceptance"]["all_accepted"] is True
+    assert audit["executions"][0]["execution_id"] == "exec1"
+    assert audit["executions"][0]["artifacts"][0]["artifact_id"] == "artifact1"
     assert len(calls) == 1
     assert calls[0][0:3] == ("task1","REVIEW","member1")
 
@@ -459,7 +482,9 @@ def test_workflow_advance_cannot_skip_pending_human_artifact_acceptance():
         );
         CREATE TABLE workflow_agent_execution_artifacts(
             id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,execution_id TEXT NOT NULL,
-            review_status TEXT NOT NULL,created_at TEXT NOT NULL
+            review_status TEXT NOT NULL,review_comment TEXT,
+            reviewed_by_member_id TEXT,reviewed_at TEXT,artifact_key TEXT,title TEXT,
+            created_at TEXT NOT NULL
         );
     """)
     ensure_workflow_run_schema(lambda: db)
