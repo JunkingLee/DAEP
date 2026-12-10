@@ -2628,9 +2628,12 @@ def enforce_task_review_request(c,tid,a):
     """Apply REVIEW-stage gates when progress is used to request human review."""
     pid=task_project(c,tid)
     if not pid: raise HTTPException(404,'Task not found')
-    workflow=project_workflow_config(c,pid)
-    if not any(x.get('key')=='REVIEW' for x in workflow.get('stages',[])):
-        raise HTTPException(409,'REVIEW stage is not configured for this project')
+    task_row=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()
+    workflow_stages=active_workflow_run_stages(c,pid,tid,task_row['status'] if task_row else None)
+    if workflow_stages is None:
+        workflow_stages=project_workflow_config(c,pid).get('stages',[])
+    if not any(x.get('key')=='REVIEW' for x in workflow_stages):
+        raise HTTPException(409,'REVIEW stage is not configured in the active Workflow snapshot')
     if a.get('actor_type')=='AGENT':
         gate_rows=c.execute('SELECT gate_key FROM project_gates WHERE project_id=?',(pid,)).fetchall()
         for gate_row in gate_rows:
