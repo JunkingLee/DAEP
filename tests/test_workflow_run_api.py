@@ -991,3 +991,87 @@ def test_workflow_run_lineage_is_tenant_scoped_and_tracks_multiple_restarts():
     with pytest.raises(HTTPException) as exc:
         lineage("p1","run2",authorization="other")
     assert exc.value.status_code==404
+
+
+def test_workflow_run_sdlc_trace_links_requirement_work_package_execution_and_reviews():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE projects(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL);
+        CREATE TABLE requirements(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL,description TEXT NOT NULL DEFAULT '');
+        CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'READY',progress INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE task_work_packages(id TEXT PRIMARY KEY,parent_task_id TEXT NOT NULL,child_task_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,tenant_id TEXT NOT NULL,status TEXT NOT NULL,assignee_member_id TEXT,
+            agent_name TEXT,correlation_id TEXT,sla_due_at TEXT,created_at TEXT NOT NULL);
+        CREATE TABLE workflow_agent_executions(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,workflow_run_id TEXT NOT NULL,stage_key TEXT NOT NULL,profile_key TEXT,
+            status TEXT NOT NULL,worker_outcome TEXT,worker_id TEXT,attempt_count INTEGER,max_retries INTEGER,
+            retry_of_execution_id TEXT,superseded_by_execution_id TEXT,created_at TEXT NOT NULL,
+            worker_started_at TEXT,worker_finished_at TEXT);
+        CREATE TABLE workflow_agent_execution_artifacts(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,
+            execution_id TEXT NOT NULL,artifact_key TEXT,title TEXT,review_status TEXT NOT NULL,
+            review_comment TEXT,reviewed_by_member_id TEXT,reviewed_at TEXT,created_at TEXT NOT NULL);
+        CREATE TABLE artifacts(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,task_id TEXT NOT NULL,
+            artifact_type TEXT,uri TEXT,commit_sha TEXT,created_at TEXT NOT NULL);
+        CREATE TABLE artifact_versions(id TEXT PRIMARY KEY,artifact_id TEXT NOT NULL,task_id TEXT NOT NULL,
+            work_package_id TEXT,version_number INTEGER,review_status TEXT,review_comment TEXT,
+            reviewed_by_member_id TEXT,reviewed_at TEXT,actor_type TEXT,actor_member_id TEXT,agent_id TEXT);
+        CREATE TABLE events(id TEXT PRIMARY KEY,event_type TEXT,actor_member_id TEXT,task_id TEXT,
+            payload TEXT,created_at TEXT,tenant_id TEXT);
+        INSERT INTO projects VALUES('p1','tenant-a');
+        INSERT INTO requirements VALUES('req1','p1','需求标题','需求背景');
+        INSERT INTO tasks VALUES('task1','req1','父任务','任务说明','IN_PROGRESS',50);
+        INSERT INTO tasks VALUES('child1','req1','子任务','工作包任务','DONE',100);
+        INSERT INTO task_work_packages VALUES('wp1','task1','child1','p1','tenant-a','ACTIVE',
+            'member2','Agent A','corr1',NULL,'2026-12-07T01:00:00Z');
+    """)
+    ensure_workflow_run_schema(lambda: db)
+    db.execute("""INSERT INTO workflow_runs
+        (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
+         workflow_snapshot_sha256,started_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?)""",
+        ("run1","tenant-a","p1","task1","ACTIVE","BUILD","[]",
+         workflow_snapshot_digest("[]"),"2026-12-07T00:00:00Z","2026-12-07T01:00:00Z"))
+    db.execute("""INSERT INTO workflow_agent_executions
+        (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,status,
+         worker_outcome,worker_id,attempt_count,max_retries,retry_of_execution_id,
+         superseded_by_execution_id,created_at,worker_started_at,worker_finished_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        ("exec1","tenant-a","p1","task1","run1","BUILD","developer","SUCCEEDED",
+         "SUCCEEDED","worker1",1,2,None,None,"2026-12-07T01:00:00Z",
+         "2026-12-07T01:01:00Z","2026-12-07T01:05:00Z"))
+    db.execute("""INSERT INTO workflow_agent_execution_artifacts
+        (id,tenant_id,execution_id,artifact_key,title,review_status,review_comment,
+         reviewed_by_member_id,reviewed_at,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?)""",
+        ("ea1","tenant-a","exec1","source","源码交付","APPROVED","验收通过",
+         "reviewer1","2026-12-07T01:06:00Z","2026-12-07T01:05:00Z"))
+    db.execute("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)",
+        ("artifact1","tenant-a","task1","SOURCE","https://example.test/repo","abc123","2026-12-07T01:05:00Z"))
+    db.execute("""INSERT INTO artifact_versions
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+        ("av1","artifact1","task1","wp1",1,"APPROVED","通过","reviewer1",
+         "2026-12-07T01:06:00Z","AGENT",None,"agent1"))
+    db.execute("INSERT INTO events VALUES(?,?,?,?,?,?,?)",
+        ("evt1","artifact.submitted","member1","task1",'{"artifact_id":"artifact1"}',
+         "2026-12-07T01:05:00Z","tenant-a"))
+    current={"actor_type":"MEMBER","tenant_id":"tenant-a","role":"member"}
+    app=FakeApp()
+    def access(_c,project_id,_actor):
+        if project_id!="p1": raise HTTPException(404,"Project not found")
+    register_workflow_run_routes(app,lambda:db,lambda _:dict(current),access,
+                                 lambda:"2026-12-07T02:00:00Z")
+    trace=app.routes[("GET","/api/v1/projects/{project_id}/workflow-runs/{run_id}/trace")]
+    result=trace("p1","run1",authorization="member")
+    assert result["requirement"]["id"]=="req1"
+    assert result["task"]["id"]=="task1"
+    assert result["work_packages"][0]["id"]=="wp1"
+    assert result["executions"][0]["id"]=="exec1"
+    assert result["executions"][0]["artifacts"][0]["reviewed_by_member_id"]=="reviewer1"
+    assert result["artifacts"][0]["artifact_version_id"]=="av1"
+    assert result["task_events"][0]["payload"]["artifact_id"]=="artifact1"
+    current["tenant_id"]="tenant-b"
+    with pytest.raises(HTTPException) as exc:
+        trace("p1","run1",authorization="other")
+    assert exc.value.status_code==404
