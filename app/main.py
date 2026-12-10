@@ -20,11 +20,13 @@ async def lifespan(app):
     from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
     from app.workflow_run_store import ensure_workflow_run_schema
     from app.requirement_analysis_api import ensure_requirement_analysis_schema
+    from app.gitlab_evidence_store import ensure_gitlab_evidence_schema
     if not DATABASE_URL.startswith(('postgresql://','postgres://')):
         ensure_agent_schema(conn)
         ensure_workflow_agent_execution_schema(conn)
         ensure_workflow_run_schema(conn)
         ensure_requirement_analysis_schema(conn)
+        ensure_gitlab_evidence_schema(conn)
     yield
 
 app=FastAPI(title='DAEP Enterprise Platform API',version='1.0.0-rc9',description='Task-centric distributed agent engineering platform',lifespan=lifespan)
@@ -496,9 +498,11 @@ def init():
     from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
     from app.workflow_run_store import ensure_workflow_run_schema
     from app.requirement_analysis_api import ensure_requirement_analysis_schema
+    from app.gitlab_evidence_store import ensure_gitlab_evidence_schema
     ensure_workflow_agent_execution_schema(conn)
     ensure_workflow_run_schema(conn)
     ensure_requirement_analysis_schema(conn)
+    ensure_gitlab_evidence_schema(conn)
 
 def hash_password(password):
     salt=secrets.token_bytes(16)
@@ -5422,3 +5426,5 @@ register_workflow_run_routes(
 )
 from app.requirement_analysis_api import register_requirement_analysis_routes
 register_requirement_analysis_routes(app, conn, actor, require_project_access, event, now)
+from app.gitlab_evidence_api import register_gitlab_evidence_routes
+register_gitlab_evidence_routes(app, conn, actor, require_project_access, now, event, begin_serialized_write)
