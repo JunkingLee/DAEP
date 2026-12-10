@@ -29,7 +29,7 @@ def test_workflow_run_list_and_event_history_are_paginated_and_tenant_scoped():
         CREATE TABLE tasks(id TEXT PRIMARY KEY,requirement_id TEXT NOT NULL,title TEXT NOT NULL);
         INSERT INTO projects VALUES('p1','tenant-a');
         INSERT INTO requirements VALUES('req1','p1','Requirement');
-        INSERT INTO tasks VALUES('task1','req1','Task');
+        INSERT INTO tasks(id,requirement_id,title) VALUES('task1','req1','Task');
     """)
     ensure_workflow_run_schema(lambda: db)
     db.execute("""INSERT INTO workflow_runs
