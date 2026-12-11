@@ -61,6 +61,32 @@ def ensure_agent_schema(conn):
             FOREIGN KEY(agent_id) REFERENCES agents(id)
         )""")
         c.execute("""CREATE INDEX IF NOT EXISTS idx_agent_project_bindings_agent ON agent_project_bindings(agent_id,status)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS agent_project_binding_requests(
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            owner_member_id TEXT NOT NULL,
+            requested_by_member_id TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'member',
+            work_function TEXT NOT NULL DEFAULT 'other',
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            reviewed_by_member_id TEXT,
+            reviewed_at TEXT,
+            review_note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id),
+            FOREIGN KEY(agent_id) REFERENCES agents(id),
+            FOREIGN KEY(owner_member_id) REFERENCES members(id),
+            FOREIGN KEY(requested_by_member_id) REFERENCES members(id),
+            FOREIGN KEY(reviewed_by_member_id) REFERENCES members(id),
+            CHECK(status IN ('PENDING','APPROVED','REJECTED'))
+        )""")
+        c.execute("""CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_project_binding_requests_pending
+            ON agent_project_binding_requests(project_id,agent_id) WHERE status='PENDING'""")
+        c.execute("""CREATE INDEX IF NOT EXISTS idx_agent_project_binding_requests_owner
+            ON agent_project_binding_requests(tenant_id,owner_member_id,created_at DESC)""")
         c.execute("""CREATE TABLE IF NOT EXISTS agent_task_assignments(
             id TEXT PRIMARY KEY,
             task_id TEXT NOT NULL,
@@ -213,7 +239,14 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
                 b=c.execute("""SELECT b.project_id,p.name project_name,b.role,b.work_function,b.status
                                FROM agent_project_bindings b JOIN projects p ON p.id=b.project_id
                                WHERE b.agent_id=? ORDER BY p.name""",(r['id'],)).fetchall()
-                out.append({**dict(r),'projects':[dict(x) for x in b]})
+                requests=c.execute("""SELECT q.id,q.project_id,p.name project_name,q.role,q.work_function,
+                                             q.status,q.created_at,q.updated_at,q.reviewed_at,q.review_note
+                                      FROM agent_project_binding_requests q
+                                      JOIN projects p ON p.id=q.project_id
+                                      WHERE q.agent_id=? AND q.tenant_id=? ORDER BY q.created_at DESC""",
+                                   (r['id'],a.get('tenant_id','tenant-default'))).fetchall()
+                out.append({**dict(r),'projects':[dict(x) for x in b],
+                            'project_requests':[dict(x) for x in requests]})
             return out
 
     @app.post('/api/v1/agents')
@@ -370,32 +403,143 @@ def register_agent_routes(app, conn, actor, is_admin, require_project_access, ev
                 'revoked_assignment_count':len(assignments),'revoked_grant_count':len(grants)}
 
     @app.post('/api/v1/agents/{agent_id}/projects')
-    def bind_agent(agent_id: str, body: AgentProjectBindingIn, authorization: str = Header(default='')):
+    def request_agent_project_binding(agent_id: str, body: AgentProjectBindingIn, authorization: str = Header(default='')):
         a=actor(authorization)
+        _require_member_actor(a)
         if body.role!='member':
             raise HTTPException(422,'Agent project role must be member; governance roles are reserved for human users')
         with conn() as c:
             project=c.execute("SELECT tenant_id,status FROM projects WHERE id=?",(body.project_id,)).fetchone()
             if not project: raise HTTPException(404,'Project not found')
-            if project['tenant_id'] != a.get('tenant_id','tenant-default'): raise HTTPException(403,'Tenant isolation violation')
-            if project['status']=='CLOSED': raise HTTPException(409,'Project is closed')
-            if not is_admin(a):
-                prow=c.execute("SELECT role FROM project_members WHERE project_id=? AND member_id=?",(body.project_id,a['id'])).fetchone()
-                if not prow or prow['role'] not in ('owner','manager'):
-                    raise HTTPException(403,'Project manager role required')
-            # Binding is the Agent owner's explicit consent to expose that
-            # identity to a project. A project manager may assign an already
-            # authorized Agent, but cannot bind another member's private Agent.
+            if project['tenant_id'] != a.get('tenant_id','tenant-default'):
+                raise HTTPException(403,'Tenant isolation violation')
+            if project['status']=='CLOSED':
+                raise HTTPException(409,'Project is closed')
+            require_project_access(c,body.project_id,a)
             r=_agent_owner(c,agent_id,a,is_admin)
             if r['tenant_id']!=project['tenant_id'] or r['status']!='ACTIVE':
                 raise HTTPException(404,'Agent not found or inactive')
+            _lock_agent_identity(c,agent_id,project['tenant_id'])
+            active_binding=c.execute("""SELECT status FROM agent_project_bindings
+                WHERE project_id=? AND agent_id=? AND status='ACTIVE'""",(body.project_id,agent_id)).fetchone()
+            if active_binding:
+                return {'project_id':body.project_id,'agent_id':agent_id,'status':'ACTIVE',
+                        'message':'Agent is already bound to this project'}
+            if is_admin(a):
+                ts=now()
+                c.execute("""INSERT INTO agent_project_bindings(
+                    project_id,agent_id,tenant_id,role,work_function,status,created_at,updated_at)
+                    VALUES(?,?,?,?,?,'ACTIVE',?,?)
+                    ON CONFLICT(project_id,agent_id) DO UPDATE SET
+                    role=excluded.role,work_function=excluded.work_function,status='ACTIVE',
+                    updated_at=excluded.updated_at""",
+                    (body.project_id,agent_id,project['tenant_id'],'member',body.work_function,ts,ts))
+                event(c,'agent.project.bound',a['id'],None,{
+                    'agent_id':agent_id,'project_id':body.project_id,'role':'member',
+                    'work_function':body.work_function,'admin_override':True},
+                    tenant_override=project['tenant_id'])
+                return {'project_id':body.project_id,'agent_id':agent_id,'role':'member',
+                        'work_function':body.work_function,'status':'ACTIVE','admin_override':True}
+            existing=c.execute("""SELECT id,status FROM agent_project_binding_requests
+                WHERE project_id=? AND agent_id=? AND status='PENDING'""",(body.project_id,agent_id)).fetchone()
+            if existing:
+                return {'id':existing['id'],'project_id':body.project_id,'agent_id':agent_id,
+                        'status':'PENDING','message':'Binding request is already pending'}
             ts=now()
-            c.execute("""INSERT INTO agent_project_bindings(project_id,agent_id,tenant_id,role,work_function,status,created_at,updated_at)
-                         VALUES(?,?,?,?,?,?,?,?)
-                         ON CONFLICT(project_id,agent_id) DO UPDATE SET role=excluded.role,work_function=excluded.work_function,status='ACTIVE',updated_at=excluded.updated_at""",
-                      (body.project_id,agent_id,project['tenant_id'],body.role,body.work_function,'ACTIVE',ts,ts))
-            event(c,'agent.project.bound',a['id'],None,{'agent_id':agent_id,'project_id':body.project_id,'role':body.role,'work_function':body.work_function})
-            return {'project_id':body.project_id,'agent_id':agent_id,'role':body.role,'work_function':body.work_function,'status':'ACTIVE'}
+            request_id='apbr_'+uuid.uuid4().hex[:16]
+            c.execute("""INSERT INTO agent_project_binding_requests(
+                id,tenant_id,project_id,agent_id,owner_member_id,requested_by_member_id,
+                role,work_function,status,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?, 'PENDING',?,?)""",
+                (request_id,project['tenant_id'],body.project_id,agent_id,r['owner_member_id'],
+                 a['id'],body.role,body.work_function,ts,ts))
+            event(c,'agent.project_binding.requested',a['id'],None,{
+                'request_id':request_id,'agent_id':agent_id,'project_id':body.project_id,
+                'work_function':body.work_function},tenant_override=project['tenant_id'])
+            return {'id':request_id,'project_id':body.project_id,'agent_id':agent_id,
+                    'role':body.role,'work_function':body.work_function,'status':'PENDING'}
+
+    @app.get('/api/v1/projects/{pid}/agent-binding-requests')
+    def list_agent_binding_requests(pid: str, status: str = 'PENDING', authorization: str = Header(default='')):
+        a=actor(authorization)
+        _require_member_actor(a)
+        if status not in ('PENDING','APPROVED','REJECTED','ALL'):
+            raise HTTPException(422,'Invalid binding request status')
+        with conn() as c:
+            project=c.execute("SELECT tenant_id FROM projects WHERE id=?",(pid,)).fetchone()
+            if not project: raise HTTPException(404,'Project not found')
+            require_project_access(c,pid,a,write=True)
+            params=[project['tenant_id'],pid]
+            status_sql=''
+            if status!='ALL':
+                status_sql=' AND q.status=?'
+                params.append(status)
+            rows=c.execute("""SELECT q.id,q.project_id,q.agent_id,q.owner_member_id,
+                    q.requested_by_member_id,q.role,q.work_function,q.status,q.created_at,
+                    q.updated_at,q.reviewed_by_member_id,q.reviewed_at,q.review_note,
+                    g.name agent_name,g.description agent_description,
+                    owner.name owner_name,reviewer.name reviewer_name
+                FROM agent_project_binding_requests q
+                JOIN agents g ON g.id=q.agent_id AND g.tenant_id=q.tenant_id
+                JOIN members owner ON owner.id=q.owner_member_id
+                LEFT JOIN members reviewer ON reviewer.id=q.reviewed_by_member_id
+                WHERE q.tenant_id=? AND q.project_id=?"""+status_sql+"""
+                ORDER BY CASE q.status WHEN 'PENDING' THEN 0 ELSE 1 END,q.created_at DESC""",params).fetchall()
+            return {'items':[dict(x) for x in rows]}
+
+    def _review_agent_project_binding(request_id: str, decision: str, note: str, authorization: str):
+        a=actor(authorization)
+        _require_member_actor(a)
+        from app.main import DATABASE_URL
+        with conn() as c:
+            request_sql="""SELECT q.*,p.status project_status
+                FROM agent_project_binding_requests q
+                JOIN projects p ON p.id=q.project_id
+                WHERE q.id=? AND q.tenant_id=?"""
+            if DATABASE_URL.startswith(('postgresql://','postgres://')):
+                request_sql+=' FOR UPDATE OF q'
+            request=c.execute(request_sql,(request_id,a.get('tenant_id','tenant-default'))).fetchone()
+            if not request: raise HTTPException(404,'Binding request not found')
+            require_project_access(c,request['project_id'],a,write=True)
+            if not is_admin(a) and request['owner_member_id']==a['id']:
+                raise HTTPException(403,'Agent owner cannot approve their own binding request')
+            if request['project_status']=='CLOSED':
+                raise HTTPException(409,'Project is closed')
+            if request['status']!='PENDING':
+                raise HTTPException(409,'Binding request is no longer pending')
+            ts=now()
+            if decision=='APPROVED':
+                agent=c.execute("SELECT id,status,tenant_id FROM agents WHERE id=? AND tenant_id=?",
+                    (request['agent_id'],request['tenant_id'])).fetchone()
+                if not agent or agent['status']!='ACTIVE':
+                    raise HTTPException(409,'Agent is no longer active')
+                c.execute("""INSERT INTO agent_project_bindings(
+                    project_id,agent_id,tenant_id,role,work_function,status,created_at,updated_at)
+                    VALUES(?,?,?,?,?,'ACTIVE',?,?)
+                    ON CONFLICT(project_id,agent_id) DO UPDATE SET
+                    role=excluded.role,work_function=excluded.work_function,status='ACTIVE',
+                    updated_at=excluded.updated_at""",
+                    (request['project_id'],request['agent_id'],request['tenant_id'],
+                     'member',request['work_function'],ts,ts))
+            c.execute("""UPDATE agent_project_binding_requests
+                SET status=?,reviewed_by_member_id=?,reviewed_at=?,review_note=?,updated_at=?
+                WHERE id=? AND tenant_id=? AND status='PENDING'""",
+                (decision,a['id'],ts,note,ts,request_id,request['tenant_id']))
+            event(c,'agent.project_binding.'+decision.lower(),a['id'],None,{
+                'request_id':request_id,'agent_id':request['agent_id'],
+                'project_id':request['project_id'],'owner_member_id':request['owner_member_id'],
+                'review_note':note},tenant_override=request['tenant_id'])
+            return {'id':request_id,'agent_id':request['agent_id'],
+                    'project_id':request['project_id'],'status':decision,
+                    'reviewed_by_member_id':a['id'],'reviewed_at':ts,'review_note':note}
+
+    @app.post('/api/v1/agent-project-binding-requests/{request_id}/approve')
+    def approve_agent_project_binding(request_id: str, body: dict = None, authorization: str = Header(default='')):
+        return _review_agent_project_binding(request_id,'APPROVED',str((body or {}).get('review_note') or '')[:1000],authorization)
+
+    @app.post('/api/v1/agent-project-binding-requests/{request_id}/reject')
+    def reject_agent_project_binding(request_id: str, body: dict = None, authorization: str = Header(default='')):
+        return _review_agent_project_binding(request_id,'REJECTED',str((body or {}).get('review_note') or '')[:1000],authorization)
 
     @app.delete('/api/v1/agents/{agent_id}/projects/{project_id}')
     def unbind_agent(agent_id: str, project_id: str, authorization: str = Header(default='')):

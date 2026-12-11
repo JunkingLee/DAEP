@@ -261,6 +261,26 @@ export interface AgentProjectBindingItem {
   status: string;
 }
 
+export interface AgentProjectBindingRequestItem {
+  id: string;
+  project_id: string;
+  project_name?: string;
+  agent_id: string;
+  agent_name?: string;
+  owner_member_id: string;
+  owner_name?: string;
+  requested_by_member_id: string;
+  role: 'member';
+  work_function: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  created_at: string;
+  updated_at: string;
+  reviewed_by_member_id?: string | null;
+  reviewed_at?: string | null;
+  reviewer_name?: string | null;
+  review_note?: string;
+}
+
 export interface AgentItem {
   id: string;
   name: string;
@@ -272,6 +292,7 @@ export interface AgentItem {
   updated_at: string;
   last_seen_at: string | null;
   projects: AgentProjectBindingItem[];
+  project_requests?: AgentProjectBindingRequestItem[];
   tokens?: Array<{
     id: string;
     status: string;

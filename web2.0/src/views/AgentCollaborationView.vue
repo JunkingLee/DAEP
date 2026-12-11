@@ -8,8 +8,61 @@ import {
   currentProject,
   isProjectClosed,
   loadCollaborationData,
+  isManager,
   showToast,
 } from '../store/appStore';
+
+interface AgentBindingRequest {
+  id: string;
+  project_id: string;
+  agent_id: string;
+  owner_member_id: string;
+  owner_name: string;
+  agent_name: string;
+  agent_description: string;
+  work_function: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  created_at: string;
+  reviewed_at: string | null;
+  reviewer_name: string | null;
+  review_note: string;
+}
+
+const bindingRequests = ref<AgentBindingRequest[]>([]);
+const bindingRequestBusy = ref('');
+async function loadBindingRequests() {
+  if (!currentProject.value || !isManager.value) {
+    bindingRequests.value = [];
+    return;
+  }
+  try {
+    const res = await api<{ items: AgentBindingRequest[] }>(
+      `/api/v1/projects/${currentProject.value.id}/agent-binding-requests?status=PENDING`
+    );
+    bindingRequests.value = res.items || [];
+  } catch (e) {
+    bindingRequests.value = [];
+    showToast(e instanceof Error ? e.message : '加载 Agent 绑定申请失败', 'error');
+  }
+}
+watch(() => [currentProject.value?.id, isManager.value] as const, () => loadBindingRequests(), { immediate: true });
+
+async function reviewBindingRequest(requestId: string, decision: 'approve' | 'reject') {
+  if (!currentProject.value || isProjectClosed.value) return;
+  bindingRequestBusy.value = requestId;
+  try {
+    await api(`/api/v1/agent-project-binding-requests/${requestId}/${decision}`, {
+      method: 'POST',
+      body: JSON.stringify({ review_note: decision === 'approve' ? '项目负责人审核通过' : '项目负责人暂不批准' }),
+    });
+    await Promise.all([loadBindingRequests(), loadCollaborationData()]);
+    showToast(decision === 'approve' ? 'Agent 已正式绑定到项目' : '已拒绝 Agent 绑定申请', 'success');
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '审核操作失败', 'error');
+  } finally {
+    bindingRequestBusy.value = '';
+  }
+}
 
 const matchCapabilities = ref('');
 const matchProtocol = ref('mcp');
@@ -162,6 +215,41 @@ async function respondDelegation(did: string, decision: 'ACCEPTED' | 'REJECTED')
       <span class="material-symbols-outlined text-[18px]" aria-hidden="true">lock</span>
       <span>当前项目已收口（CLOSED），无法新签发执行授权或发起/响应跨成员委派。</span>
     </div>
+
+    <section
+      v-if="isManager"
+      class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-4"
+    >
+      <header class="flex items-center justify-between gap-3">
+        <div>
+          <h2 class="text-[18px] font-semibold text-light-on-surface">Agent 项目绑定审核</h2>
+          <p class="text-[13px] text-light-on-surface-variant">由 Agent 所有者发起申请；审批通过后系统才会正式加入项目 Agent 列表。</p>
+        </div>
+        <StatusTag :label="`${bindingRequests.length} 项待审核`" tone="warning" />
+      </header>
+      <div v-if="bindingRequests.length" class="divide-y divide-light-outline-variant">
+        <article v-for="request in bindingRequests" :key="request.id" class="py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="text-[14px] font-semibold text-light-on-surface">{{ request.agent_name }}</div>
+            <div class="text-[12px] text-light-on-surface-variant">
+              所有者：{{ request.owner_name }} · 申请职能：{{ request.work_function }} · {{ formatTime(request.created_at) }}
+            </div>
+            <p v-if="request.agent_description" class="text-[12px] text-light-on-surface-variant mt-1">{{ request.agent_description }}</p>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button" :disabled="!!bindingRequestBusy || isProjectClosed" class="px-3 py-1.5 rounded bg-light-primary text-light-on-primary text-[12px] font-medium disabled:opacity-50" @click="reviewBindingRequest(request.id, 'approve')">
+              {{ bindingRequestBusy === request.id ? '处理中…' : '批准绑定' }}
+            </button>
+            <button type="button" :disabled="!!bindingRequestBusy || isProjectClosed" class="px-3 py-1.5 rounded border border-light-outline-variant text-[12px] font-medium disabled:opacity-50" @click="reviewBindingRequest(request.id, 'reject')">
+              拒绝
+            </button>
+          </div>
+        </article>
+      </div>
+      <div v-else class="py-5 text-center text-[13px] text-light-on-surface-variant">
+        当前没有待审核的 Agent 绑定申请。
+      </div>
+    </section>
 
     <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
       <!-- Left 8 Cols: Topology + Registered Agents + Delegations -->

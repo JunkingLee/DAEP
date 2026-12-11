@@ -160,7 +160,7 @@ async function submitBindProject() {
   if (!aid || !bindForm.project_id) return;
   busy.value = true;
   try {
-    await api(`/api/v1/agents/${aid}/projects`, {
+    const res = await api<{ status: string }>(`/api/v1/agents/${aid}/projects`, {
       method: 'POST',
       body: JSON.stringify({
         project_id: bindForm.project_id,
@@ -170,7 +170,7 @@ async function submitBindProject() {
     });
     appState.modals.bindAgentProjectId = null;
     await Promise.all([loadMyAgents(), loadCollaborationData()]);
-    showToast('Agent 已绑定到项目', 'success');
+    showToast(res.status === 'ACTIVE' ? 'Agent 已绑定到项目' : res.status === 'PENDING' ? '绑定申请已提交，等待项目负责人审核' : '绑定申请已更新', 'success');
   } catch (err) {
     showToast(err instanceof Error ? err.message : '绑定失败', 'error');
   } finally {
@@ -407,8 +407,8 @@ async function revokeCollabGrant(gid: string) {
   <!-- 4. Bind Agent to Project -->
   <ModalShell
     :open="Boolean(appState.modals.bindAgentProjectId)"
-    title="绑定 Agent 到项目"
-    subtitle="绑定后该 Agent 将遵循 member 权限边界参与项目执行（治理审核角色仅限人类成员）"
+    title="申请将 Agent 接入项目"
+    subtitle="提交后由项目 Owner/manager 审核；审核通过后系统才会正式建立项目绑定。"
     max-width-class="max-w-md"
     @close="appState.modals.bindAgentProjectId = null"
   >
@@ -425,6 +425,7 @@ async function revokeCollabGrant(gid: string) {
         <label class="block text-[12px] font-medium mb-1">工作职能</label>
         <select v-model="bindForm.work_function" class="w-full h-9 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px]">
           <option value="developer">开发 (developer)</option>
+          <option value="product">产品 (product)</option>
           <option value="tester">测试 (tester)</option>
           <option value="architect">架构 (architect)</option>
           <option value="other">其他</option>

@@ -34,7 +34,7 @@ async function rotateToken(agentId: string) {
       <div class="flex flex-col gap-1">
         <h1 class="text-[24px] leading-[32px] font-semibold text-light-on-surface">我的 Agent 与 MCP 凭证</h1>
         <p class="text-[14px] text-light-on-surface-variant">
-          管理你的 Agent 身份、一次性 MCP Token、项目绑定与协作授权；Web 登录凭证与 Agent Token 完全隔离。
+          管理你的 Agent 身份、一次性 MCP Token、项目接入申请与协作授权；Web 登录凭证与 Agent Token 完全隔离。
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -75,7 +75,7 @@ async function rotateToken(agentId: string) {
       <ol class="list-decimal list-inside text-[13px] text-light-on-surface-variant space-y-1">
         <li>创建属于自己的 Agent，并安全保存一次性 <code class="font-mono text-[12px] bg-light-surface-container-low px-1.5 py-0.5 rounded-sm">DAEP_AGENT_TOKEN</code>。</li>
         <li>在弹窗中复制生成的 <code class="font-mono text-[12px] bg-light-surface-container-low px-1.5 py-0.5 rounded-sm">mcpServers</code> JSON 配置，将 Adapter 脚本路径替换为本机真实绝对路径。</li>
-        <li>绑定项目后，按需为具体 Task 签发 Execution Grant 或 Collaboration Grant；DAEP 不直接托管或唤醒本地 Agent Runtime。</li>
+        <li>项目负责人审批绑定申请后，按需为具体 Task 签发 Execution Grant 或 Collaboration Grant；DAEP 不直接托管或唤醒本地 Agent Runtime。</li>
       </ol>
     </section>
 
@@ -154,6 +154,16 @@ async function rotateToken(agentId: string) {
             </div>
             <span v-else class="text-[12px] text-light-outline">尚未绑定任何项目</span>
           </div>
+          <div v-if="ag.project_requests?.length" class="flex flex-col gap-1">
+            <span class="text-[12px] text-light-on-surface-variant">项目绑定申请</span>
+            <div v-for="request in ag.project_requests" :key="request.id" class="flex items-center justify-between gap-2 text-[12px]">
+              <span class="truncate">{{ request.project_name }}</span>
+              <StatusTag
+                :label="request.status === 'PENDING' ? '待审核' : request.status === 'APPROVED' ? '已通过' : '已拒绝'"
+                :tone="request.status === 'PENDING' ? 'warning' : request.status === 'APPROVED' ? 'success' : 'neutral'"
+              />
+            </div>
+          </div>
         </div>
 
         <div class="pt-3 border-t border-light-outline-variant flex flex-wrap items-center gap-2">
@@ -176,7 +186,7 @@ async function rotateToken(agentId: string) {
             class="px-3 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] font-medium text-light-primary hover:bg-light-on-primary-container whitespace-nowrap"
             @click="appState.modals.bindAgentProjectId = ag.id"
           >
-            绑定项目
+            申请接入项目
           </button>
           <button
             type="button"

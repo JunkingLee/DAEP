@@ -68,6 +68,56 @@ def test_postgres_runtime_and_api_crud():
     assert member_response.status_code == 200, member_response.text
     member_id = member_response.json()["id"]
 
+    agent_owner_response = client.post(
+        "/api/v1/members", headers=headers,
+        json={"name": f"PostgreSQL Agent owner {suffix}"},
+    )
+    manager_response = client.post(
+        "/api/v1/members", headers=headers,
+        json={"name": f"PostgreSQL project manager {suffix}"},
+    )
+    assert agent_owner_response.status_code == 200, agent_owner_response.text
+    assert manager_response.status_code == 200, manager_response.text
+    agent_owner = agent_owner_response.json()
+    manager = manager_response.json()
+    agent_owner_headers = {"Authorization": f"Bearer {agent_owner['token']}"}
+    manager_headers = {"Authorization": f"Bearer {manager['token']}"}
+    assert client.post(
+        f"/api/v1/projects/{project_id}/members", headers=headers,
+        json={"member_id": agent_owner["id"], "role": "member", "work_function": "product"},
+    ).status_code == 200
+    assert client.post(
+        f"/api/v1/projects/{project_id}/members", headers=headers,
+        json={"member_id": manager["id"], "role": "manager", "work_function": "product"},
+    ).status_code == 200
+
+    agent_response = client.post(
+        "/api/v1/agents", headers=agent_owner_headers,
+        json={"name": f"PostgreSQL Agent {suffix}", "description": "Two-party binding regression"},
+    )
+    assert agent_response.status_code == 200, agent_response.text
+    agent_id = agent_response.json()["agent"]["id"]
+    binding_request = client.post(
+        f"/api/v1/agents/{agent_id}/projects", headers=agent_owner_headers,
+        json={"project_id": project_id, "role": "member", "work_function": "product"},
+    )
+    assert binding_request.status_code == 200, binding_request.text
+    assert binding_request.json()["status"] == "PENDING"
+    inbox = client.get(
+        f"/api/v1/projects/{project_id}/agent-binding-requests", headers=manager_headers,
+    )
+    assert inbox.status_code == 200, inbox.text
+    assert len(inbox.json()["items"]) == 1
+    approval = client.post(
+        f"/api/v1/agent-project-binding-requests/{binding_request.json()['id']}/approve",
+        headers=manager_headers, json={"review_note": "PostgreSQL approval regression"},
+    )
+    assert approval.status_code == 200, approval.text
+    assert approval.json()["status"] == "APPROVED"
+    owner_detail = client.get(f"/api/v1/agents/{agent_id}", headers=agent_owner_headers)
+    assert owner_detail.status_code == 200, owner_detail.text
+    assert any(x["project_id"] == project_id for x in owner_detail.json()["projects"])
+
     requirement_response = client.post(
         "/api/v1/requirements", headers=headers,
         json={
@@ -106,6 +156,7 @@ def test_postgres_runtime_and_api_crud():
         "workflow_workers",
         "workflow_worker_events",
         "workflow_worker_heartbeat_samples",
+        "agent_project_binding_requests",
         "workflow_sdlc_feedback_items",
     } <= workflow_tables
     assert project and project["id"] == project_id

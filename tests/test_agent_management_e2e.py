@@ -194,6 +194,7 @@ def test_agent_management_full_browser_lifecycle(daep_server):
             page.locator("#agentFunction").select_option("developer")
             page.get_by_role("button", name="确认绑定").click()
             expect(page.get_by_test_id("toast")).to_contain_text("Agent 已绑定到项目")
+            agent_card = page.locator("#agentGrid .agent-card").filter(has_text="Browser E2E Agent Updated")
             expect(agent_card).to_contain_text("Browser E2E Agent Project")
 
             # Unbind through the detail UI and confirm the destructive action.
@@ -324,6 +325,7 @@ def test_agent_security_negative_browser_flows(daep_server):
         admin = browser.new_page()
         owner = browser.new_page()
         attacker = browser.new_page()
+        manager = browser.new_page()
         try:
             def login(page, username, password):
                 page.goto(daep_server, wait_until="domcontentloaded")
@@ -371,6 +373,15 @@ def test_agent_security_negative_browser_flows(daep_server):
                 "role": "member",
             })
             assert attacker_result["status"] == 200, attacker_result
+            manager_username = "e2e.manager." + suffix
+            manager_password = "manager-e2e-password-2026"
+            manager_result = api(admin, "POST", "/api/v1/members", {
+                "name": "Browser E2E Project Manager",
+                "username": manager_username,
+                "password": manager_password,
+                "role": "member",
+            })
+            assert manager_result["status"] == 200, manager_result
 
             project_result = api(admin, "POST", "/api/v1/projects", {
                 "name": "Browser E2E Restricted Project " + suffix,
@@ -385,6 +396,12 @@ def test_agent_security_negative_browser_flows(daep_server):
                 "work_function": "developer",
             })
             assert membership["status"] == 200, membership
+            manager_membership = api(admin, "POST", f"/api/v1/projects/{project_id}/members", {
+                "member_id": manager_result["body"]["id"],
+                "role": "manager",
+                "work_function": "product",
+            })
+            assert manager_membership["status"] == 200, manager_membership
 
             login(owner, owner_username, owner_password)
             owner_agent = api(owner, "POST", "/api/v1/agents", {
@@ -417,13 +434,65 @@ def test_agent_security_negative_browser_flows(daep_server):
             revoke = api(attacker, "POST", f"/api/v1/agents/{owner_agent_id}/tokens/revoke")
             assert revoke["status"] == 403, revoke
 
-            # Project membership alone is insufficient: only owner/manager can bind.
+            # Agent owner can request binding as an ordinary project member.
             bind = api(attacker, "POST", f"/api/v1/agents/{attacker_agent_id}/projects", {
                 "project_id": project_id,
-                "work_function": "developer",
+                "work_function": "product",
                 "role": "member",
             })
-            assert bind["status"] == 403, bind
+            assert bind["status"] == 200, bind
+            assert bind["body"]["status"] == "PENDING"
+            own_agents = api(attacker, "GET", "/api/v1/agents")
+            assert own_agents["status"] == 200, own_agents
+            own_agent_row = next(x for x in own_agents["body"] if x["id"] == attacker_agent_id)
+            assert own_agent_row["project_requests"][0]["status"] == "PENDING"
+
+            # Ordinary members cannot inspect or approve project binding requests.
+            denied_inbox = api(attacker, "GET", f"/api/v1/projects/{project_id}/agent-binding-requests")
+            assert denied_inbox["status"] == 403, denied_inbox
+            denied_approval = api(attacker, "POST", f"/api/v1/agent-project-binding-requests/{bind['body']['id']}/approve", {})
+            assert denied_approval["status"] == 403, denied_approval
+
+            # The manager can review the request but cannot see the owner's private Agent inventory.
+            login(manager, manager_username, manager_password)
+            manager_agents = api(manager, "GET", "/api/v1/agents")
+            assert manager_agents["status"] == 200, manager_agents
+            assert all(x["id"] != attacker_agent_id for x in manager_agents["body"])
+            inbox = api(manager, "GET", f"/api/v1/projects/{project_id}/agent-binding-requests")
+            assert inbox["status"] == 200, inbox
+            assert len(inbox["body"]["items"]) == 1
+            assert inbox["body"]["items"][0]["agent_name"] == "Member Agent Without Manager Role"
+            approved = api(manager, "POST", f"/api/v1/agent-project-binding-requests/{bind['body']['id']}/approve", {
+                "review_note": "Approved for product analysis"
+            })
+            assert approved["status"] == 200, approved
+            assert approved["body"]["status"] == "APPROVED"
+            empty_inbox = api(manager, "GET", f"/api/v1/projects/{project_id}/agent-binding-requests")
+            assert empty_inbox["status"] == 200 and empty_inbox["body"]["items"] == [], empty_inbox
+
+            owner_detail = api(attacker, "GET", f"/api/v1/agents/{attacker_agent_id}")
+            assert owner_detail["status"] == 200, owner_detail
+            assert any(x["project_id"] == project_id for x in owner_detail["body"]["projects"])
+
+            rejected_agent = api(attacker, "POST", "/api/v1/agents", {
+                "name": "Agent Request To Reject",
+                "description": "Verify explicit rejection and owner visibility",
+            })
+            assert rejected_agent["status"] == 200, rejected_agent
+            rejected_request = api(attacker, "POST", f"/api/v1/agents/{rejected_agent['body']['agent']['id']}/projects", {
+                "project_id": project_id,
+                "work_function": "product",
+                "role": "member",
+            })
+            assert rejected_request["status"] == 200, rejected_request
+            rejected = api(manager, "POST", f"/api/v1/agent-project-binding-requests/{rejected_request['body']['id']}/reject", {
+                "review_note": "Project scope does not currently require this Agent"
+            })
+            assert rejected["status"] == 200, rejected
+            assert rejected["body"]["status"] == "REJECTED"
+            rejected_owner_list = api(attacker, "GET", "/api/v1/agents")
+            rejected_row = next(x for x in rejected_owner_list["body"] if x["id"] == rejected_agent["body"]["agent"]["id"])
+            assert rejected_row["project_requests"][0]["status"] == "REJECTED"
 
             # The real owner revokes the credential; MCP authentication must fail.
             revoke_own = api(owner, "POST", f"/api/v1/agents/{owner_agent_id}/tokens/revoke")

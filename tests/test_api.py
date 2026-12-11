@@ -3690,6 +3690,14 @@ def test_rc42_agent_project_binding_requires_owner_consent_and_is_project_scoped
     bound=client.post(f'/api/v1/agents/{agent_id}/projects',headers=owner_h,json={
         'project_id':pid_a,'role':'member','work_function':'developer'})
     assert bound.status_code==200,bound.text
+    assert bound.json()['status']=='PENDING'
+    self_approval=client.post(f"/api/v1/agent-project-binding-requests/{bound.json()['id']}/approve",
+        headers=owner_h,json={'review_note':'self approval must be denied'})
+    assert self_approval.status_code==403,self_approval.text
+    approved=client.post(f"/api/v1/agent-project-binding-requests/{bound.json()['id']}/approve",
+        headers=manager_h,json={'review_note':'Independent project manager approval'})
+    assert approved.status_code==200,approved.text
+    assert approved.json()['status']=='APPROVED'
     assigned=client.post(f'/api/v1/tasks/{task_a["id"]}/agent-assignments',headers=manager_h,json={
         'agent_id':agent_id})
     assert assigned.status_code==200,assigned.text
@@ -4341,6 +4349,14 @@ def test_agent_unbind_enforces_project_tenant_boundary():
         'name':'Tenant B Agent Project '+suffix,'tenant_id':tenant_id})
     assert tenant_project.status_code==200,tenant_project.text
     tenant_project_id=tenant_project.json()['id']
+    tenant_approver=client.post('/api/v1/members',headers=ADMIN,json={
+        'name':'Tenant Project Approver '+suffix,'tenant_id':tenant_id})
+    assert tenant_approver.status_code==200,tenant_approver.text
+    tenant_approver_headers={'Authorization':'Bearer '+tenant_approver.json()['token']}
+    tenant_approver_membership=client.post(
+        f'/api/v1/projects/{tenant_project_id}/members',headers=ADMIN,json={
+            'member_id':tenant_approver.json()['id'],'role':'manager','work_function':'product'})
+    assert tenant_approver_membership.status_code==200,tenant_approver_membership.text
     membership=client.post(f'/api/v1/projects/{tenant_project_id}/members',headers=ADMIN,json={
         'member_id':member.json()['id'],'role':'manager','work_function':'developer'})
     assert membership.status_code==200,membership.text
@@ -4365,6 +4381,11 @@ def test_agent_unbind_enforces_project_tenant_boundary():
     bound=client.post(f'/api/v1/agents/{agent_id}/projects',headers=tenant_headers,json={
         'project_id':tenant_project_id,'role':'member','work_function':'developer'})
     assert bound.status_code==200,bound.text
+    assert bound.json()['status']=='PENDING'
+    approved=client.post(
+        f"/api/v1/agent-project-binding-requests/{bound.json()['id']}/approve",
+        headers=tenant_approver_headers,json={'review_note':'Tenant project manager approval'})
+    assert approved.status_code==200,approved.text
     context=client.get('/api/v1/mcp/context',headers={'Authorization':'Bearer '+agent_token})
     assert context.status_code==200,context.text
     assert context.json()['tenant_id']==tenant_id
@@ -6302,6 +6323,15 @@ def test_agent_token_cannot_impersonate_owner_on_member_and_governance_apis():
     binding=client.post(f"/api/v1/agents/{agent['id']}/projects",headers=owner_headers,json={
         'project_id':pid,'role':'member','work_function':'developer'})
     assert binding.status_code==200,binding.text
+    assert binding.json()['status']=='PENDING'
+    approver=client.post('/api/v1/members',headers=ADMIN,json={'name':'Independent Agent Binding Approver'})
+    assert approver.status_code==200,approver.text
+    approver_headers={'Authorization':'Bearer '+approver.json()['token']}
+    assert client.post(f'/api/v1/projects/{pid}/members',headers=owner_headers,json={
+        'member_id':approver.json()['id'],'role':'manager'}).status_code==200
+    approved=client.post(f"/api/v1/agent-project-binding-requests/{binding.json()['id']}/approve",
+        headers=approver_headers,json={'review_note':'Independent approval'})
+    assert approved.status_code==200,approved.text
 
     # A project binding is not a substitute for a Task Execution Grant.
     assert client.get(f'/api/v1/tasks/{tid}/events',headers=agent_headers).status_code==403
@@ -6641,7 +6671,7 @@ def test_rc62_workflow_template_migration_adds_tenant_rls():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert '0080_rc93_workflow_retry_policy_bounds (head)' in heads
+    assert '0081_rc94_agent_project_binding_approval (head)' in heads
     migration_0054=(root/'alembic/versions/0054_rc64_requirement_analysis_and_workflow_runs.py').read_text()
     assert 'down_revision = "0053_rc63_workflow_agent_executions"' in migration_0054
     migration=(root/'alembic/versions/0052_rc62_workflow_templates.py').read_text()
