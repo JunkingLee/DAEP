@@ -26,6 +26,14 @@ def test_workbench_shows_personal_agent_and_collaboration_context():
     assert "navigateTo" in WORKBENCH
 
 
+def test_workbench_separates_agent_owner_and_grant_issuer_views():
+    assert "我的 Agent 获得的授权" in WORKBENCH
+    assert "我签发的授权" in WORKBENCH
+    assert "myIssuedTaskGrants" in WORKBENCH
+    assert "g.scope.join" in WORKBENCH
+    assert "allowed_actions" not in WORKBENCH
+
+
 def test_workflow_and_gate_designer_are_embedded_in_governance():
     assert "WorkflowCanvasEditor" in GOVERNANCE
     assert "workflowSectionTab" in GOVERNANCE
