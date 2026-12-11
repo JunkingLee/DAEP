@@ -359,10 +359,10 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
         """SELECT id,tenant_id,worker_id,attempt_count,max_retries
            FROM workflow_agent_executions
            WHERE status='PLANNED' AND worker_outcome IS NULL
-             AND worker_id=? AND lease_expires_at IS NOT NULL
+             AND lease_expires_at IS NOT NULL
              AND lease_expires_at<=? AND lease_recovery_state='NONE'
-             AND (? IS NULL OR tenant_id=?)""",
-        (worker_id, timestamp, tenant_id, tenant_id),
+             AND (? IS NULL OR (tenant_id=? AND worker_id=?))""",
+        (timestamp, tenant_id, tenant_id, worker_id),
     ).fetchall()
     for item in expired_rows:
         changed = c.execute(
