@@ -89,6 +89,12 @@ def main():
         ))
         agent = created_agent["agent"]
         agent_headers = {"Authorization": f"Bearer {created_agent['token']}"}
+        binding = _ok(client.post(
+            f"/api/v1/agents/{agent['id']}/projects",
+            headers=ADMIN,
+            json={"project_id": project["id"], "role": "member", "work_function": "developer"},
+        ))
+        assert binding["status"] == "ACTIVE", binding
 
         # Read race: a request already in flight may complete before revocation,
         # but the grant must be REVOKED and all later reads must be denied.
