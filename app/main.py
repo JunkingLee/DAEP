@@ -857,7 +857,9 @@ def _grant_task_context(c, task_id, member):
     if len(assignees) != 1:
         raise HTTPException(409,'Agent authorization requires exactly one human task assignee')
     assignee=assignees[0]
-    if assignee['member_id'] != member['id'] or assignee['tenant_id'] != row['project_tenant_id']:
+    if assignee['tenant_id'] != row['project_tenant_id']:
+        raise HTTPException(409,'Task assignee tenant relationship is invalid')
+    if assignee['member_id'] != member['id']:
         raise HTTPException(403,'Only the current human task assignee can authorize an Agent')
     if assignee['password_status'] != 'ACTIVE':
         raise HTTPException(403,'Active Member account required')
@@ -1059,8 +1061,11 @@ def create_agent_task_grant(task_id:str, body:dict, authorization:str=Header(Non
             FROM agents WHERE id=? AND tenant_id=?""",(agent_id,task['project_tenant_id'])).fetchone()
         if not agent or agent['status']!='ACTIVE':
             raise HTTPException(404,'Active Agent not found in this tenant')
-        if agent['owner_member_id'] != a['id']:
-            raise HTTPException(403,'You may authorize only an Agent that you own')
+        binding=c.execute("""SELECT status FROM agent_project_bindings
+            WHERE project_id=? AND agent_id=? AND tenant_id=?""",
+            (task['project_id'],agent_id,task['project_tenant_id'])).fetchone()
+        if not binding or binding['status']!='ACTIVE':
+            raise HTTPException(409,'Agent must have an active binding to this project before it can receive a task grant')
         stamp=now()
         active=_active_agent_grants(c,task_id,stamp)
         if any(row['agent_id']==agent_id for row in active):
@@ -1081,7 +1086,7 @@ def create_agent_task_grant(task_id:str, body:dict, authorization:str=Header(Non
             (id,tenant_id,project_id,task_id,agent_id,owner_member_id,human_assignee_member_id,
              authorized_by_member_id,scope_json,status,created_at,updated_at,expires_at)
             VALUES(?,?,?,?,?,?,?,?,?,'AUTHORIZED',?,?,?)""",
-            (grant_id,task['project_tenant_id'],task['project_id'],task_id,agent_id,a['id'],a['id'],
+            (grant_id,task['project_tenant_id'],task['project_id'],task_id,agent_id,agent['owner_member_id'],a['id'],
              a['id'],scope_json,stamp,stamp,expires))
         event(c,'agent.task_grant.authorized',a['id'],task_id,{
             'grant_id':grant_id,'agent_id':agent_id,'scope':sorted(requested),
@@ -1089,7 +1094,7 @@ def create_agent_task_grant(task_id:str, body:dict, authorization:str=Header(Non
             'active_agent_count':len(active)+1,'expires_at':expires},
             tenant_override=task['project_tenant_id'])
         return {'id':grant_id,'task_id':task_id,'project_id':task['project_id'],
-            'agent_id':agent_id,'agent_name':agent['name'],'owner_member_id':a['id'],
+            'agent_id':agent_id,'agent_name':agent['name'],'owner_member_id':agent['owner_member_id'],
             'human_assignee_member_id':a['id'],'authorized_by_member_id':a['id'],
             'scope':sorted(requested),'status':'AUTHORIZED','created_at':stamp,'permanent':permanent,'expires_at':expires,
             'policy_id':policy['id'],'policy_version':policy['policy_version'],
@@ -1114,6 +1119,24 @@ def list_my_agent_task_grants(authorization:str=Header(None)):
             'permanent':str(row['expires_at']).startswith('9999-12-31'),
             'effective_status':_grant_effective_status(row,stamp)} for row in rows]}
 
+@app.get('/api/v1/projects/{pid}/bound-agent-identities')
+def list_project_bound_agent_identities(pid:str,authorization:str=Header(None)):
+    a=actor(authorization)
+    if a.get('actor_type')!='MEMBER':
+        raise HTTPException(403,'Member authentication required')
+    with conn() as c:
+        require_project_access(c,pid,a)
+        project=c.execute("SELECT tenant_id,status FROM projects WHERE id=?",(pid,)).fetchone()
+        if not project or project['status']!='ACTIVE':
+            raise HTTPException(404,'Active project not found')
+        rows=c.execute("""SELECT ag.id,ag.name,ag.description,ag.status,ag.owner_member_id,
+            ag.tenant_id,ag.created_at,ag.updated_at,ag.last_seen_at
+            FROM agents ag JOIN agent_project_bindings b
+              ON b.agent_id=ag.id AND b.project_id=? AND b.tenant_id=ag.tenant_id
+            WHERE ag.tenant_id=? AND ag.status='ACTIVE' AND b.status='ACTIVE'
+            ORDER BY ag.name,ag.id""",(pid,project['tenant_id'])).fetchall()
+        return {'items':[dict(row) for row in rows]}
+
 @app.get('/api/v1/tasks/{task_id}/agent-grants')
 def list_task_agent_grants(task_id:str,authorization:str=Header(None)):
     a=actor(authorization)
@@ -1126,9 +1149,9 @@ def list_task_agent_grants(task_id:str,authorization:str=Header(None)):
             g.scope_json,g.status,g.created_at,g.updated_at,g.expires_at,g.accepted_at,
             g.revoked_at,g.completed_at,g.revoke_reason,g.last_activity_at
             FROM agent_task_grants g JOIN agents a ON a.id=g.agent_id
-            WHERE g.tenant_id=? AND g.task_id=? AND g.owner_member_id=?
+            WHERE g.tenant_id=? AND g.task_id=?
             ORDER BY g.created_at DESC""",
-            (task['project_tenant_id'],task_id,a['id'])).fetchall()
+            (task['project_tenant_id'],task_id)).fetchall()
         stamp=now()
         return {'task_id':task_id,'items':[{**dict(row),'scope':json.loads(row['scope_json']),
             'permanent':str(row['expires_at']).startswith('9999-12-31'),
@@ -1155,8 +1178,8 @@ def revoke_agent_task_grant(grant_id:str,body:dict=None,authorization:str=Header
             (grant_id,a.get('tenant_id','tenant-default'))).fetchone()
         if not row:
             raise HTTPException(404,'Agent grant not found')
-        if row['owner_member_id']!=a['id'] or row['authorized_by_member_id']!=a['id']:
-            raise HTTPException(403,'Only the authorizing Agent owner can revoke this grant')
+        if a['id'] not in (row['owner_member_id'],row['authorized_by_member_id']):
+            raise HTTPException(403,'Only the Agent owner or the human authorizer can revoke this grant')
         if row['status'] not in ('AUTHORIZED','ACCEPTED'):
             raise HTTPException(409,'Agent grant is no longer active')
         stamp=now()
