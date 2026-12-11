@@ -5,15 +5,18 @@ import ModalShell from '../ModalShell.vue';
 import StatusTag from '../StatusTag.vue';
 import { api, appState, isManager, isProjectClosed, refreshCurrentProject, showToast } from '../../store/appStore';
 
+interface AcceptanceCriterion {
+  index: number;
+  text: string;
+}
+
 interface AcceptanceReport {
-  requirement: {
-    id: string;
-    title: string;
-    description: string;
-    status: string;
-    created_at: string;
-  };
-  acceptance_criteria: string[];
+  requirement_id: string;
+  project_id: string;
+  title: string;
+  status: string;
+  acceptance_criteria: AcceptanceCriterion[];
+  task_count: number;
   tasks: Array<{
     id: string;
     title: string;
@@ -22,7 +25,11 @@ interface AcceptanceReport {
     artifact_count: number;
     latest_artifact_review_status: string | null;
   }>;
-  missing_task_ids: string[];
+  all_tasks_done: boolean;
+  missing_delivery_evidence_task_ids: string[];
+  missing_artifact_version_task_ids: string[];
+  quality_blockers: unknown[];
+  risk_blockers: unknown[];
   ready_for_acceptance: boolean;
 }
 
@@ -37,7 +44,7 @@ async function loadReport(rid: string) {
   try {
     const data = await api<AcceptanceReport>(`/api/v1/requirements/${rid}/acceptance-report`);
     report.value = data;
-    checkedIndexes.value = data.acceptance_criteria.map((_, i) => i);
+    checkedIndexes.value = data.acceptance_criteria.map((item) => item.index);
   } catch (err) {
     showToast(err instanceof Error ? err.message : '加载验收报告失败', 'error');
   } finally {
@@ -91,8 +98,8 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
 <template>
   <ModalShell
     :open="Boolean(appState.activeRequirementId)"
-    :title="report?.requirement.title || '需求交付验收报告'"
-    :subtitle="report ? `需求 ID: ${report.requirement.id} · 创建于 ${formatTime(report.requirement.created_at)}` : '正在生成验收报告…'"
+     :title="report?.title || '需求交付验收报告'"
+    :subtitle="report ? `需求 ID: ${report.requirement_id}` : '正在生成验收报告…'"
     max-width-class="max-w-3xl"
     @close="appState.activeRequirementId = null"
   >
@@ -104,7 +111,7 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
       <div class="p-4 rounded-lg border border-light-outline-variant bg-light-surface-container-low/40 flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-2">
           <StatusTag
-            :label="report.requirement.status"
+            :label="report.status"
             :tone="report.requirement.status === 'ACCEPTED' ? 'success' : report.requirement.status === 'REJECTED' ? 'error' : 'primary'"
           />
           <StatusTag
@@ -113,7 +120,7 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
           />
         </div>
         <span class="text-[12px] font-mono tabular-nums text-light-on-surface-variant">
-          关联任务 {{ report.tasks.length }} 个 · 缺口 {{ report.missing_task_ids.length }} 个
+          关联任务 {{ report.tasks.length }} 个 · 缺口 {{ report.missing_delivery_evidence_task_ids.length }} 个
         </span>
       </div>
 
@@ -130,17 +137,17 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
         <div v-else class="space-y-1.5">
           <label
             v-for="(item, idx) in report.acceptance_criteria"
-            :key="idx"
+             :key="item.index"
             class="flex items-start gap-2.5 p-3 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px] cursor-pointer"
           >
             <input
               type="checkbox"
               :disabled="!isManager || isProjectClosed"
-              :checked="checkedIndexes.includes(idx)"
+               :checked="checkedIndexes.includes(item.index)"
               class="mt-0.5 accent-light-primary"
-              @change="toggleCriterion(idx)"
+              @change="toggleCriterion(item.index)"
             />
-            <span>{{ item }}</span>
+            <span>{{ item.text }}</span>
           </label>
         </div>
       </section>
