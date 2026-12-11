@@ -54,8 +54,9 @@ def test_web2_authentication_uses_account_password():
 
 def test_web2_platform_admin_has_user_management_surface():
     assert "用户" in USERS
-    assert "/api/v1/members" in USERS
-    assert "loadUsers" in USERS or "loadMembers" in USERS
+    assert "平台成员列表" in USERS
+    assert "loadUsers" in STORE
+    assert "api<PlatformMember[]>" in STORE or "api<PlatformMember" in STORE
 
 
 def test_web2_project_member_management_uses_member_directory_api():

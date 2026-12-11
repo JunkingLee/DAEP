@@ -2,6 +2,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = (ROOT / "web2.0" / "src" / "App.vue").read_text(encoding="utf-8")
+STORE = (ROOT / "web2.0" / "src" / "store" / "appStore.ts").read_text(encoding="utf-8")
 AGENTS = (ROOT / "web2.0" / "src" / "views" / "MyAgentsView.vue").read_text(encoding="utf-8")
 COLLAB = (ROOT / "web2.0" / "src" / "views" / "AgentCollaborationView.vue").read_text(encoding="utf-8")
 MODALS = (ROOT / "web2.0" / "src" / "components" / "modals" / "AgentAndGrantModals.vue").read_text(encoding="utf-8")
@@ -48,7 +49,7 @@ def test_agent_project_binding_uses_owner_request_and_manager_review_flow():
 
 
 def test_agent_detail_exposes_grant_and_credential_management():
-    for marker in ("Task Execution Grants", "Collaboration Grants", "Credential validity", "resource_scope_json"):
+    for marker in ("签发 Agent 任务执行授权", "submitExecutionGrant", "/agent-grants", "Collaboration Grants"):
         assert marker in MODALS
 
 
@@ -56,7 +57,7 @@ def test_member_collaboration_grants_are_owner_scoped_and_revocable():
     assert "协作授权收件箱" in AGENTS
     assert "myCollaborationGrants" in AGENTS
     assert "revokeCollabGrant" in MODALS
-    assert "/api/v1/members/me/collaboration-grants" in MODALS
+    assert "/api/v1/members/me/collaboration-grants" in STORE
 
 
 def test_collaboration_grant_audit_and_renewal_surfaces_are_present():
