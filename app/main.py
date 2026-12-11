@@ -1050,22 +1050,38 @@ def create_agent_task_grant(task_id:str, body:dict, authorization:str=Header(Non
         raise HTTPException(422,'requested_scope contains unsupported or duplicate actions')
     with conn() as c:
         begin_serialized_write(c)
-        _lock_member_agent_grants(c,a['id'])
-        member=c.execute("SELECT password_status FROM members WHERE id=?",(a['id'],)).fetchone()
-        if not member or member['password_status']!='ACTIVE':
-            raise HTTPException(403,'Active Member account required')
-        _lock_agent_policy_task(c,task_id)
+        # Resolve the task and Agent first, then lock both the task authorizer
+        # and Agent owner in stable order before taking Agent/binding/Task locks.
         task=_grant_task_context(c,task_id,a)
-        policy=_ensure_agent_task_policy(c,task,a['id'])
         agent=c.execute("""SELECT id,name,status,owner_member_id,tenant_id
             FROM agents WHERE id=? AND tenant_id=?""",(agent_id,task['project_tenant_id'])).fetchone()
         if not agent or agent['status']!='ACTIVE':
             raise HTTPException(404,'Active Agent not found in this tenant')
-        binding=c.execute("""SELECT status FROM agent_project_bindings
-            WHERE project_id=? AND agent_id=? AND tenant_id=?""",
-            (task['project_id'],agent_id,task['project_tenant_id'])).fetchone()
+        for member_id in sorted({a['id'],agent['owner_member_id']}):
+            _lock_member_agent_grants(c,member_id)
+        member=c.execute("SELECT password_status,tenant_id FROM members WHERE id=?",(a['id'],)).fetchone()
+        owner=c.execute("SELECT password_status,tenant_id FROM members WHERE id=?",(agent['owner_member_id'],)).fetchone()
+        if not member or member['password_status']!='ACTIVE' or member['tenant_id']!=task['project_tenant_id']:
+            raise HTTPException(403,'Active task authorizer account required')
+        if not owner or owner['password_status']!='ACTIVE' or owner['tenant_id']!=task['project_tenant_id']:
+            raise HTTPException(403,'Active Agent owner account required')
+        agent_lock_sql="""SELECT id,name,status,owner_member_id,tenant_id
+            FROM agents WHERE id=? AND tenant_id=?"""
+        if DATABASE_URL.startswith(('postgresql://','postgres://')):
+            agent_lock_sql += " FOR UPDATE"
+        agent=c.execute(agent_lock_sql,(agent_id,task['project_tenant_id'])).fetchone()
+        if not agent or agent['status']!='ACTIVE':
+            raise HTTPException(404,'Active Agent not found in this tenant')
+        binding_lock_sql="""SELECT status FROM agent_project_bindings
+            WHERE project_id=? AND agent_id=? AND tenant_id=?"""
+        if DATABASE_URL.startswith(('postgresql://','postgres://')):
+            binding_lock_sql += " FOR UPDATE"
+        binding=c.execute(binding_lock_sql,(task['project_id'],agent_id,task['project_tenant_id'])).fetchone()
         if not binding or binding['status']!='ACTIVE':
             raise HTTPException(409,'Agent must have an active binding to this project before it can receive a task grant')
+        _lock_agent_policy_task(c,task_id)
+        task=_grant_task_context(c,task_id,a)
+        policy=_ensure_agent_task_policy(c,task,a['id'])
         stamp=now()
         active=_active_agent_grants(c,task_id,stamp)
         if any(row['agent_id']==agent_id for row in active):
