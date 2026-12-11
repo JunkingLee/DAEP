@@ -70,6 +70,7 @@ interface AppState {
   delegations: DelegationItem[];
 
   myAgents: AgentItem[];
+  projectBoundAgents: AgentItem[];
   myTaskGrants: AgentTaskGrantItem[];
   myCollaborationGrants: CollaborationGrantItem[];
 
@@ -164,6 +165,7 @@ export const appState = reactive<AppState>({
   delegations: [],
 
   myAgents: [],
+  projectBoundAgents: [],
   myTaskGrants: [],
   myCollaborationGrants: [],
 
@@ -423,6 +425,7 @@ export function clearSession(authErr = '') {
   appState.requirements = [];
   appState.tasks = [];
   appState.myAgents = [];
+  appState.projectBoundAgents = [];
   appState.notifications = [];
   appState.unreadCount = 0;
   appState.users = [];
@@ -503,6 +506,7 @@ export async function selectProject(projectId: string) {
     loadProjectMembers(projectId, seq),
     loadRequirements(projectId, seq),
     loadTasks(projectId, seq),
+    loadProjectBoundAgents(projectId),
   ]);
   if (seq !== appState.projectSelectionSeq || appState.selectedProjectId !== projectId) return;
   await Promise.all([
@@ -624,6 +628,15 @@ export async function refreshActiveView() {
     tasks.push(loadUsers(), loadTenants());
   }
   await Promise.all(tasks);
+}
+
+export async function loadProjectBoundAgents(pid = appState.selectedProjectId) {
+  if (!pid) {
+    appState.projectBoundAgents = [];
+    return;
+  }
+  const res = await api<{ items: AgentItem[] }>(`/api/v1/projects/${pid}/bound-agent-identities`);
+  if (appState.selectedProjectId === pid) appState.projectBoundAgents = res.items || [];
 }
 
 export async function loadMyAgents() {
