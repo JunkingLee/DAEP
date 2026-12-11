@@ -5,9 +5,17 @@ Agent Owner (BA), Task Assignee / Grant Issuer (developer), and the Agent token.
 """
 from __future__ import annotations
 
+import os
 import re
 
-from playwright.sync_api import expect, sync_playwright
+import pytest
+
+if os.getenv("DAEP_RUN_BROWSER_E2E") != "1":
+    pytest.skip("set DAEP_RUN_BROWSER_E2E=1 to run browser acceptance tests", allow_module_level=True)
+
+playwright_api = pytest.importorskip("playwright.sync_api")
+expect = playwright_api.expect
+sync_playwright = playwright_api.sync_playwright
 
 from test_agent_management_e2e import daep_server, ADMIN_PASSWORD, ADMIN_USERNAME
 
