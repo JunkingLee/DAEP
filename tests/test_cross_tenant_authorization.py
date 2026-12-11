@@ -147,6 +147,24 @@ def test_cross_tenant_project_requirement_task_agent_and_governance_are_isolated
         json={'project_id': project_b_id, 'role': 'member', 'work_function': 'developer'},
     )
     assert bound_agent_b.status_code == 200, bound_agent_b.text
+    assert bound_agent_b.json()['status'] == 'PENDING'
+
+    # A different manager in Tenant B approves the Agent's project binding.
+    approver_b_id, approver_b_token = _create_member('Tenant B Binding Approver')
+    _set_member_tenant(approver_b_id, tenant_b)
+    added_approver = client.post(
+        f'/api/v1/projects/{project_b_id}/members',
+        headers=headers_b,
+        json={'member_id': approver_b_id, 'role': 'manager', 'work_function': 'product'},
+    )
+    assert added_approver.status_code == 200, added_approver.text
+    approver_b_headers = {'Authorization': f'Bearer {approver_b_token}'}
+    approved_binding = client.post(
+        f"/api/v1/agent-project-binding-requests/{bound_agent_b.json()['id']}/approve",
+        headers=approver_b_headers,
+        json={'review_note': 'Approved for tenant isolation test'},
+    )
+    assert approved_binding.status_code == 200, approved_binding.text
 
     visible_agents_a = client.get('/api/v1/agents', headers=headers_a)
     assert visible_agents_a.status_code == 200, visible_agents_a.text
