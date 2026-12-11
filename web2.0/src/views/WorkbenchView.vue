@@ -97,15 +97,18 @@ const filteredMyAgents = computed(() => {
   );
 });
 
-const activeExecutionGrants = computed(() => {
-  const list = appState.myTaskGrants.filter((g) => ['AUTHORIZED', 'ACCEPTED'].includes(g.status));
+function filterActiveGrants(grants: typeof appState.myTaskGrants) {
+  const list = grants.filter((g) => ['AUTHORIZED', 'ACCEPTED'].includes(g.status));
   if (!queryText.value) return list;
   return list.filter(
     (g) =>
       (g.agent_name || g.agent_id).toLowerCase().includes(queryText.value) ||
       (g.task_title || g.task_id).toLowerCase().includes(queryText.value)
   );
-});
+}
+
+const activeExecutionGrants = computed(() => filterActiveGrants(appState.myTaskGrants));
+const issuedExecutionGrants = computed(() => filterActiveGrants(appState.myIssuedTaskGrants));
 
 const reviewPackagesCount = computed(() =>
   appState.workHealthItems.filter((wp) => wp.task_status === 'REVIEW' || wp.risk_state === 'IN_REVIEW').length
@@ -336,10 +339,13 @@ const reviewPackagesCount = computed(() =>
           </div>
         </section>
 
-        <!-- Active Execution Grants -->
-        <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-4">
+        <!-- Execution Grant: three identities are intentionally separated -->
+        <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-5">
           <header class="flex items-center justify-between gap-2">
-            <h2 class="text-[18px] font-semibold text-light-on-surface">当前有效 Execution Grant</h2>
+            <div>
+              <h2 class="text-[18px] font-semibold text-light-on-surface">Execution Grant 授权关系</h2>
+              <p class="text-[12px] text-light-on-surface-variant">Agent 所有人、任务负责人、Agent 三个身份分别承担管理、签发与执行职责</p>
+            </div>
             <button
               v-if="!isProjectClosed"
               type="button"
@@ -350,27 +356,71 @@ const reviewPackagesCount = computed(() =>
             </button>
           </header>
 
-          <div v-if="!activeExecutionGrants.length" class="text-[13px] text-light-on-surface-variant py-2">
-            {{ queryText ? '无匹配的生效授权。' : '暂无生效中的任务执行授权。' }}
+          <div class="p-3 rounded border border-light-outline-variant bg-light-surface-container-low text-[12px] text-light-on-surface-variant">
+            <span class="font-medium text-light-on-surface">关系模型：</span>
+            Agent Owner 管理 Agent 身份与安全撤销；
+            Task Assignee / Grant Issuer 为自己负责的任务签发执行权限；
+            Agent 接受后，以自身 Agent Token 执行 Scope 内动作。
           </div>
-          <div v-else class="flex flex-col gap-2.5">
-            <div
-              v-for="g in activeExecutionGrants.slice(0, 5)"
-              :key="g.id"
-              class="p-3 rounded border border-light-outline-variant flex items-center justify-between gap-3"
-            >
-              <div class="min-w-0">
-                <div class="text-[13px] font-medium text-light-on-surface truncate">
-                  {{ g.agent_name || g.agent_id }} → {{ g.task_title || g.task_id }}
+
+          <div>
+            <div class="flex items-center justify-between mb-2">
+              <h3 class="text-[13px] font-semibold text-light-on-surface">我的 Agent 获得的授权</h3>
+              <span class="text-[11px] text-light-on-surface-variant">Owner 视角 · {{ activeExecutionGrants.length }} 条</span>
+            </div>
+            <div v-if="!activeExecutionGrants.length" class="text-[13px] text-light-on-surface-variant py-2">
+              {{ queryText ? '无匹配的生效授权。' : '我的 Agent 暂无生效中的任务执行授权。' }}
+            </div>
+            <div v-else class="flex flex-col gap-2.5">
+              <div
+                v-for="g in activeExecutionGrants.slice(0, 5)"
+                :key="g.id"
+                class="p-3 rounded border border-light-outline-variant flex items-center justify-between gap-3"
+              >
+                <div class="min-w-0">
+                  <div class="text-[13px] font-medium text-light-on-surface truncate">
+                    {{ g.agent_name || g.agent_id }} → {{ g.task_title || g.task_id }}
+                  </div>
+                  <div class="text-[12px] text-light-on-surface-variant font-mono truncate">
+                    Scope：{{ g.scope.join(', ') || '未声明' }}
+                  </div>
                 </div>
-                <div class="text-[12px] text-light-on-surface-variant font-mono truncate">
-                  {{ g.allowed_actions.join(', ') }}
-                </div>
+                <StatusTag
+                  :label="g.status === 'ACCEPTED' ? '已生效' : '待接受'"
+                  :tone="g.status === 'ACCEPTED' ? 'success' : 'warning'"
+                />
               </div>
-              <StatusTag
-                :label="g.status === 'ACCEPTED' ? '已生效' : '待接受'"
-                :tone="g.status === 'ACCEPTED' ? 'success' : 'warning'"
-              />
+            </div>
+          </div>
+
+          <div class="pt-4 border-t border-light-outline-variant">
+            <div class="flex items-center justify-between mb-2">
+              <h3 class="text-[13px] font-semibold text-light-on-surface">我签发的授权</h3>
+              <span class="text-[11px] text-light-on-surface-variant">Issuer 视角 · {{ issuedExecutionGrants.length }} 条</span>
+            </div>
+            <div v-if="!issuedExecutionGrants.length" class="text-[13px] text-light-on-surface-variant py-2">
+              {{ queryText ? '无匹配的生效授权。' : '我尚未签发生效中的任务执行授权。' }}
+            </div>
+            <div v-else class="flex flex-col gap-2.5">
+              <div
+                v-for="g in issuedExecutionGrants.slice(0, 5)"
+                :key="g.id"
+                class="p-3 rounded border border-light-outline-variant flex items-center justify-between gap-3"
+              >
+                <div class="min-w-0">
+                  <div class="text-[13px] font-medium text-light-on-surface truncate">
+                    {{ g.agent_name || g.agent_id }} → {{ g.task_title || g.task_id }}
+                  </div>
+                  <div class="text-[12px] text-light-on-surface-variant truncate">
+                    Agent Owner：{{ g.owner_name || g.owner_member_id }}
+                    · Scope：{{ g.scope.join(', ') || '未声明' }}
+                  </div>
+                </div>
+                <StatusTag
+                  :label="g.status === 'ACCEPTED' ? '已生效' : '待接受'"
+                  :tone="g.status === 'ACCEPTED' ? 'success' : 'warning'"
+                />
+              </div>
             </div>
           </div>
         </section>
