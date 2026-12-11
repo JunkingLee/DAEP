@@ -1145,8 +1145,8 @@ def list_project_bound_agent_identities(pid:str,authorization:str=Header(None)):
     with conn() as c:
         require_project_access(c,pid,a)
         project=c.execute("SELECT tenant_id,status FROM projects WHERE id=?",(pid,)).fetchone()
-        if not project or project['status']!='ACTIVE':
-            raise HTTPException(404,'Active project not found')
+        if not project:
+            raise HTTPException(404,'Project not found')
         rows=c.execute("""SELECT ag.id,ag.name,ag.description,ag.status,ag.owner_member_id,
             ag.tenant_id,ag.created_at,ag.updated_at,ag.last_seen_at
             FROM agents ag JOIN agent_project_bindings b
