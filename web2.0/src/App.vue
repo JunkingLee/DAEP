@@ -147,9 +147,7 @@ async function handleRefresh() {
     <aside class="hidden lg:flex lg:w-[232px] lg:flex-col lg:fixed lg:inset-y-0 bg-light-surface-container-lowest border-r border-light-outline-variant z-30">
       <div class="h-14 px-4 border-b border-light-outline-variant flex items-center justify-between shrink-0">
         <div class="flex items-center gap-2.5">
-          <div class="w-7 h-7 rounded bg-light-primary text-light-on-primary flex items-center justify-center font-mono text-[13px] font-bold">
-            D
-          </div>
+          <img src="/logo/daep-mark.svg" alt="DAEP" class="w-7 h-7 object-contain shrink-0" />
           <div>
             <div class="text-[14px] font-semibold tracking-tight leading-none">DAEP</div>
             <div class="text-[11px] text-light-on-surface-variant font-mono mt-0.5">Control Plane v2</div>
@@ -215,7 +213,10 @@ async function handleRefresh() {
       <div class="fixed inset-0 bg-light-on-surface/45" @click="mobileNavOpen = false" />
       <aside class="relative w-[240px] max-w-[80vw] bg-light-surface-container-lowest border-r border-light-outline-variant flex flex-col z-10">
         <div class="h-14 px-4 border-b border-light-outline-variant flex items-center justify-between">
-          <span class="font-semibold text-[14px]">DAEP Control Plane</span>
+          <div class="flex items-center gap-2.5">
+            <img src="/logo/daep-mark.svg" alt="DAEP" class="w-7 h-7 object-contain shrink-0" />
+            <span class="font-semibold text-[14px]">DAEP Control Plane</span>
+          </div>
           <button type="button" aria-label="关闭菜单" class="p-1" @click="mobileNavOpen = false">
             <span class="material-symbols-outlined text-[20px]">close</span>
           </button>

@@ -30,8 +30,8 @@ async function handleSubmit() {
       <div class="lg:col-span-5 bg-light-primary text-light-on-primary p-8 lg:p-10 flex flex-col justify-between gap-8">
         <div class="flex flex-col gap-6">
           <div class="flex items-center justify-between">
-            <div class="w-11 h-11 rounded-lg bg-light-surface-container-lowest text-light-primary flex items-center justify-center">
-              <span class="material-symbols-outlined text-[24px]" aria-hidden="true">hub</span>
+            <div class="w-11 h-11 rounded-lg bg-light-surface-container-lowest flex items-center justify-center">
+              <img src="/logo/daep-mark.svg" alt="DAEP" class="w-8 h-8 object-contain" />
             </div>
             <span class="font-mono text-[12px] text-light-on-primary-container">1.0.0-rc9</span>
           </div>

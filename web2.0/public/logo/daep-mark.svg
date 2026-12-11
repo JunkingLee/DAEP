@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="66" height="84" viewBox="0 0 66 84" role="img" aria-labelledby="t d">
+<title id="t">DAEP mark</title>
+<desc id="d">DAEP symbol</desc>
+<g transform="translate(-4 -6)"><g transform="translate(0 0) scale(1.0)">
+<path d="M17 12H28V84H17A7 7 0 0 1 10 77V19A7 7 0 0 1 17 12Z" fill="#172B4D"/>
+<path d="M28 21A27 27 0 0 1 28 75" fill="none" stroke="#2563EB" stroke-width="18"/>
+<circle cx="28" cy="21" r="9" fill="#172B4D"/>
+<circle cx="55" cy="48" r="9" fill="#22D3EE"/>
+<circle cx="28" cy="75" r="9" fill="#172B4D"/>
+</g></g>
+</svg>
