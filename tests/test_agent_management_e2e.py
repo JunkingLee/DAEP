@@ -147,7 +147,7 @@ def test_agent_security_negative_browser_flows(daep_server):
                 page.locator("#login-username").fill(username)
                 page.locator("#login-password").fill(password)
                 page.get_by_role("button", name="登录并进入平台").click()
-                expect(page.locator("main")).to_be_visible(timeout=20000)
+                expect(page.get_by_role("button", name="项目总览")).to_be_visible(timeout=20000)
 
             def api(page, method, path, body=None, bearer=None):
                 return page.evaluate(
