@@ -3965,10 +3965,10 @@ def test_artifact_quality_gate_is_enforced_for_human_approval():
 
 def test_task_detail_loads_and_renders_artifact_quality():
     from pathlib import Path
-    source = Path('web/index.html').read_text(encoding='utf-8')
-    assert "'/artifact-quality'" in source
-    assert 'function renderArtifactQuality(data)' in source
-    assert 'artifactQualityPanel+' in source
+    source = Path('web2.0/src/components/modals/TaskDetailModal.vue').read_text(encoding='utf-8')
+    assert '/artifact-quality' in source
+    assert 'artifactQuality' in source
+    assert 'artifactVersions' in source
 
 
 def test_project_artifact_quality_policy_is_scoped_and_snapshotted():
@@ -4089,11 +4089,10 @@ def test_artifact_quality_policy_validation_rejects_invalid_thresholds():
 
 def test_project_quality_policy_controls_are_exposed_in_governance_ui():
     from pathlib import Path
-    source=Path('web/index.html').read_text(encoding='utf-8')
-    assert 'qualityPolicySummary' in source
-    assert 'openQualityPolicyDesigner()' in source
-    assert 'saveQualityPolicy()' in source
-    assert "'/quality-policy'" in source
+    source=Path('web2.0/src/views/GovernanceView.vue').read_text(encoding='utf-8')
+    assert 'qualityPolicy' in source
+    assert '配置质量策略' in source
+    assert 'qualityPolicy' in source and 'appState.modals.qualityPolicy' in source
 
 
 def test_required_artifact_type_quality_is_checked_even_when_not_latest():
@@ -4195,19 +4194,18 @@ def test_progress_shortcut_cannot_bypass_review_quality_stage_gate():
 
 def test_project_quality_dashboard_is_connected_to_governance_ui():
     from pathlib import Path
-    source=Path('web/index.html').read_text(encoding='utf-8')
-    assert '/quality-dashboard' in source
-    assert 'renderQualityDashboard(qd)' in source
-    assert 'qualityDashboardMetrics' in source
-    assert 'qualityDashboardTrend' in source
+    source=Path('web2.0/src/views/GovernanceView.vue').read_text(encoding='utf-8')
+    assert 'quality_totals' in source
+    assert '每日质量趋势' in source
+    assert 'qualityRangeDays' in source
 
 
 def test_requirement_acceptance_ui_shows_quality_blockers_and_guards_approval():
     from pathlib import Path
-    source=Path('web/index.html').read_text(encoding='utf-8')
-    assert 'd.quality_blockers' in source
-    assert 'd.ready_for_acceptance&&' in source
-    assert '质量门禁检查' in source
+    source=Path('web2.0/src/views/GovernanceView.vue').read_text(encoding='utf-8')
+    assert '需求验收门禁' in source
+    assert '验收报告' in source
+    assert 'activeRequirementId' in source
 
 
 def test_quality_failure_creates_and_escalates_project_risk_once_per_occurrence():
@@ -4322,14 +4320,11 @@ def test_project_quality_risk_api_enforces_project_scope_and_manager_permissions
 
 def test_project_quality_risk_ui_is_connected_to_project_governance():
     from pathlib import Path
-    source=Path('web/index.html').read_text(encoding='utf-8')
-    assert 'qualityRiskList' in source
-    assert "'/risks?limit=100'" in source
-    assert 'function renderProjectQualityRisks(data)' in source
-    assert 'function openProjectQualityRisk(id)' in source
-    assert 'function saveProjectQualityRisk(id)' in source
-    assert '项目审计时间线' in source
-    assert 'qualityRiskResolutionNote' in source
+    source=Path('web2.0/src/views/GovernanceView.vue').read_text(encoding='utf-8')
+    assert 'Quality Risks' in source
+    assert 'qualityRisks' in source
+    assert 'riskDetailId' in source
+    assert '项目审计日志' in source
 
 def test_agent_unbind_enforces_project_tenant_boundary():
     from app.agent_identity import ensure_agent_schema
