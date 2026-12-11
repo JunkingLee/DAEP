@@ -141,6 +141,12 @@ def test_cross_tenant_project_requirement_task_agent_and_governance_are_isolated
     })
     assert agent_b.status_code == 200, agent_b.text
     agent_b_id = agent_b.json()['agent']['id']
+    bound_agent_b = client.post(
+        f'/api/v1/agents/{agent_b_id}/projects',
+        headers=headers_b,
+        json={'project_id': project_b_id, 'role': 'member', 'work_function': 'developer'},
+    )
+    assert bound_agent_b.status_code == 200, bound_agent_b.text
 
     visible_agents_a = client.get('/api/v1/agents', headers=headers_a)
     assert visible_agents_a.status_code == 200, visible_agents_a.text
