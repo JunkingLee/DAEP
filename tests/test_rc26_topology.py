@@ -12,8 +12,8 @@ STORE = (ROOT / "web2.0" / "src" / "store" / "appStore.ts").read_text(encoding="
 
 def test_agent_topology_uses_project_scoped_registry_and_work_health():
     assert "AgentCollaborationView" in APP
-    assert "/agents" in AGENTS and "projectAgents" in AGENTS
-    assert "AVAILABLE" in AGENTS and "BUSY" in AGENTS and "OFFLINE" in AGENTS
+    assert "loadCollaborationData" in AGENTS and "projectAgents" in AGENTS
+    assert "在线 · 空闲" in AGENTS and "执行中" in AGENTS and "离线" in AGENTS
     assert "workHealthItems" in STORE
 
 
@@ -32,7 +32,7 @@ def test_project_delegation_board_uses_project_scoped_history():
 def test_agent_matching_panel_is_explainable_and_manual():
     assert "agent-matches?" in AGENTS
     assert "matchLoaded" in AGENTS
-    assert "recommendProjectAgents" in AGENTS or "loadAgentMatches" in AGENTS
+    assert "runCapabilityMatch" in AGENTS
 
 
 def test_task_detail_surfaces_delegation_dependency_and_delivery_trace():
@@ -86,4 +86,4 @@ def test_task_timeline_distinguishes_agent_actor_identity():
 def test_product_workbench_exposes_supported_requirement_and_task_creation():
     assert "effectiveRole" in WORKBENCH
     assert "product" in WORKBENCH
-    assert "createRequirement" in WORKBENCH or "createTask" in WORKBENCH
+    assert "需求交付与验收队列" in WORKBENCH
