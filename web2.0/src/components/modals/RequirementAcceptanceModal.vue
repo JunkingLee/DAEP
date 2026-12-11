@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
-import { formatTime, taskStatusMeta } from '../../api';
+import { taskStatusMeta } from '../../api';
 import ModalShell from '../ModalShell.vue';
 import StatusTag from '../StatusTag.vue';
 import { api, appState, isManager, isProjectClosed, refreshCurrentProject, showToast } from '../../store/appStore';
@@ -112,7 +112,7 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
         <div class="flex items-center gap-2">
           <StatusTag
             :label="report.status"
-            :tone="report.requirement.status === 'ACCEPTED' ? 'success' : report.requirement.status === 'REJECTED' ? 'error' : 'primary'"
+            :tone="report.status === 'ACCEPTED' ? 'success' : report.status === 'REJECTED' ? 'error' : 'primary'"
           />
           <StatusTag
             :label="report.ready_for_acceptance ? '满足验收条件' : '仍有未完结子任务或缺少交付物'"
@@ -124,8 +124,6 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
         </span>
       </div>
 
-      <div v-if="report.requirement.description" class="text-[13px] text-light-on-surface-variant whitespace-pre-line">
-        {{ report.requirement.description }}
       </div>
 
       <!-- Acceptance Criteria Checklist -->
