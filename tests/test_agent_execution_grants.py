@@ -734,6 +734,19 @@ def test_cross_function_agent_owner_and_task_assignee_can_share_grant_responsibi
     assert owner_view.status_code == 200, owner_view.text
     assert any(item["id"] == body["id"] for item in owner_view.json()["items"])
 
+    issuer_view = client.get("/api/v1/agent-grants/me/issued", headers=developer_headers)
+    assert issuer_view.status_code == 200, issuer_view.text
+    issuer_item = next(item for item in issuer_view.json()["items"] if item["id"] == body["id"])
+    assert issuer_item["authorized_by_member_id"] == developer_id
+    assert issuer_item["human_assignee_member_id"] == developer_id
+    assert issuer_item["owner_member_id"] == analyst.json()["id"]
+    assert issuer_item["owner_name"] == "Business Analyst"
+    assert issuer_item["task_title"]
+
+    analyst_issuer_view = client.get("/api/v1/agent-grants/me/issued", headers=analyst_headers)
+    assert analyst_issuer_view.status_code == 200, analyst_issuer_view.text
+    assert all(item["id"] != body["id"] for item in analyst_issuer_view.json()["items"])
+
     # The Agent owner retains the lifecycle/security right to revoke a grant
     # even though another human member issued the task-specific authorization.
     revoked = client.request(
