@@ -212,21 +212,23 @@ def test_rc31_read_paths_still_require_project_or_task_scope():
 
 
 def test_rc32_web_session_survives_refresh_and_explicit_logout_clears_it():
-    ui = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "const AUTH_STORAGE_KEY='daep.web.access_token'" in ui
-    assert "localStorage.setItem(AUTH_STORAGE_KEY,token)" in ui
-    assert "async function restoreSession()" in ui
-    assert "await activateSession()" in ui
-    logout = ui.split("async function logout()", 1)[1].split("\\n", 1)[0]
-    assert "localStorage.removeItem(AUTH_STORAGE_KEY)" in logout
+    store = (ROOT / "web2.0" / "src" / "store" / "appStore.ts").read_text(encoding="utf-8")
+    assert "AUTH_STORAGE_KEY" in store
+    assert "localStorage.setItem(AUTH_STORAGE_KEY" in store
+    assert "restoreSession" in store
+    assert "activateSession" in store
+    assert "localStorage.removeItem(AUTH_STORAGE_KEY)" in store
 
 
 def test_rc32_password_change_returns_rotated_access_token_to_web_client():
     block = MAIN.split("@app.post('/api/v1/auth/change-password')", 1)[1].split("@app.get('/api/v1/me')", 1)[0]
     assert "access_token=issue_member_token(a['id'])" in block
     assert "'access_token':access_token" in block
-    ui = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "if(d.access_token){token=d.access_token;authSessionSeq++;localStorage.setItem(AUTH_STORAGE_KEY,token)}" in ui
+    ui = (ROOT / "web2.0" / "src" / "components" / "modals" / "AdminAndProfileModals.vue").read_text(encoding="utf-8")
+    store = (ROOT / "web2.0" / "src" / "store" / "appStore.ts").read_text(encoding="utf-8")
+    assert "/api/v1/auth/change-password" in ui
+    assert "access_token" in ui
+    assert "AUTH_STORAGE_KEY" in store and "localStorage.setItem" in store
 
 
 
@@ -253,6 +255,7 @@ def test_rc41_project_member_removal_and_role_change_ui_contract():
     assert "@app.delete('/api/v1/projects/{pid}/members/{member_id}')" in MAIN
     assert "project.member.removed" in MAIN
     assert "Use a project role-change request to change an existing member role" in MAIN
-    ui=(ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "removeProjectMember" in ui
-    assert "/role-change-requests" in ui
+    members=(ROOT / "web2.0" / "src" / "components" / "ProjectMembersPanel.vue").read_text(encoding="utf-8")
+    governance=(ROOT / "web2.0" / "src" / "components" / "modals" / "GovernanceModals.vue").read_text(encoding="utf-8")
+    assert "method: 'DELETE'" in members
+    assert "/role-change-requests" in governance

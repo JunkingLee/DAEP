@@ -34,7 +34,7 @@ def test_web2_has_agent_collaboration_surface():
 
 def test_web2_uses_responsive_component_layouts():
     for source in (APP, WORKBENCH, GOVERNANCE, COLLAB):
-        assert "grid" in source
+        assert "flex" in source
         assert "lg:" in source or "md:" in source or "sm:" in source
 
 

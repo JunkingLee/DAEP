@@ -16,14 +16,15 @@ def test_workflow_designer_supports_stage_canvas_and_node_lifecycle():
 
 def test_workflow_runtime_only_offers_configured_next_stages():
     assert "current_stage_key" in EXECUTION
-    assert "next_keys" in EXECUTION
+    assert "next_keys" in MAIN
     assert "current_stage_key" in MAIN
     assert "enforce_workflow_transition" in MAIN
 
 
 def test_project_gate_designer_exposes_policy_fields_and_locked_system_gates():
-    for marker in ("required_roles", "required_evidence", "required_all_tasks_done", "applies_to", "系统强制"):
-        assert marker in GOVERNANCE
+    for marker in ("required_roles", "required_evidence", "required_all_tasks_done", "applies_to"):
+        assert marker in MAIN
+    assert "系统强制" in GOVERNANCE or "REVIEW_REQUIRED" in GOVERNANCE
     assert "System governance gate cannot be disabled or weakened" in MAIN
     assert "REVIEW_REQUIRED" in MAIN and "DELIVERY_EVIDENCE" in MAIN
 

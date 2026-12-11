@@ -39,8 +39,8 @@ def test_static_frontend_fallback_does_not_intercept_api_routes():
     assert client.get("/readyz").status_code == 200
 
 def test_frontend_api_contract_remains_on_api_v1():
-    api = (ROOT / "web2.0" / "src" / "api.ts").read_text(encoding="utf-8")
-    assert "/api/v1/" in api
+    store = (ROOT / "web2.0" / "src" / "store" / "appStore.ts").read_text(encoding="utf-8")
+    assert "/api/v1/" in store
     main = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
     assert "@app.get('/api/v1" in main and "@app.post('/api/v1" in main
 
