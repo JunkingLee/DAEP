@@ -350,7 +350,8 @@ def lock_worker_claim_capacity(c, *, worker_id: str, timestamp: str) -> int:
 
 
 def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
-                            timestamp: str, lease_expires_at: str, project_id: str | None = None,\n                            tenant_id: str | None = None) -> list[dict[str, Any]]:
+                            timestamp: str, lease_expires_at: str, project_id: str | None = None,
+                            tenant_id: str | None = None) -> list[dict[str, Any]]:
     """Atomically lease available PLANNED executions; never dispatch an Agent."""
     # Lease expiry is not proof that the external Runtime has stopped.
     # Quarantine expired leases and require explicit human confirmation.
