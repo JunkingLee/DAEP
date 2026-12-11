@@ -313,6 +313,7 @@ export interface AgentTaskGrantItem {
   agent_name?: string;
   owner_member_id: string;
   owner_name?: string;
+  owner_name?: string;
   human_assignee_member_id: string;
   authorized_by_member_id: string;
   status: 'AUTHORIZED' | 'ACCEPTED' | 'REVOKED' | 'COMPLETED' | 'EXPIRED';
