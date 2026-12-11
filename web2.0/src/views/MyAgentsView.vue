@@ -33,9 +33,6 @@ async function rotateToken(agentId: string) {
     <header class="flex flex-col md:flex-row md:items-end justify-between gap-4">
       <div class="flex flex-col gap-1">
         <h1 class="text-[24px] leading-[32px] font-semibold text-light-on-surface">我的 Agent 与 MCP 凭证</h1>
-        <p class="text-[14px] text-light-on-surface-variant">
-          管理你的 Agent 身份、一次性 MCP Token、项目接入申请与协作授权；Web 登录凭证与 Agent Token 完全隔离。
-        </p>
       </div>
       <div class="flex flex-wrap items-center gap-2.5 shrink-0">
         <button
@@ -65,17 +62,11 @@ async function rotateToken(agentId: string) {
 
     <!-- MCP Onboarding Guide -->
     <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-3">
-      <div class="flex items-center justify-between gap-3">
-        <div>
-          <h2 class="text-[16px] font-semibold text-light-on-surface">本机 MCP 连接方式</h2>
-          <p class="text-[13px] text-light-on-surface-variant">Token 仅在创建或重新生成时显示一次；服务端只保存 Token 摘要。</p>
-        </div>
-        <StatusTag label="MCP Protocol" tone="primary" icon="terminal" />
-      </div>
-      <ol class="list-decimal list-inside text-[13px] text-light-on-surface-variant space-y-1">
-        <li>创建属于自己的 Agent，并安全保存一次性 <code class="font-mono text-[12px] bg-light-surface-container-low px-1.5 py-0.5 rounded-sm">DAEP_AGENT_TOKEN</code>。</li>
-        <li>在弹窗中复制生成的 <code class="font-mono text-[12px] bg-light-surface-container-low px-1.5 py-0.5 rounded-sm">mcpServers</code> JSON 配置，将 Adapter 脚本路径替换为本机真实绝对路径。</li>
-        <li>项目负责人审批绑定申请后，按需为具体 Task 签发 Execution Grant 或 Collaboration Grant；DAEP 不直接托管或唤醒本地 Agent Runtime。</li>
+      <h2 class="text-[14px] font-semibold text-light-on-surface">本机接入</h2>
+      <ol class="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12px] text-light-on-surface-variant">
+        <li class="flex items-center gap-2"><span class="flex size-6 shrink-0 items-center justify-center rounded-full bg-light-primary-container text-light-primary font-semibold">1</span>创建 Agent，保存一次性 Token</li>
+        <li class="flex items-center gap-2"><span class="flex size-6 shrink-0 items-center justify-center rounded-full bg-light-primary-container text-light-primary font-semibold">2</span>复制 MCP 配置并设置本机 Adapter 路径</li>
+        <li class="flex items-center gap-2"><span class="size-6 shrink-0 flex items-center justify-center rounded-full bg-light-primary-container text-light-primary font-semibold">3</span>申请接入项目，等待负责人批准</li>
       </ol>
     </section>
 
@@ -125,17 +116,11 @@ async function rotateToken(agentId: string) {
             />
           </div>
 
-          <p class="text-[13px] text-light-on-surface-variant line-clamp-2">
-            {{ ag.description || '未设置职责描述' }}
+          <p v-if="ag.description" class="text-[13px] text-light-on-surface-variant line-clamp-2">
+            {{ ag.description }}
           </p>
 
           <div class="grid grid-cols-2 gap-2.5 text-[12px]">
-            <div class="p-2.5 rounded bg-light-surface-container-low border border-light-outline-variant">
-              <div class="text-light-on-surface-variant">所有者</div>
-              <div class="font-medium text-light-on-surface mt-0.5 truncate">
-                {{ ag.owner_member_id === appState.me?.id ? '当前用户' : ag.owner_member_id }}
-              </div>
-            </div>
             <div class="p-2.5 rounded bg-light-surface-container-low border border-light-outline-variant">
               <div class="text-light-on-surface-variant">最近连接</div>
               <div class="font-mono text-light-on-surface mt-0.5 truncate tabular-nums">
@@ -154,9 +139,9 @@ async function rotateToken(agentId: string) {
             </div>
             <span v-else class="text-[12px] text-light-outline">尚未绑定任何项目</span>
           </div>
-          <div v-if="ag.project_requests?.length" class="flex flex-col gap-1">
-            <span class="text-[12px] text-light-on-surface-variant">项目绑定申请</span>
-            <div v-for="request in ag.project_requests" :key="request.id" class="flex items-center justify-between gap-2 text-[12px]">
+          <div v-if="ag.project_requests?.some((request) => request.status !== 'APPROVED')" class="flex flex-col gap-1">
+            <span class="text-[12px] text-light-on-surface-variant">申请记录</span>
+            <div v-for="request in ag.project_requests.filter((item) => item.status !== 'APPROVED')" :key="request.id" class="flex items-center justify-between gap-2 text-[12px]">
               <span class="truncate">{{ request.project_name }}</span>
               <StatusTag
                 :label="request.status === 'PENDING' ? '待审核' : request.status === 'APPROVED' ? '已通过' : '已拒绝'"

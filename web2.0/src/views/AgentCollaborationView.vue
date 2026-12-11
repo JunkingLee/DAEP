@@ -194,9 +194,7 @@ async function respondDelegation(did: string, decision: 'ACCEPTED' | 'REJECTED')
     <header class="flex flex-col md:flex-row md:items-end justify-between gap-4">
       <div class="flex flex-col gap-1">
         <h1 class="text-[24px] leading-[32px] font-semibold text-light-on-surface">Agent 协作与在线拓扑</h1>
-        <p class="text-[14px] text-light-on-surface-variant">
-          实时感知已绑定并通过 MCP 连接的本地 Agent 在线状态、能力匹配与跨成员委派协同
-        </p>
+
       </div>
       <div v-if="!isProjectClosed" class="flex flex-wrap items-center gap-2.5 shrink-0">
         <button
@@ -224,7 +222,6 @@ async function respondDelegation(did: string, decision: 'ACCEPTED' | 'REJECTED')
       <header class="flex items-center justify-between gap-3">
         <div>
           <h2 class="text-[18px] font-semibold text-light-on-surface">Agent 项目绑定审核</h2>
-          <p class="text-[13px] text-light-on-surface-variant">由 Agent 所有者发起申请；审批通过后系统才会正式建立项目绑定，之后才可用于项目级 Agent 授权与任务分配。</p>
         </div>
         <StatusTag :label="`${pendingBindingRequestCount} 项待审核`" :tone="pendingBindingRequestCount ? 'warning' : 'neutral'" />
       </header>
@@ -234,14 +231,15 @@ async function respondDelegation(did: string, decision: 'ACCEPTED' | 'REJECTED')
             <div class="flex items-center gap-2">
               <div class="text-[14px] font-semibold text-light-on-surface">{{ request.agent_name }}</div>
               <StatusTag
-                :label="request.status === 'PENDING' ? '待审核' : request.status === 'APPROVED' ? '已批准' : '已拒绝'"
-                :tone="request.status === 'PENDING' ? 'warning' : request.status === 'APPROVED' ? 'success' : 'neutral'"
+                v-if="request.status !== 'PENDING'"
+                :label="request.status === 'APPROVED' ? '已批准' : '已拒绝'"
+                :tone="request.status === 'APPROVED' ? 'success' : 'neutral'"
               />
             </div>
             <div class="text-[12px] text-light-on-surface-variant">
-              所有者：{{ request.owner_name }} · 申请职能：{{ request.work_function }} · {{ formatTime(request.created_at) }}
+              {{ request.owner_name }} · {{ request.work_function }} · {{ formatTime(request.created_at) }}
             </div>
-            <p v-if="request.agent_description" class="text-[12px] text-light-on-surface-variant mt-1">{{ request.agent_description }}</p>
+            <p v-if="request.agent_description" class="mt-1 text-[12px] text-light-on-surface-variant line-clamp-1">{{ request.agent_description }}</p>
           </div>
           <div v-if="request.status === 'PENDING'" class="flex items-center gap-2 shrink-0">
             <button type="button" :disabled="!!bindingRequestBusy || isProjectClosed" class="px-3 py-1.5 rounded bg-light-primary text-light-on-primary text-[12px] font-medium disabled:opacity-50" @click="reviewBindingRequest(request.id, 'approve')">
@@ -266,11 +264,7 @@ async function respondDelegation(did: string, decision: 'ACCEPTED' | 'REJECTED')
           <header class="flex items-center justify-between">
             <div>
               <h2 class="text-[18px] font-semibold text-light-on-surface">项目协同拓扑</h2>
-              <p class="text-[13px] text-light-on-surface-variant">所有本地 Agent 通过独立 Bearer Token 与 MCP 接入 DAEP 控制平面</p>
             </div>
-            <span class="font-mono text-[12px] text-light-on-surface-variant tabular-nums">
-              心跳阈值 ≤ 120s
-            </span>
           </header>
 
           <!-- Hub Node -->
@@ -278,10 +272,9 @@ async function respondDelegation(did: string, decision: 'ACCEPTED' | 'REJECTED')
             <div class="flex flex-col items-center gap-1.5">
               <div class="w-20 h-20 rounded-full bg-light-primary text-light-on-primary flex flex-col items-center justify-center border-4 border-light-on-primary-container">
                 <span class="font-semibold text-[14px]">DAEP</span>
-                <span class="font-mono text-[9px]">CONTROL HUB</span>
               </div>
               <span class="text-[11px] text-light-on-surface-variant font-mono tabular-nums">
-                已绑定 {{ appState.projectAgents.length }} 个 Agent · 当前展示 {{ filteredProjectAgents.length }} 个
+                {{ appState.searchQuery.trim() ? `显示 ${filteredProjectAgents.length} / ${appState.projectAgents.length} 个 Agent` : `已接入 ${appState.projectAgents.length} 个 Agent` }}
               </span>
             </div>
 
@@ -312,30 +305,15 @@ async function respondDelegation(did: string, decision: 'ACCEPTED' | 'REJECTED')
                   {{ ag.agent_name }}
                 </div>
                 <div class="text-[11px] text-light-on-surface-variant truncate max-w-full">
-                  归属成员：{{ ag.member_name }}
+                  {{ ag.member_name }} · {{ presenceMeta(ag.status).label }}
                 </div>
-                <StatusTag
-                  :label="presenceMeta(ag.status).label"
-                  :tone="presenceMeta(ag.status).tone"
-                />
+                <div v-if="ag.capabilities.length" class="text-[11px] text-light-on-surface-variant truncate max-w-full">
+                  {{ ag.capabilities.join(' · ') }}
+                </div>
               </div>
             </div>
           </div>
 
-          <div v-if="filteredProjectAgents.length" class="divide-y divide-light-outline-variant border-t border-light-outline-variant pt-2">
-            <div v-for="ag in filteredProjectAgents" :key="ag.id" class="py-3 flex items-center justify-between gap-4">
-              <div class="min-w-0">
-                <div class="text-[14px] font-medium text-light-on-surface truncate">{{ ag.agent_name }}</div>
-                <div class="text-[12px] text-light-on-surface-variant">
-                  成员：{{ ag.member_name }} · 能力：{{ ag.capabilities.join(', ') || '未声明' }} · 协议：{{ ag.protocols.join(', ') }}
-                </div>
-              </div>
-              <div class="flex items-center gap-3 shrink-0">
-                <span class="font-mono text-[11px] text-light-on-surface-variant tabular-nums">{{ formatTime(ag.last_seen) }}</span>
-                <StatusTag :label="presenceMeta(ag.status).label" :tone="presenceMeta(ag.status).tone" />
-              </div>
-            </div>
-          </div>
         </section>
 
         <!-- Cross-member Delegations -->
@@ -343,7 +321,6 @@ async function respondDelegation(did: string, decision: 'ACCEPTED' | 'REJECTED')
           <header class="flex items-center justify-between gap-3">
             <div>
               <h2 class="text-[18px] font-semibold text-light-on-surface">跨成员委派 (Delegations)</h2>
-              <p class="text-[13px] text-light-on-surface-variant">向其他项目成员发起协作任务委派并跟踪响应状态</p>
             </div>
             <button
               v-if="!isProjectClosed"
@@ -409,7 +386,6 @@ async function respondDelegation(did: string, decision: 'ACCEPTED' | 'REJECTED')
       <section class="xl:col-span-4 bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-4">
         <div>
           <h2 class="text-[18px] font-semibold text-light-on-surface">Agent 能力匹配</h2>
-          <p class="text-[13px] text-light-on-surface-variant">按工程职能或能力标签检索当前项目的候选 Agent</p>
         </div>
 
         <div class="flex flex-col gap-3">
@@ -439,9 +415,6 @@ async function respondDelegation(did: string, decision: 'ACCEPTED' | 'REJECTED')
           </button>
         </div>
 
-        <div class="p-3 rounded bg-light-surface-container-low border border-light-outline-variant text-[12px] text-light-on-surface-variant">
-          能力匹配仅提供解释性候选推荐，不会自动分配任务或唤醒本地 Agent Runtime。
-        </div>
 
         <div v-if="matchLoaded" class="flex flex-col gap-2 pt-2 border-t border-light-outline-variant">
           <div v-if="!matchResults.length" class="text-[13px] text-light-on-surface-variant text-center py-4">

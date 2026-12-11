@@ -408,7 +408,6 @@ async function revokeCollabGrant(gid: string) {
   <ModalShell
     :open="Boolean(appState.modals.bindAgentProjectId)"
     title="申请将 Agent 接入项目"
-    subtitle="提交后由项目 Owner/manager 审核；审核通过后系统才会正式建立项目绑定。"
     max-width-class="max-w-md"
     @close="appState.modals.bindAgentProjectId = null"
   >
@@ -436,7 +435,7 @@ async function revokeCollabGrant(gid: string) {
           取消
         </button>
         <button type="submit" :disabled="busy || !bindForm.project_id" class="h-9 px-4 rounded bg-light-primary text-light-on-primary text-[13px] font-medium">
-          确认绑定
+          提交申请
         </button>
       </div>
     </form>
