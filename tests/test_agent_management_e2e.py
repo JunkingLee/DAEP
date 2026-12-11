@@ -100,7 +100,7 @@ def test_agent_management_full_browser_lifecycle(daep_server):
             page.locator("#login-username").fill(ADMIN_USERNAME)
             page.locator("#login-password").fill(ADMIN_PASSWORD)
             page.get_by_role("button", name="登录并进入平台").click()
-            expect(page.locator("main")).to_be_visible(timeout=20000)
+            expect(page.get_by_role("button", name="项目总览")).to_be_visible(timeout=20000)
             expect(page.get_by_text("DAEP", exact=False).first).to_be_visible()
 
             result = page.evaluate("""async () => {
