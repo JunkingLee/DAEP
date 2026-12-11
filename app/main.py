@@ -5428,7 +5428,11 @@ register_gitlab_evidence_routes(app, conn, actor, require_project_access, now, e
 
 @app.get('/{path:path}',include_in_schema=False)
 def web_app_spa(path: str):
-    if path == 'v2' or path.startswith('v2/') or path == 'static' or path.startswith('static/'):
+    # API namespaces must never fall through to the SPA document. Unknown API
+    # versions/endpoints should remain genuine 404 responses, not HTML 200s.
+    if (path == 'api' or path.startswith('api/')
+            or path == 'v2' or path.startswith('v2/')
+            or path == 'static' or path.startswith('static/')):
         raise HTTPException(404,'Not found')
     index=os.path.join(WEB2_DIST_DIR,'index.html')
     if not os.path.isfile(index):
