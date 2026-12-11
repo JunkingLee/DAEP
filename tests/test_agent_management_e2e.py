@@ -123,7 +123,7 @@ def test_agent_management_full_browser_lifecycle(daep_server):
                 });
                 const accepted = await call('/api/v1/agent-grants/'+grant.id+'/accept','POST',{},created.token);
                 const listed = await call('/api/v1/agents');
-                return {project:project.id,task:task.id,agent:agent.id,grant:grant.id,accepted:accepted.status,listed:listed.items.some(x=>x.id===agent.id)};
+                return {project:project.id,task:task.id,agent:agent.id,grant:grant.id,accepted:accepted.status,listed:listed.some(x=>x.id===agent.id)};
             }""")
             assert result["project"] and result["task"] and result["agent"] and result["grant"]
             assert result["accepted"] in ("ACCEPTED", "AUTHORIZED")
