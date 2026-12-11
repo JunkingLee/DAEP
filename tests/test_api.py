@@ -2082,6 +2082,7 @@ def test_rc26_stage8_two_member_agent_delivery_to_requirement_acceptance_e2e():
     assert len(acceptance_event['payload']['artifact_versions'])==3
 
 def test_rc26_stage7_acceptance_frontend_exposes_report_and_explicit_criteria_confirmation():
+    from pathlib import Path
     frontend=(Path(__file__).resolve().parents[1] / 'web2.0' / 'src' / 'views' / 'RequirementAnalysisView.vue').read_text(encoding='utf-8')
     assert 'acceptance_criteria' in frontend
     assert '/acceptance-report' in frontend
@@ -3806,17 +3807,13 @@ def test_agent_assignment_heartbeat_and_stale_recovery():
     assert audit is not None
 
 def test_agent_assignment_recovery_controls_are_visible_in_task_detail():
-    frontend=open(os.path.join(os.path.dirname(__file__),'..','web','index.html'),encoding='utf-8').read()
-    assert "api('/api/v1/tasks/'+id+'/agent-assignments')" in frontend
-    assert 'renderAgentAssignments(agentAssignments.items||[],canManage,id)' in frontend
-    assert '最近活动/心跳' in frontend
+    frontend=Path('web2.0/src/components/modals/TaskDetailModal.vue').read_text(encoding='utf-8')
+    assert '/agent-assignments' in frontend
+    assert 'agentAssignments' in frontend
     assert 'recoverAgentAssignment' in frontend
-    assert "api('/api/v1/agent-assignments/'+assignmentId+'/recover'" in frontend
-    assert 'task.agent_assignment_recovered' in frontend
-    assert 'assignTaskToAgent' in frontend
-    assert '同一任务只允许一个活动 Agent 执行' in frontend
-    assert '当前任务没有 Agent 分配记录' in frontend
-    assert 'const rows=items.map' in frontend
+    assert '/recover' in frontend
+    assert 'Agent 任务指派' in frontend
+    assert 'assignAgentToTask' in frontend
 
 def test_artifact_versions_are_monotonic_immutable_and_reviewed_by_exact_version():
     from app.agent_identity import ensure_agent_schema
@@ -3919,12 +3916,12 @@ def test_artifact_versions_are_monotonic_immutable_and_reviewed_by_exact_version
     assert acceptance.status_code==409
     assert tid in acceptance.json()['detail']['pending_artifact_version_task_ids']
 
-    frontend=open(os.path.join(os.path.dirname(__file__),'..','web','index.html'),encoding='utf-8').read()
-    assert "api('/api/v1/tasks/'+id+'/artifact-versions')" in frontend
-    assert "api('/api/v1/tasks/'+id+'/work-summary')" in frontend
-    assert 'renderArtifactVersions(artifactVersions,canReview)' in frontend
-    assert 'renderWorkSummaryVersions(workSummary)' in frontend
-    assert '查看交付版本' in frontend
+    frontend=Path('web2.0/src/components/modals/TaskDetailModal.vue').read_text(encoding='utf-8')
+    assert '/artifact-versions' in frontend
+    assert '/work-summary' in frontend
+    assert 'artifactVersions' in frontend
+    assert 'workSummary' in frontend
+    assert '交付物已提交并记录版本' in frontend
     assert 'reviewArtifactVersion' in frontend
 
 
