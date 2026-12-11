@@ -60,7 +60,7 @@ def test_coordination_workbench_exposes_exception_triage_and_reassignment():
 def test_requirement_creation_and_acceptance_criteria_are_supported():
     assert "acceptance_criteria" in REQUIREMENTS
     assert "验收标准" in REQUIREMENTS
-    assert "/api/v1/requirements" in STORE
+    assert "/requirement-analyses" in REQUIREMENTS
 
 
 def test_task_detail_renders_readable_collaboration_timeline():
