@@ -70,7 +70,7 @@ interface AppState {
   delegations: DelegationItem[];
 
   myAgents: AgentItem[];
-  projectBoundAgents: AgentItem[];
+  projectBoundAgents: Array<Pick<AgentItem, 'id' | 'name' | 'description' | 'status' | 'owner_member_id' | 'tenant_id' | 'created_at' | 'updated_at' | 'last_seen_at'>>;
   myTaskGrants: AgentTaskGrantItem[];
   myCollaborationGrants: CollaborationGrantItem[];
 
@@ -635,7 +635,8 @@ export async function loadProjectBoundAgents(pid = appState.selectedProjectId) {
     appState.projectBoundAgents = [];
     return;
   }
-  const res = await api<{ items: AgentItem[] }>(`/api/v1/projects/${pid}/bound-agent-identities`);
+  appState.projectBoundAgents = [];
+  const res = await api<{ items: Array<Pick<AgentItem, 'id' | 'name' | 'description' | 'status' | 'owner_member_id' | 'tenant_id' | 'created_at' | 'updated_at' | 'last_seen_at'>> }>(`/api/v1/projects/${pid}/bound-agent-identities`);
   if (appState.selectedProjectId === pid) appState.projectBoundAgents = res.items || [];
 }
 
