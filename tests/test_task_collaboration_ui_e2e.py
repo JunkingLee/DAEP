@@ -100,6 +100,6 @@ def test_workflow_designer_data_is_available_to_web2_browser(daep_server):
                 return {workflow, gates};
             }""")
             assert result["workflow"] is not None
-            assert "items" in result["gates"]
+            assert "gates" in result["gates"]
         finally:
             browser.close()
