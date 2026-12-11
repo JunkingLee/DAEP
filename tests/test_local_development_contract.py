@@ -106,3 +106,15 @@ def test_application_runtime_requires_postgresql_and_keeps_sqlite_test_only():
     assert "PostgreSQL is required: set DATABASE_URL" in main
     assert "DAEP_TEST_ALLOW_SQLITE" in main
     assert "DAEP_TEST_ALLOW_SQLITE" in conftest
+
+ 
+def test_single_web_entrypoint_and_no_v2_ui_prefix():
+    guide = (ROOT / "docs" / "LOCAL_DEVELOPMENT.md").read_text(encoding="utf-8")
+    main = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+    vite = (ROOT / "web2.0" / "vite.config.ts").read_text(encoding="utf-8")
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "`http://localhost:8000/`" in guide
+    assert "`http://localhost:8000/v2/`" not in guide
+    assert "WEB_DIR" not in main and "'/v2/assets'" not in main
+    assert "base: '/'" in vite
+    assert "COPY web ./web" not in dockerfile

@@ -10,7 +10,7 @@ const apiTarget = process.env.DAEP_API_URL || 'http://127.0.0.1:8000';
 
 export default defineConfig({
   root: __dirname,
-  base: '/v2/',
+  base: '/',
   plugins: [vue(), tailwindcss()],
   server: {
     host: '0.0.0.0',
@@ -20,7 +20,6 @@ export default defineConfig({
       '/health': { target: apiTarget, changeOrigin: true },
       '/readyz': { target: apiTarget, changeOrigin: true },
       '/ws': { target: apiTarget, changeOrigin: true, ws: true },
-      '/static': { target: apiTarget, changeOrigin: true },
     },
   },
   build: {

@@ -77,8 +77,7 @@ docker compose -f docker-compose.rc8.yaml logs --tail=200 daep-api
 
 | 地址 | 用途 |
 |---|---|
-| `http://localhost:8000/v2/` | 新版 DAEP Web 2.0（本项目主要验证入口） |
-| `http://localhost:8000/` | 旧版兼容 Dashboard |
+| `http://localhost:8000/` | DAEP Web（唯一前端入口，基于 web2.0） |
 | `http://localhost:8000/docs` | FastAPI Swagger 文档 |
 | `http://localhost:8000/health` | API 健康状态 |
 | `http://localhost:8000/readyz` | API 与数据库就绪状态 |
@@ -88,10 +87,10 @@ docker compose -f docker-compose.rc8.yaml logs --tail=200 daep-api
 ```bash
 curl -fsS http://localhost:8000/health
 curl -fsS http://localhost:8000/readyz
-curl -fsSI http://localhost:8000/v2/
+curl -fsSI http://localhost:8000/
 ```
 
-预期：`/health` 返回 `status=ok`，`/readyz` 返回 `status=ready`，`/v2/` 返回 HTTP 200。
+预期：`/health` 返回 `status=ok`，`/readyz` 返回 `status=ready`，`/` 返回 HTTP 200。
 
 ## 7. 可选后台 Worker
 
@@ -187,7 +186,7 @@ docker compose -f docker-compose.rc8.yaml down -v
 - Compose 提示数据库密码缺失：检查 `DAEP_POSTGRES_PASSWORD` 是否已设置。
 - API 容器反复重启：查看 `docker compose ... logs daep-api`，优先检查数据库连接、迁移错误和环境变量。
 - `/readyz` 返回 503：确认 PostgreSQL 容器 healthy，并检查 API 日志中的连接/迁移异常。
-- `/v2/` 返回 404：确认镜像已重新构建，且 `web2.0` 的 Vite build 成功；执行 `docker compose ... up --build -d`。
+- `/` 返回 503：确认镜像已重新构建，且 `web2.0` 的 Vite build 成功；执行 `docker compose ... up --build -d`。
 - 浏览器 API 请求失败：打开开发者工具 Network，检查 API 响应及浏览器控制台，不要仅凭页面空白推断后端故障。
 - 端口 8000 被占用：停止占用进程，或调整 Compose 的宿主机端口映射。
 
