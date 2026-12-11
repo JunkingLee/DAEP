@@ -146,3 +146,54 @@ def test_task_acceptance_gate_requires_worker_success_and_all_current_run_artifa
     )
     assert task_execution_acceptance_blockers(
         c, tenant_id="tenant-a", project_id="project-a", task_id="task-a") == []
+
+
+def test_registered_worker_claim_is_tenant_scoped_for_expiry_sweep_and_queue():
+    from app.workflow_agent_execution_store import claim_execution_leases
+
+    c = setup_store()
+    stamp = "2026-12-09T00:00:00+00:00"
+    for execution_id, tenant_id, project_id, worker_id, lease_expiry in (
+        ("own-expired", "tenant-a", "project-a", "worker-a", "2026-12-08T23:59:00+00:00"),
+        ("other-expired", "tenant-b", "project-b", "worker-b", "2026-12-08T23:59:00+00:00"),
+    ):
+        c.execute(
+            """INSERT INTO workflow_agent_executions
+               (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
+                initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
+                retry_delay_seconds,worker_id,lease_token,lease_expires_at,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,'PLANNED',120,2,0,?,'lease-token',?,?,?)""",
+            (execution_id,tenant_id,project_id,"task-"+tenant_id,"run-"+tenant_id,
+             "IMPLEMENT","engineering.default","member-a","key-"+execution_id,
+             worker_id,lease_expiry,stamp,stamp),
+        )
+    # A queued record in another tenant must not be leased by this registered Worker.
+    c.execute(
+        """INSERT INTO workflow_agent_executions
+           (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
+            initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
+            retry_delay_seconds,created_at,updated_at)
+           VALUES('other-queued','tenant-b','project-b','task-b','run-b','IMPLEMENT',
+                  'engineering.default','member-b','key-other-queued','PLANNED',120,2,0,?,?)""",
+        (stamp,stamp),
+    )
+
+    claimed = claim_execution_leases(
+        c, worker_id="worker-a", limit=5, lease_seconds=60,
+        timestamp=stamp, lease_expires_at="2026-12-09T00:01:00+00:00",
+        project_id="project-a", tenant_id="tenant-a",
+    )
+    assert claimed == []
+    own = c.execute(
+        "SELECT lease_recovery_state FROM workflow_agent_executions WHERE id='own-expired'"
+    ).fetchone()
+    other = c.execute(
+        "SELECT lease_recovery_state FROM workflow_agent_executions WHERE id='other-expired'"
+    ).fetchone()
+    queued = c.execute(
+        "SELECT worker_id,lease_recovery_state FROM workflow_agent_executions WHERE id='other-queued'"
+    ).fetchone()
+    assert own["lease_recovery_state"] == "REQUIRED"
+    assert other["lease_recovery_state"] == "NONE"
+    assert queued["worker_id"] is None
+    assert queued["lease_recovery_state"] == "NONE"

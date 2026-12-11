@@ -807,7 +807,8 @@ def register_workflow_agent_execution_routes(
             items = claim_execution_leases(c, worker_id=worker_id,
                 limit=min(limit, available_capacity), lease_seconds=lease_seconds,
                 timestamp=stamp, lease_expires_at=_lease_expiry(stamp, lease_seconds),
-                project_id=identity.get("project_id") if identity else None)
+                project_id=identity.get("project_id") if identity else None,
+                tenant_id=identity.get("tenant_id") if identity else None)
         return {"items": items, "count": len(items), "worker_id": worker_id,
                 "max_concurrency": max_concurrency,
                 "active_executions": active_for_worker + len(items)}

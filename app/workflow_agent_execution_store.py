@@ -350,7 +350,7 @@ def lock_worker_claim_capacity(c, *, worker_id: str, timestamp: str) -> int:
 
 
 def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
-                            timestamp: str, lease_expires_at: str, project_id: str | None = None) -> list[dict[str, Any]]:
+                            timestamp: str, lease_expires_at: str, project_id: str | None = None,\n                            tenant_id: str | None = None) -> list[dict[str, Any]]:
     """Atomically lease available PLANNED executions; never dispatch an Agent."""
     # Lease expiry is not proof that the external Runtime has stopped.
     # Quarantine expired leases and require explicit human confirmation.
@@ -358,9 +358,10 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
         """SELECT id,tenant_id,worker_id,attempt_count,max_retries
            FROM workflow_agent_executions
            WHERE status='PLANNED' AND worker_outcome IS NULL
-             AND worker_id IS NOT NULL AND lease_expires_at IS NOT NULL
-             AND lease_expires_at<=? AND lease_recovery_state='NONE'""",
-        (timestamp,),
+             AND worker_id=? AND lease_expires_at IS NOT NULL
+             AND lease_expires_at<=? AND lease_recovery_state='NONE'
+             AND (? IS NULL OR tenant_id=?)""",
+        (worker_id, timestamp, tenant_id, tenant_id),
     ).fetchall()
     for item in expired_rows:
         changed = c.execute(
@@ -386,9 +387,9 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
              AND (available_at IS NULL OR available_at<=?)
              AND (lease_expires_at IS NULL OR lease_expires_at<=?)
              AND dispatch_paused_at IS NULL
-             AND (? IS NULL OR project_id=?)
+             AND (? IS NULL OR tenant_id=?) AND (? IS NULL OR project_id=?)
            ORDER BY dispatch_priority DESC,created_at,id LIMIT ?""",
-        (timestamp, timestamp, project_id, project_id, limit),
+        (timestamp, timestamp, tenant_id, tenant_id, project_id, project_id, limit),
     ).fetchall()
     claimed = []
     for candidate in rows:
