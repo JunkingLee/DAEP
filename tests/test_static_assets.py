@@ -37,6 +37,8 @@ def test_old_dashboard_and_v2_entrypoints_are_not_served():
 def test_static_frontend_fallback_does_not_intercept_api_routes():
     assert client.get("/health").json().get("status") == "ok"
     assert client.get("/readyz").status_code == 200
+    assert client.get("/api/v2/projects").status_code == 404
+    assert client.get("/api/not-a-real-endpoint").status_code == 404
 
 def test_frontend_api_contract_remains_on_api_v1():
     store = (ROOT / "web2.0" / "src" / "store" / "appStore.ts").read_text(encoding="utf-8")
