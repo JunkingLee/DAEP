@@ -63,6 +63,12 @@ def main():
             "/api/v1/agents", headers=owner_headers,
             json={"name": "SEC10 expiry Agent", "description": "PostgreSQL expiry transition"},
         ))
+        binding = _ok(client.post(
+            f"/api/v1/agents/{agent['agent']['id']}/projects",
+            headers=ADMIN,
+            json={"project_id": project["id"], "role": "member", "work_function": "developer"},
+        ))
+        assert binding["status"] == "ACTIVE", binding
         grant = _ok(client.post(
             f"/api/v1/tasks/{task['id']}/agent-grants",
             headers=owner_headers,
