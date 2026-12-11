@@ -1,63 +1,41 @@
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
-HTML = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+APP = (ROOT / "web2.0" / "src" / "App.vue").read_text(encoding="utf-8")
+WORKBENCH = (ROOT / "web2.0" / "src" / "views" / "WorkbenchView.vue").read_text(encoding="utf-8")
+GOVERNANCE = (ROOT / "web2.0" / "src" / "views" / "GovernanceView.vue").read_text(encoding="utf-8")
 
 
-def test_rc26_role_workbench_uses_final_high_fidelity_shell():
-    assert 'id="workbench"' in HTML
-    assert 'id="workbenchMetrics"' in HTML
-    assert 'id="workbenchCards"' in HTML
-    assert "function renderRoleWorkbench()" in HTML
-    for role in ("项目管理员", "产品人员", "开发人员", "测试人员", "项目审核人员"):
-        assert role in HTML
-    assert "myWorkbenchPanel" not in HTML
+def test_role_workbench_is_mounted_in_the_web2_shell():
+    assert "id: 'workbench'" in APP
+    assert "<WorkbenchView" in APP
+    assert "selectedRoleView" in WORKBENCH
+    assert "effectiveRole" in WORKBENCH
 
 
-def test_rc26_tester_workbench_links_requirement_acceptance_report():
-    assert "showRequirementAcceptance" in HTML
-    assert "查看验收报告" in HTML
-    assert "/api/v1/requirements/'+id+'/acceptance" in HTML
+def test_workbench_switches_between_project_roles():
+    for role in ("manager", "product", "developer", "tester", "reviewer"):
+        assert f"'{role}'" in WORKBENCH
+    assert "roleLensLabel" in WORKBENCH
+    assert "currentProjectRole" in WORKBENCH
 
 
-def test_rc26_tester_workbench_exposes_test_execution_controls():
-    for marker in (
-        "function testerSetProgress",
-        "function testerBlockTask",
-        "function testerAddArtifact",
-        "测试工作台",
-        "添加验收证据",
-    ):
-        assert marker in HTML
+def test_workbench_shows_personal_agent_and_collaboration_context():
+    assert "我的本地 Agent" in WORKBENCH
+    assert "myCollaborationGrants" in WORKBENCH
+    assert "navigateTo" in WORKBENCH
 
 
-def test_rc26_manager_workbench_governance_controls():
-    for marker in (
-        "function loadGovernance()",
-        "function submitManagerDecision()",
-        "完成门禁",
-        "projectLifecycleActions",
-        "closeSelectedProject",
-        "reopenSelectedProject",
-        "/api/v1/projects/'+projectId+'/governance",
-        "/api/v1/projects/'+projectId+'/decisions",
-    ):
-        assert marker in HTML
-    assert "managerWorkbenchPanel" not in HTML
+def test_workflow_and_gate_designer_are_embedded_in_governance():
+    assert "WorkflowCanvasEditor" in GOVERNANCE
+    assert "workflowSectionTab" in GOVERNANCE
+    assert "customAndLockedGates" in GOVERNANCE
+    assert "流程模板库" in GOVERNANCE
+    assert "门禁配置 (Gates)" in GOVERNANCE
 
 
-def test_rc26_workflow_gate_designer_is_embedded_in_governance():
-    for marker in (
-        'id="governance"',
-        'id="flow"',
-        'id="gates"',
-        "function loadWorkflowDesigner()",
-        "function saveWorkflowDesigner()",
-        "function saveProjectGate()",
-        "/api/v1/projects/'+projectId+'/workflow",
-        "/api/v1/projects/'+projectId+'/gates/",
-        "系统强制",
-    ):
-        assert marker in HTML
-    assert "workflowDesignerPanel" not in HTML
+def test_governance_reads_current_project_workflow_and_policy():
+    assert "loadGovernanceData" in GOVERNANCE
+    assert "appState.workflow" in GOVERNANCE
+    assert "appState.workflowTemplates" in GOVERNANCE
+    assert "quality" in GOVERNANCE.lower()
