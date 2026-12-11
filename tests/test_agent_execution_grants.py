@@ -764,3 +764,48 @@ def test_execution_grant_rejects_agent_without_active_project_binding():
     )
     assert denied.status_code == 409, denied.text
     assert "active binding" in denied.json()["detail"].lower()
+
+
+
+def test_execution_grant_is_revoked_when_task_assignee_account_is_disabled():
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+
+    ensure_agent_schema(main_module.conn)
+    project_id, developer_id, developer_token, task_id = setup_project_task()
+    developer_headers = {"Authorization": f"Bearer {developer_token}"}
+
+    analyst = client.post("/api/v1/members", headers=ADMIN, json={"name": "Grant Owner Analyst"})
+    assert analyst.status_code == 200, analyst.text
+    analyst_headers = {"Authorization": f"Bearer {analyst.json()['token']}"}
+    created = client.post("/api/v1/agents", headers=analyst_headers, json={
+        "name": "Assignee Disable Lifecycle Agent",
+        "description": "A disabled task authorizer must invalidate its grants",
+    })
+    assert created.status_code == 200, created.text
+    agent_id = created.json()["agent"]["id"]
+    bound = client.post(
+        f"/api/v1/agents/{agent_id}/projects",
+        headers=ADMIN,
+        json={"project_id": project_id, "work_function": "product"},
+    )
+    assert bound.status_code == 200, bound.text
+
+    grant = client.post(
+        f"/api/v1/tasks/{task_id}/agent-grants",
+        headers=developer_headers,
+        json={"agent_id": agent_id, "requested_scope": ["task.read"], "permanent": True},
+    )
+    assert grant.status_code == 200, grant.text
+
+    disabled = client.post(f"/api/v1/members/{developer_id}/disable", headers=ADMIN)
+    assert disabled.status_code == 200, disabled.text
+
+    with main_module.conn() as db:
+        row = db.execute(
+            "SELECT status,revoke_reason,revoked_by_member_id FROM agent_task_grants WHERE id=?",
+            (grant.json()["id"],),
+        ).fetchone()
+    assert row["status"] == "REVOKED"
+    assert row["revoke_reason"] == "Task assignee account disabled"
+    assert row["revoked_by_member_id"]
