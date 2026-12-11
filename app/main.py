@@ -1149,7 +1149,7 @@ def list_my_issued_agent_task_grants(authorization:str=Header(None)):
         raise HTTPException(403,'Member authentication required')
     with conn() as c:
         rows=c.execute("""SELECT g.id,g.task_id,g.project_id,t.title task_title,g.agent_id,a.name agent_name,
-            g.owner_member_id,g.human_assignee_member_id,g.authorized_by_member_id,
+            g.owner_member_id,m.name owner_name,g.human_assignee_member_id,g.authorized_by_member_id,
             g.scope_json,g.status,g.created_at,g.updated_at,g.expires_at,g.accepted_at,
             g.revoked_at,g.completed_at,g.revoke_reason,g.last_activity_at
             FROM agent_task_grants g
