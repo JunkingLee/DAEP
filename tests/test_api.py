@@ -6906,3 +6906,24 @@ def test_task_review_rejection_rewinds_active_workflow_run_to_previous_stage():
         assert db.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status'] == 'IN_PROGRESS'
         assert db.execute('SELECT current_stage_key FROM workflow_runs WHERE id=?',
             (run['id'],)).fetchone()['current_stage_key'] == previous_stage
+
+def test_project_requirements_decodes_acceptance_criteria_json():
+    project = client.post('/api/v1/projects', headers=ADMIN, json={'name': 'Requirement List Criteria'})
+    assert project.status_code == 200, project.text
+    pid = project.json()['id']
+    criteria = [f'验收标准 {i}' for i in range(1, 11)]
+
+    created = client.post('/api/v1/requirements', headers=ADMIN, json={
+        'project_id': pid,
+        'title': '十条需求验收标准',
+        'description': '列表接口必须返回结构化验收标准',
+        'acceptance_criteria': criteria,
+    })
+    assert created.status_code == 200, created.text
+
+    listed = client.get(f'/api/v1/projects/{pid}/requirements', headers=ADMIN)
+    assert listed.status_code == 200, listed.text
+    item = next(x for x in listed.json() if x['id'] == created.json()['id'])
+    assert item['acceptance_criteria'] == criteria
+    assert isinstance(item['acceptance_criteria'], list)
+    assert len(item['acceptance_criteria']) == 10
