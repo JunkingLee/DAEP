@@ -651,3 +651,108 @@ def test_agent_token_ttl_can_be_overridden_by_positive_day_count(monkeypatch):
     assert datetime.fromisoformat(row["expires_at"]) == (
         datetime.fromisoformat(row["created_at"]) + timedelta(days=30)
     )
+
+
+
+def test_cross_function_agent_owner_and_task_assignee_can_share_grant_responsibilities():
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+
+    ensure_agent_schema(main_module.conn)
+    project_id, developer_id, developer_token, task_id = setup_project_task()
+    developer_headers = {"Authorization": f"Bearer {developer_token}"}
+
+    analyst = client.post("/api/v1/members", headers=ADMIN, json={"name": "Business Analyst"})
+    assert analyst.status_code == 200, analyst.text
+    analyst_headers = {"Authorization": f"Bearer {analyst.json()['token']}"}
+    created = client.post("/api/v1/agents", headers=analyst_headers, json={
+        "name": "Business Analyst Agent",
+        "description": "Owned by the BA, authorized by the task assignee",
+    })
+    assert created.status_code == 200, created.text
+    agent_id = created.json()["agent"]["id"]
+
+    bound = client.post(
+        f"/api/v1/agents/{agent_id}/projects",
+        headers=ADMIN,
+        json={"project_id": project_id, "work_function": "product"},
+    )
+    assert bound.status_code == 200, bound.text
+    assert bound.json()["status"] == "ACTIVE"
+
+    discovered = client.get(
+        f"/api/v1/projects/{project_id}/bound-agent-identities",
+        headers=developer_headers,
+    )
+    assert discovered.status_code == 200, discovered.text
+    assert any(item["id"] == agent_id for item in discovered.json()["items"])
+
+    grant = client.post(
+        f"/api/v1/tasks/{task_id}/agent-grants",
+        headers=developer_headers,
+        json={
+            "agent_id": agent_id,
+            "requested_scope": ["task.read", "task.artifact.submit"],
+            "expires_in_days": 7,
+        },
+    )
+    assert grant.status_code == 200, grant.text
+    body = grant.json()
+    assert body["owner_member_id"] == analyst.json()["id"]
+    assert body["human_assignee_member_id"] == developer_id
+    assert body["authorized_by_member_id"] == developer_id
+    assert body["scope"] == ["task.artifact.submit", "task.read"]
+
+    with main_module.conn() as db:
+        row = db.execute(
+            "SELECT owner_member_id,human_assignee_member_id,authorized_by_member_id "
+            "FROM agent_task_grants WHERE id=?",
+            (body["id"],),
+        ).fetchone()
+    assert row["owner_member_id"] == analyst.json()["id"]
+    assert row["human_assignee_member_id"] == developer_id
+    assert row["authorized_by_member_id"] == developer_id
+
+    assignee_view = client.get(
+        f"/api/v1/tasks/{task_id}/agent-grants",
+        headers=developer_headers,
+    )
+    assert assignee_view.status_code == 200, assignee_view.text
+    assert any(item["id"] == body["id"] for item in assignee_view.json()["items"])
+
+    owner_view = client.get("/api/v1/agent-grants/me", headers=analyst_headers)
+    assert owner_view.status_code == 200, owner_view.text
+    assert any(item["id"] == body["id"] for item in owner_view.json()["items"])
+
+    # The Agent owner retains the lifecycle/security right to revoke a grant
+    # even though another human member issued the task-specific authorization.
+    revoked = client.request(
+        "DELETE",
+        f"/api/v1/agent-grants/{body['id']}",
+        headers=analyst_headers,
+        json={"reason": "Agent owner security revocation"},
+    )
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()["status"] == "REVOKED"
+
+
+def test_execution_grant_rejects_agent_without_active_project_binding():
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+
+    ensure_agent_schema(main_module.conn)
+    _, _, developer_token, task_id = setup_project_task()
+    developer_headers = {"Authorization": f"Bearer {developer_token}"}
+    created = client.post("/api/v1/agents", headers=developer_headers, json={
+        "name": "Unbound Agent",
+        "description": "Must not receive task grants without active project binding",
+    })
+    assert created.status_code == 200, created.text
+
+    denied = client.post(
+        f"/api/v1/tasks/{task_id}/agent-grants",
+        headers=developer_headers,
+        json={"agent_id": created.json()["agent"]["id"], "requested_scope": ["task.read"]},
+    )
+    assert denied.status_code == 409, denied.text
+    assert "active binding" in denied.json()["detail"].lower()
