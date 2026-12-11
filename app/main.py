@@ -1644,8 +1644,9 @@ def disable_member(member_id:str,authorization:str=Header(None)):
         stamp=now()
         c.execute("UPDATE members SET password_status='DISABLED',token_status='REVOKED',token_revoked_at=? WHERE id=?",(stamp,member_id))
         assignee_grants=c.execute("""SELECT id,task_id,agent_id FROM agent_task_grants
-            WHERE human_assignee_member_id=? AND tenant_id=? AND status IN ('AUTHORIZED','ACCEPTED')""",
-            (member_id,target['tenant_id'])).fetchall()
+            WHERE human_assignee_member_id=? AND owner_member_id<>? AND tenant_id=?
+              AND status IN ('AUTHORIZED','ACCEPTED')""",
+            (member_id,member_id,target['tenant_id'])).fetchall()
         for grant in assignee_grants:
             c.execute("""UPDATE agent_task_grants SET status='REVOKED',revoked_at=?,updated_at=?,
                 revoked_by_member_id=?,revoke_reason='Task assignee account disabled'
