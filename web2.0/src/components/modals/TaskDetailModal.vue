@@ -38,6 +38,46 @@ const selectedExecutionId = ref('');
 const executionEvents = ref<Array<Record<string, unknown>>>([]);
 const executionLoading = ref(false);
 
+function timelinePayload(item: Record<string, unknown>): Record<string, unknown> {
+  const raw = item.payload;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? parsed as Record<string, unknown>
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function timelineActorLabel(item: Record<string, unknown>): string {
+  const payload = timelinePayload(item);
+  if (payload.actor_type === 'AGENT') return 'Agent 执行';
+  if (payload.actor_type === 'SYSTEM') return '系统';
+  return String(item.actor_name || '项目成员');
+}
+
+function timelineSummary(item: Record<string, unknown>): string {
+  if (item.kind === 'event' && item.event_type === 'task.progress.updated') {
+    const progress = Number(timelinePayload(item).progress);
+    return Number.isFinite(progress) ? `进度更新至 ${progress}%` : '更新执行进度';
+  }
+  if (item.kind === 'message') return String(item.title || '协作消息');
+  if (item.kind === 'artifact') return '提交了交付物';
+  return String(item.event_type || '任务事件');
+}
+
+function timelineNote(item: Record<string, unknown>): string {
+  if (item.kind !== 'event' || item.event_type !== 'task.progress.updated') return '';
+  return String(timelinePayload(item).note || '').trim();
+}
+
 const showManualProgress = ref(false);
 const showManualArtifact = ref(false);
 
@@ -951,14 +991,24 @@ function toggleDep(depId: string) {
             </div>
           </section>
 
-          <!-- Event Timeline -->
-          <section class="p-4 rounded-lg border border-light-outline-variant space-y-2">
-            <h3 class="text-[14px] font-semibold text-light-on-surface">任务审计时间线</h3>
-            <div v-if="!timelineItems.length" class="text-[12px] text-light-on-surface-variant">暂无事件记录。</div>
-            <ul v-else class="max-h-40 overflow-y-auto space-y-1.5 text-[12px]">
-              <li v-for="(ev, i) in timelineItems" :key="i" class="flex items-center justify-between gap-2 py-1 border-b border-light-outline-variant/60 last:border-0">
-                <span class="font-mono text-light-on-surface truncate">{{ ev.event_type }}</span>
-                <span class="font-mono tabular-nums text-light-on-surface-variant shrink-0">{{ formatTime(String(ev.occurred_at || '')) }}</span>
+          <!-- Task Event Timeline -->
+          <section class="p-4 rounded-lg border border-light-outline-variant space-y-3">
+            <h3 class="text-[14px] font-semibold text-light-on-surface">任务执行与进度记录</h3>
+            <div v-if="!timelineItems.length" class="text-[12px] text-light-on-surface-variant">暂无执行或进度记录。</div>
+            <ul v-else class="max-h-72 overflow-y-auto space-y-2 text-[12px]">
+              <li v-for="(ev, i) in timelineItems" :key="String(ev.event_id || ev.message_id || i)" class="py-2 border-b border-light-outline-variant/60 last:border-0 space-y-1">
+                <div class="flex items-start justify-between gap-3">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span class="font-medium text-light-on-surface">{{ timelineSummary(ev) }}</span>
+                      <span class="text-light-on-surface-variant">{{ timelineActorLabel(ev) }}</span>
+                    </div>
+                    <p v-if="timelineNote(ev)" class="mt-1 whitespace-pre-wrap break-words text-light-on-surface-variant leading-5">
+                      进度备注：{{ timelineNote(ev) }}
+                    </p>
+                  </div>
+                  <span class="font-mono tabular-nums text-light-on-surface-variant shrink-0">{{ formatTime(String(ev.occurred_at || '')) }}</span>
+                </div>
               </li>
             </ul>
           </section>
