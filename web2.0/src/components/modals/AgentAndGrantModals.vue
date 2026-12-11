@@ -186,7 +186,11 @@ const execForm = reactive({
   duration_mode: '7' as '7' | '30' | '90' | 'permanent',
 });
 const grantableTasks = computed(() =>
-  appState.tasks.filter((t) => t.status !== 'DONE')
+  appState.tasks.filter((t) =>
+    !['DONE', 'CANCELLED', 'CLOSED', 'ARCHIVED'].includes(t.status) &&
+    t.assignees?.length === 1 &&
+    t.assignees[0].id === appState.me?.id
+  )
 );
 const allExecActions = [
   { key: 'task.read', label: '读取任务上下文与依赖' },
@@ -198,7 +202,9 @@ watch(
   () => appState.modals.executionGrant,
   async (open) => {
     if (open) {
-      execForm.task_id = appState.activeTaskId || grantableTasks.value[0]?.id || appState.tasks[0]?.id || '';
+      execForm.task_id = grantableTasks.value.some((t) => t.id === appState.activeTaskId)
+        ? appState.activeTaskId || ''
+        : grantableTasks.value[0]?.id || '';
       await loadProjectBoundAgents().catch((err) => showToast(err instanceof Error ? err.message : '加载项目 Agent 失败', 'error'));
       const preferredId = appState.modals.executionGrantAgentId;
       const validPreferred = appState.projectBoundAgents.some((a) => a.id === preferredId);
@@ -216,7 +222,7 @@ function toggleAction(key: string) {
   else execForm.allowed_actions.push(key);
 }
 async function submitExecutionGrant() {
-  if (!execForm.task_id || !execForm.agent_id || isProjectClosed.value) return;
+  if (!grantableTasks.value.some((t) => t.id === execForm.task_id) || !execForm.agent_id || isProjectClosed.value) return;
   busy.value = true;
   try {
     await api(`/api/v1/tasks/${execForm.task_id}/agent-grants`, {
@@ -463,10 +469,13 @@ async function revokeCollabGrant(gid: string) {
           <label class="block text-[12px] font-medium mb-1">目标任务 *</label>
           <select v-model="execForm.task_id" required class="w-full h-9 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px]">
             <option value="" disabled>选择待执行任务…</option>
-            <option v-for="t in (grantableTasks.length ? grantableTasks : appState.tasks)" :key="t.id" :value="t.id">
+            <option v-for="t in grantableTasks" :key="t.id" :value="t.id">
               {{ t.title }} ({{ t.status }})
             </option>
           </select>
+          <p v-if="!grantableTasks.length" class="text-[11px] text-light-error mt-1">
+            只有当前唯一人工指派人可以签发任务执行授权；请确认任务已指派给当前账号。
+          </p>
         </div>
         <div>
           <label class="block text-[12px] font-medium mb-1">授权 Agent（已绑定本项目）*</label>
@@ -524,7 +533,7 @@ async function revokeCollabGrant(gid: string) {
         <button type="button" class="h-9 px-4 rounded border border-light-outline-variant text-[13px]" @click="appState.modals.executionGrant = false">
           取消
         </button>
-        <button type="submit" :disabled="busy || isProjectClosed || !execForm.task_id || !execForm.agent_id" class="h-9 px-4 rounded bg-light-primary text-light-on-primary text-[13px] font-medium disabled:opacity-50">
+        <button type="submit" :disabled="busy || isProjectClosed || !grantableTasks.length || !execForm.task_id || !execForm.agent_id" class="h-9 px-4 rounded bg-light-primary text-light-on-primary text-[13px] font-medium disabled:opacity-50">
           签发授权
         </button>
       </div>
