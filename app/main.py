@@ -638,6 +638,8 @@ def require_agent_task_grant(c, a, task_id, action):
         JOIN members m ON m.id=a.member_id WHERE a.task_id=?""",(task_id,)).fetchall()
     if len(assignees)!=1 or assignees[0]['member_id']!=grant['human_assignee_member_id']:
         raise HTTPException(403,'Task human assignee changed or is ambiguous')
+    if grant['authorized_by_member_id']!=grant['human_assignee_member_id']:
+        raise HTTPException(403,'Task grant authorizer does not match the human assignee')
     if assignees[0]['tenant_id']!=grant['tenant_id'] or assignees[0]['password_status']!='ACTIVE':
         raise HTTPException(403,'Current human task assignee is not active in this tenant')
     try:
@@ -1302,11 +1304,13 @@ def accept_agent_task_grant(grant_id:str,authorization:str=Header(None)):
             raise HTTPException(409,'Project is not active')
         if row['task_status'] in ('DONE','CANCELLED','CLOSED','ARCHIVED'):
             raise HTTPException(409,'Task is no longer eligible for Agent execution')
-        assignees=c.execute("""SELECT a.member_id FROM assignments a
+        assignees=c.execute("""SELECT a.member_id,m.password_status FROM assignments a
             JOIN members m ON m.id=a.member_id WHERE a.task_id=? AND m.tenant_id=?""",
             (row['task_id'],row['tenant_id'])).fetchall()
         if len(assignees)!=1 or assignees[0]['member_id']!=row['human_assignee_member_id']:
             raise HTTPException(409,'Task human assignee changed or is ambiguous')
+        if assignees[0]['password_status']!='ACTIVE' or row['authorized_by_member_id']!=row['human_assignee_member_id']:
+            raise HTTPException(409,'Task authorizer is no longer active or does not match the current assignee')
         if row['status']=='ACCEPTED':
             return {'id':grant_id,'status':'ACCEPTED','accepted_at':row['accepted_at'],'already_accepted':True}
         c.execute("""UPDATE agent_task_grants SET status='ACCEPTED',accepted_at=?,updated_at=?
