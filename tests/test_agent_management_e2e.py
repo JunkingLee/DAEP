@@ -115,11 +115,11 @@ def test_agent_management_full_browser_lifecycle(daep_server):
                 };
                 const project = await call('/api/v1/projects','POST',{name:'Web2 Agent E2E Project',description:'modern frontend acceptance'});
                 const requirement = await call('/api/v1/requirements','POST',{project_id:project.id,title:'Agent lifecycle requirement'});
-                const task = await call('/api/v1/tasks','POST',{requirement_id:requirement.id,title:'Agent lifecycle task'});
+                const task = await call('/api/v1/tasks','POST',{requirement_id:requirement.id,title:'Agent lifecycle task',assignee_member_ids:[(await call('/api/v1/me')).id]});
                 const created = await call('/api/v1/agents','POST',{name:'Web2 E2E Agent',description:'Agent management'});
                 const agent = created.agent;
                 const grant = await call('/api/v1/tasks/'+task.id+'/agent-grants','POST',{
-                    agent_id:agent.id,scopes:['task.read','task.progress']
+                    agent_id:agent.id,requested_scope:['task.read','task.progress.report']
                 });
                 const accepted = await call('/api/v1/agent-grants/'+grant.id+'/accept','POST',{},created.token);
                 const listed = await call('/api/v1/agents');
