@@ -703,6 +703,14 @@ def test_cross_function_agent_owner_and_task_assignee_can_share_grant_responsibi
     assert body["authorized_by_member_id"] == developer_id
     assert body["scope"] == ["task.artifact.submit", "task.read"]
 
+    agent_headers = {"Authorization": f"Bearer {created.json()['token']}"}
+    accepted = client.post(
+        f"/api/v1/agent-grants/{body['id']}/accept",
+        headers=agent_headers,
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["status"] == "ACCEPTED"
+
     with main_module.conn() as db:
         row = db.execute(
             "SELECT owner_member_id,human_assignee_member_id,authorized_by_member_id "
