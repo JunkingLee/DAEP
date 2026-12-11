@@ -72,6 +72,7 @@ interface AppState {
   myAgents: AgentItem[];
   projectBoundAgents: Array<Pick<AgentItem, 'id' | 'name' | 'description' | 'status' | 'owner_member_id' | 'tenant_id' | 'created_at' | 'updated_at' | 'last_seen_at'>>;
   myTaskGrants: AgentTaskGrantItem[];
+  myIssuedTaskGrants: AgentTaskGrantItem[];
   myCollaborationGrants: CollaborationGrantItem[];
 
   notifications: NotificationItem[];
@@ -167,6 +168,7 @@ export const appState = reactive<AppState>({
   myAgents: [],
   projectBoundAgents: [],
   myTaskGrants: [],
+  myIssuedTaskGrants: [],
   myCollaborationGrants: [],
 
   notifications: [],
@@ -641,13 +643,15 @@ export async function loadProjectBoundAgents(pid = appState.selectedProjectId) {
 }
 
 export async function loadMyAgents() {
-  const [agentsList, taskGrantsRes, collabGrantsRes] = await Promise.all([
+  const [agentsList, taskGrantsRes, issuedTaskGrantsRes, collabGrantsRes] = await Promise.all([
     api<AgentItem[]>('/api/v1/agents'),
     api<{ items: AgentTaskGrantItem[] }>('/api/v1/agent-grants/me'),
+    api<{ items: AgentTaskGrantItem[] }>('/api/v1/agent-grants/me/issued'),
     api<{ items: CollaborationGrantItem[] }>('/api/v1/members/me/collaboration-grants'),
   ]);
   appState.myAgents = agentsList;
   appState.myTaskGrants = taskGrantsRes.items || [];
+  appState.myIssuedTaskGrants = issuedTaskGrantsRes.items || [];
   appState.myCollaborationGrants = collabGrantsRes.items || [];
 }
 
