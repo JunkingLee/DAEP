@@ -1120,16 +1120,41 @@ def create_agent_task_grant(task_id:str, body:dict, authorization:str=Header(Non
 
 @app.get('/api/v1/agent-grants/me')
 def list_my_agent_task_grants(authorization:str=Header(None)):
+    """Human view: Execution Grants received by Agents owned by the current member."""
     a=actor(authorization)
     if a.get('actor_type')!='MEMBER':
         raise HTTPException(403,'Member authentication required')
     with conn() as c:
-        rows=c.execute("""SELECT g.id,g.task_id,g.project_id,g.agent_id,a.name agent_name,
+        rows=c.execute("""SELECT g.id,g.task_id,g.project_id,t.title task_title,g.agent_id,a.name agent_name,
             g.owner_member_id,g.human_assignee_member_id,g.authorized_by_member_id,
             g.scope_json,g.status,g.created_at,g.updated_at,g.expires_at,g.accepted_at,
             g.revoked_at,g.completed_at,g.revoke_reason,g.last_activity_at
-            FROM agent_task_grants g JOIN agents a ON a.id=g.agent_id
+            FROM agent_task_grants g
+            JOIN agents a ON a.id=g.agent_id
+            JOIN tasks t ON t.id=g.task_id
             WHERE g.tenant_id=? AND g.owner_member_id=?
+            ORDER BY g.created_at DESC LIMIT 200""",
+            (a.get('tenant_id','tenant-default'),a['id'])).fetchall()
+        stamp=now()
+        return {'items':[{**dict(row),'scope':json.loads(row['scope_json']),
+            'permanent':str(row['expires_at']).startswith('9999-12-31'),
+            'effective_status':_grant_effective_status(row,stamp)} for row in rows]}
+
+@app.get('/api/v1/agent-grants/me/issued')
+def list_my_issued_agent_task_grants(authorization:str=Header(None)):
+    """Human view: Execution Grants issued by the current task assignee."""
+    a=actor(authorization)
+    if a.get('actor_type')!='MEMBER':
+        raise HTTPException(403,'Member authentication required')
+    with conn() as c:
+        rows=c.execute("""SELECT g.id,g.task_id,g.project_id,t.title task_title,g.agent_id,a.name agent_name,
+            g.owner_member_id,g.human_assignee_member_id,g.authorized_by_member_id,
+            g.scope_json,g.status,g.created_at,g.updated_at,g.expires_at,g.accepted_at,
+            g.revoked_at,g.completed_at,g.revoke_reason,g.last_activity_at
+            FROM agent_task_grants g
+            JOIN agents a ON a.id=g.agent_id
+            JOIN tasks t ON t.id=g.task_id
+            WHERE g.tenant_id=? AND g.authorized_by_member_id=?
             ORDER BY g.created_at DESC LIMIT 200""",
             (a.get('tenant_id','tenant-default'),a['id'])).fetchall()
         stamp=now()
