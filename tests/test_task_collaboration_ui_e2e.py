@@ -23,7 +23,7 @@ def login(page, base_url):
     page.locator("#login-username").fill(ADMIN_USERNAME)
     page.locator("#login-password").fill(ADMIN_PASSWORD)
     page.get_by_role("button", name="登录并进入平台").click()
-    expect(page.locator("main")).to_be_visible(timeout=20000)
+    expect(page.get_by_role("button", name="项目总览")).to_be_visible(timeout=20000)
 
 
 def test_task_collaboration_workspace_apis_are_reachable_from_web2_browser(daep_server):
