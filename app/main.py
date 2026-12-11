@@ -3012,7 +3012,13 @@ def project_requirements(pid:str,authorization:str=Header(None)):
     a=actor(authorization)
     with conn() as c:
         require_project_access(c,pid,a)
-        return [dict(x) for x in c.execute('SELECT * FROM requirements WHERE project_id=? ORDER BY created_at DESC',(pid,))]
+        rows = c.execute('SELECT * FROM requirements WHERE project_id=? ORDER BY created_at DESC',(pid,)).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item['acceptance_criteria'] = json.loads(item['acceptance_criteria'] or '[]')
+            result.append(item)
+        return result
 @app.get('/api/v1/projects/{pid}/tasks')
 def project_tasks(pid:str,authorization:str=Header(None)):
     a=actor(authorization)
