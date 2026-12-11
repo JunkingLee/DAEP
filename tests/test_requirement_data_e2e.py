@@ -92,7 +92,8 @@ def test_requirement_acceptance_criteria_survives_api_to_browser_rendering(daep_
             assert isinstance(listed[0]["acceptance_criteria"], list), listed[0]
             assert listed[0]["acceptance_criteria"] == criteria
             assert setup["detail"]["acceptance_criteria"] == criteria
-            assert setup["report"]["acceptance_criteria"] == criteria
+            assert [item["text"] for item in setup["report"]["acceptance_criteria"]] == criteria
+            assert [item["index"] for item in setup["report"]["acceptance_criteria"]] == list(range(len(criteria)))
 
             # Switch to the project through the real application control.
             project_switcher = page.get_by_role("combobox", name="切换当前项目")
