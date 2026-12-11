@@ -9,7 +9,7 @@ import {
   isProjectClosed,
   loadCollaborationData,
   loadMyAgents,
-  myBoundProjectAgents,
+  loadProjectBoundAgents,
   showToast,
 } from '../../store/appStore';
 import type { AgentItem } from '../../types';
@@ -200,8 +200,9 @@ watch(
     if (open) {
       execForm.task_id = appState.activeTaskId || grantableTasks.value[0]?.id || appState.tasks[0]?.id || '';
       const preferredId = appState.modals.executionGrantAgentId;
-      const validPreferred = myBoundProjectAgents.value.some((a) => a.id === preferredId);
-      execForm.agent_id = validPreferred ? preferredId : myBoundProjectAgents.value[0]?.id || '';
+      loadProjectBoundAgents().catch((err) => showToast(err instanceof Error ? err.message : '加载项目 Agent 失败', 'error'));
+      const validPreferred = appState.projectBoundAgents.some((a) => a.id === preferredId);
+      execForm.agent_id = validPreferred ? preferredId : appState.projectBoundAgents[0]?.id || '';
       execForm.allowed_actions = ['task.read', 'task.progress.report', 'task.blocked.report', 'task.artifact.submit'];
       execForm.duration_mode = '7';
     } else {
@@ -222,7 +223,7 @@ async function submitExecutionGrant() {
       method: 'POST',
       body: JSON.stringify({
         agent_id: execForm.agent_id,
-        allowed_actions: execForm.allowed_actions,
+        requested_scope: execForm.allowed_actions,
         permanent: execForm.duration_mode === 'permanent',
         expires_in_days: execForm.duration_mode === 'permanent' ? undefined : Number(execForm.duration_mode),
       }),
@@ -445,7 +446,7 @@ async function revokeCollabGrant(gid: string) {
   <ModalShell
     :open="appState.modals.executionGrant"
     title="签发 Agent 任务执行授权 (Execution Grant)"
-    subtitle="遵循最小权限原则，仅面向已绑定当前项目的本地 Agent 签发任务级操作权限"
+    subtitle="任务负责人可为当前项目已激活绑定的 Agent 签发任务级权限；Agent 所有权与任务授权职责分离"
     max-width-class="max-w-xl"
     @close="appState.modals.executionGrant = false"
   >
@@ -471,11 +472,11 @@ async function revokeCollabGrant(gid: string) {
           <label class="block text-[12px] font-medium mb-1">授权 Agent（已绑定本项目）*</label>
           <select v-model="execForm.agent_id" required class="w-full h-9 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px]">
             <option value="" disabled>选择已绑定本项目的 Agent…</option>
-            <option v-for="ag in myBoundProjectAgents" :key="ag.id" :value="ag.id">
+            <option v-for="ag in appState.projectBoundAgents" :key="ag.id" :value="ag.id">
               {{ ag.name }}
             </option>
           </select>
-          <p v-if="!myBoundProjectAgents.length" class="text-[11px] text-light-error mt-1">
+          <p v-if="!appState.projectBoundAgents.length" class="text-[11px] text-light-error mt-1">
             你名下暂无绑定到当前项目的可用 Agent，请先前往「我的 Agent」完成项目绑定。
           </p>
         </div>
