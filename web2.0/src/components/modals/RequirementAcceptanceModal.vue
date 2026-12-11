@@ -98,7 +98,7 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
 <template>
   <ModalShell
     :open="Boolean(appState.activeRequirementId)"
-     :title="report?.title || '需求交付验收报告'"
+    :title="report?.title || '需求交付验收报告'"
     :subtitle="report ? `需求 ID: ${report.requirement_id}` : '正在生成验收报告…'"
     max-width-class="max-w-3xl"
     @close="appState.activeRequirementId = null"
@@ -124,8 +124,6 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
         </span>
       </div>
 
-      </div>
-
       <!-- Acceptance Criteria Checklist -->
       <section class="space-y-2">
         <h3 class="text-[14px] font-semibold text-light-on-surface">验收标准核对清单</h3>
@@ -135,13 +133,13 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
         <div v-else class="space-y-1.5">
           <label
             v-for="(item, idx) in report.acceptance_criteria"
-             :key="item.index"
+            :key="item.index"
             class="flex items-start gap-2.5 p-3 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px] cursor-pointer"
           >
             <input
               type="checkbox"
               :disabled="!isManager || isProjectClosed"
-               :checked="checkedIndexes.includes(item.index)"
+              :checked="checkedIndexes.includes(item.index)"
               class="mt-0.5 accent-light-primary"
               @change="toggleCriterion(item.index)"
             />
