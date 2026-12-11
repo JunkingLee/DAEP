@@ -3,6 +3,22 @@ import sqlite3
 from tests.test_api import client, setup_project_task, ADMIN
 
 
+def bind_agent_to_task_project(agent_id, task_id):
+    import app.main as main_module
+    with main_module.conn() as db:
+        row = db.execute(
+            "SELECT r.project_id FROM tasks t JOIN requirements r ON r.id=t.requirement_id WHERE t.id=?",
+            (task_id,),
+        ).fetchone()
+    assert row, f"Task {task_id} must exist before binding an Agent"
+    response = client.post(
+        f"/api/v1/agents/{agent_id}/projects",
+        headers=ADMIN,
+        json={"project_id": row["project_id"], "work_function": "developer"},
+    )
+    assert response.status_code == 200, response.text
+
+
 def test_execution_grant_permanent_flag_validation_and_finite_expiry():
     from app.agent_identity import ensure_agent_schema
     import app.main as main_module
@@ -17,6 +33,7 @@ def test_execution_grant_permanent_flag_validation_and_finite_expiry():
     })
     assert created.status_code == 200, created.text
     agent_id = created.json()["agent"]["id"]
+    bind_agent_to_task_project(agent_id, task_id)
 
     invalid = client.post(f"/api/v1/tasks/{task_id}/agent-grants",
                           headers=owner_headers, json={
@@ -61,6 +78,7 @@ def test_permanent_execution_grant_ignores_expiry_days_and_remains_active():
     assert created.status_code == 200, created.text
     agent = created.json()["agent"]
     agent_headers = {"Authorization": f"Bearer {created.json()['token']}"}
+    bind_agent_to_task_project(agent["id"], task_id)
 
     grant = client.post(f"/api/v1/tasks/{task_id}/agent-grants",
                         headers=owner_headers, json={
@@ -150,6 +168,7 @@ def test_execution_grant_accept_rejects_expired_and_revoked_grants():
     assert created.status_code == 200, created.text
     agent = created.json()["agent"]
     agent_headers = {"Authorization": f"Bearer {created.json()['token']}"}
+    bind_agent_to_task_project(agent["id"], task_id)
 
     expired = client.post(
         f"/api/v1/tasks/{task_id}/agent-grants",
@@ -215,6 +234,7 @@ def test_execution_grant_is_completed_when_task_review_is_approved():
     })
     assert created.status_code == 200, created.text
     agent = created.json()["agent"]
+    bind_agent_to_task_project(agent["id"], task_id)
 
     grant = client.post(
         f"/api/v1/tasks/{task_id}/agent-grants",
@@ -264,6 +284,7 @@ def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
     })
     assert created.status_code == 200, created.text
     agent = created.json()["agent"]
+    bind_agent_to_task_project(agent["id"], task_id)
 
     grant = client.post(
         f"/api/v1/tasks/{task_id}/agent-grants",
@@ -317,6 +338,7 @@ def test_execution_grant_is_revoked_when_member_is_disabled_after_agent_was_alre
     })
     assert created.status_code == 200, created.text
     agent = created.json()["agent"]
+    bind_agent_to_task_project(agent["id"], task_id)
 
     grant = client.post(
         f"/api/v1/tasks/{task_id}/agent-grants",
@@ -429,6 +451,7 @@ def test_execution_grant_expired_revoke_commits_expiration_and_audit_event():
         "description": "SEC-10 expired grant transition persistence",
     })
     assert created.status_code == 200, created.text
+    bind_agent_to_task_project(created.json()["agent"]["id"], task_id)
     grant = client.post(
         f"/api/v1/tasks/{task_id}/agent-grants",
         headers=owner_headers,
@@ -505,7 +528,9 @@ def test_active_grant_materialization_persists_expiry_audit_once():
             "name": name, "description": "expiry materialization audit regression",
         })
         assert response.status_code == 200, response.text
-        return response.json()["agent"]["id"]
+        agent_id = response.json()["agent"]["id"]
+        bind_agent_to_task_project(agent_id, task_id)
+        return agent_id
 
     first_agent = create_agent("Expiry Materialization First Agent")
     second_agent = create_agent("Expiry Materialization Second Agent")
