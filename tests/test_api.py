@@ -4503,7 +4503,7 @@ def test_agent_task_grant_member_owner_create_list_revoke_and_audit():
     agent=created.json()['agent']
     assert agent['owner_member_id']==member_id
 
-    # A manager/platform administrator cannot authorize someone else's private Agent.
+    # A manager who is not the current task assignee cannot issue this task-specific grant.
     bind_agent_to_task_project(agent['id'], task_id)
     manager_attempt=client.post(f'/api/v1/tasks/{task_id}/agent-grants',
         headers=ADMIN,json={'agent_id':agent['id']})
@@ -4696,7 +4696,7 @@ def test_agent_grant_inbox_and_accept_with_active_project_binding():
     _,member_id,member_token,task_id=setup_project_task()
     owner_headers={'Authorization':'Bearer '+member_token}
     agent=client.post('/api/v1/agents',headers=owner_headers,json={
-        'name':'Grant Inbox Agent','description':'No project binding required'})
+        'name':'Grant Inbox Agent','description':'Active project binding required'})
     assert agent.status_code==200,agent.text
     agent_body=agent.json()
     agent_headers={'Authorization':'Bearer '+agent_body['token']}
