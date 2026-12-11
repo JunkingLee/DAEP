@@ -634,12 +634,12 @@ def require_agent_task_grant(c, a, task_id, action):
         raise HTTPException(409,'Project is not active')
     if grant['task_status'] in ('DONE','CANCELLED','CLOSED','ARCHIVED'):
         raise HTTPException(409,'Task is not available for Agent execution')
-    assignees=c.execute("""SELECT a.member_id,m.tenant_id FROM assignments a
+    assignees=c.execute("""SELECT a.member_id,m.tenant_id,m.password_status FROM assignments a
         JOIN members m ON m.id=a.member_id WHERE a.task_id=?""",(task_id,)).fetchall()
     if len(assignees)!=1 or assignees[0]['member_id']!=grant['human_assignee_member_id']:
         raise HTTPException(403,'Task human assignee changed or is ambiguous')
-    if assignees[0]['tenant_id']!=grant['tenant_id'] or grant['owner_member_id']!=grant['human_assignee_member_id']:
-        raise HTTPException(403,'Grant owner is not the current human task assignee')
+    if assignees[0]['tenant_id']!=grant['tenant_id'] or assignees[0]['password_status']!='ACTIVE':
+        raise HTTPException(403,'Current human task assignee is not active in this tenant')
     try:
         scope=json.loads(grant['scope_json'] or '[]')
     except (TypeError,ValueError):
@@ -1291,8 +1291,6 @@ def accept_agent_task_grant(grant_id:str,authorization:str=Header(None)):
             (row['task_id'],row['tenant_id'])).fetchall()
         if len(assignees)!=1 or assignees[0]['member_id']!=row['human_assignee_member_id']:
             raise HTTPException(409,'Task human assignee changed or is ambiguous')
-        if row['owner_member_id']!=row['human_assignee_member_id']:
-            raise HTTPException(409,'Grant owner is no longer the human task assignee')
         if row['status']=='ACCEPTED':
             return {'id':grant_id,'status':'ACCEPTED','accepted_at':row['accepted_at'],'already_accepted':True}
         c.execute("""UPDATE agent_task_grants SET status='ACCEPTED',accepted_at=?,updated_at=?
@@ -1613,8 +1611,10 @@ def disable_member(member_id:str,authorization:str=Header(None)):
             UNION SELECT task_id FROM agent_collaboration_grants
                 WHERE agent_id IN (SELECT id FROM agents WHERE owner_member_id=? AND tenant_id=?)
                   AND status IN ('AUTHORIZED','ACCEPTED')
+            UNION SELECT task_id FROM agent_task_grants
+                WHERE human_assignee_member_id=? AND tenant_id=? AND status IN ('AUTHORIZED','ACCEPTED')
             ORDER BY task_id""",
-            (member_id,target['tenant_id'],member_id,target['tenant_id'],member_id,target['tenant_id'])).fetchall()
+            (member_id,target['tenant_id'],member_id,target['tenant_id'],member_id,target['tenant_id'],member_id,target['tenant_id'])).fetchall()
         for task_row in affected_tasks:
             _lock_agent_policy_task(c,task_row['task_id'])
         # Re-read after all locks: a grant operation that held the advisory lock
@@ -1623,6 +1623,17 @@ def disable_member(member_id:str,authorization:str=Header(None)):
             (member_id,target['tenant_id'])).fetchall()
         stamp=now()
         c.execute("UPDATE members SET password_status='DISABLED',token_status='REVOKED',token_revoked_at=? WHERE id=?",(stamp,member_id))
+        assignee_grants=c.execute("""SELECT id,task_id,agent_id FROM agent_task_grants
+            WHERE human_assignee_member_id=? AND tenant_id=? AND status IN ('AUTHORIZED','ACCEPTED')""",
+            (member_id,target['tenant_id'])).fetchall()
+        for grant in assignee_grants:
+            c.execute("""UPDATE agent_task_grants SET status='REVOKED',revoked_at=?,updated_at=?,
+                revoked_by_member_id=?,revoke_reason='Task assignee account disabled'
+                WHERE id=? AND status IN ('AUTHORIZED','ACCEPTED')""",
+                (stamp,stamp,a['id'],grant['id']))
+            event(c,'agent.task_grant.revoked',a['id'],grant['task_id'],{
+                'grant_id':grant['id'],'agent_id':grant['agent_id'],
+                'reason':'Task assignee account disabled'},tenant_override=target['tenant_id'])
         for agent_row in owned_agents:
             agent_id=agent_row['id']
             c.execute("UPDATE agents SET status='DISABLED',updated_at=? WHERE id=?",(stamp,agent_id))
