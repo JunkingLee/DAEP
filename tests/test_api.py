@@ -2082,12 +2082,11 @@ def test_rc26_stage8_two_member_agent_delivery_to_requirement_acceptance_e2e():
     assert len(acceptance_event['payload']['artifact_versions'])==3
 
 def test_rc26_stage7_acceptance_frontend_exposes_report_and_explicit_criteria_confirmation():
-    frontend=open(os.path.join(os.path.dirname(__file__),'..','web','index.html'),encoding='utf-8').read()
-    assert 'showRequirementAcceptance' in frontend
+    frontend=(Path(__file__).resolve().parents[1] / 'web2.0' / 'src' / 'views' / 'RequirementAnalysisView.vue').read_text(encoding='utf-8')
+    assert 'acceptance_criteria' in frontend
     assert '/acceptance-report' in frontend
-    assert 'decideRequirementAcceptance' in frontend
     assert 'verified_criteria' in frontend
-    assert '请输入已逐项核验的标准编号' in frontend
+    assert 'APPROVE' in frontend and 'REJECT' in frontend
 
 
 
