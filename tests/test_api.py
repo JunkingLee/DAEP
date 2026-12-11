@@ -167,6 +167,21 @@ def setup_project_task():
     t=client.post('/api/v1/tasks',headers=ADMIN,json={'requirement_id':r.json()['id'],'title':'Implement API','assignee_member_ids':[mid]}); assert t.status_code==200
     return pid,mid,token,t.json()['id']
 
+def bind_agent_to_task_project(agent_id, task_id, headers=ADMIN):
+    with main_module.conn() as db:
+        row = db.execute(
+            "SELECT r.project_id FROM tasks t JOIN requirements r ON r.id=t.requirement_id WHERE t.id=?",
+            (task_id,),
+        ).fetchone()
+    assert row, f"Task {task_id} must exist before binding an Agent"
+    response = client.post(
+        f"/api/v1/agents/{agent_id}/projects",
+        headers=headers,
+        json={"project_id": row["project_id"], "role": "member", "work_function": "developer"},
+    )
+    assert response.status_code == 200, response.text
+
+
 
 def test_task_review_cannot_bypass_current_workflow_agent_artifact_acceptance():
     from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
