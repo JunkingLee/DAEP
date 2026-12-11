@@ -5077,6 +5077,8 @@ def test_agent_task_grant_concurrent_create_and_revoke_share_task_lock():
         created=client.post('/api/v1/agents',headers=headers,json={'name':name})
         assert created.status_code==200,created.text
         agents.append(created.json()['agent'])
+    for agent in agents:
+        bind_agent_to_task_project(agent['id'], task_id)
 
     policy=client.put(f'/api/v1/tasks/{task_id}/agent-execution-policy',headers=headers,json={
         'allow_multiple_agents':True,'max_agents':1})
