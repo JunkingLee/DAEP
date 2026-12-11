@@ -95,8 +95,15 @@ def test_requirement_acceptance_criteria_survives_api_to_browser_rendering(daep_
             assert [item["text"] for item in setup["report"]["acceptance_criteria"]] == criteria
             assert [item["index"] for item in setup["report"]["acceptance_criteria"]] == list(range(len(criteria)))
 
+            # The project was created after the app loaded its project list.
+            # Reload so the normal session bootstrap fetches the newly created project.
+            page.reload(wait_until="networkidle")
+            expect(page.get_by_role("button", name="项目总览")).to_be_visible(timeout=20000)
+
             # Switch to the project through the real application control.
             project_switcher = page.get_by_role("combobox", name="切换当前项目")
+            project_option = project_switcher.locator(f'option[value="{setup["projectId"]}"]')
+            expect(project_option).to_have_count(1, timeout=10000)
             project_switcher.select_option(setup["projectId"])
 
             page.get_by_role("button", name="工作与看板").click()
