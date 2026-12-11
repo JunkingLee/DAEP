@@ -107,7 +107,7 @@ def test_requirement_acceptance_criteria_survives_api_to_browser_rendering(daep_
             project_switcher.select_option(setup["projectId"])
 
             page.get_by_role("button", name="工作与看板").click()
-            expect(page.get_by_role("heading", name="工作与看板")).to_be_visible(timeout=20000)
+            expect(page.get_by_role("heading", name="工作与任务看板")).to_be_visible(timeout=20000)
             page.get_by_role("button", name=re.compile(r"需求列表与验收")).click()
 
             # The list must render the typed array as a count, not a string artifact.
@@ -126,7 +126,7 @@ def test_requirement_acceptance_criteria_survives_api_to_browser_rendering(daep_
             project_switcher = page.get_by_role("combobox", name="切换当前项目")
             project_switcher.select_option(setup["projectId"])
             page.get_by_role("button", name="工作与看板").click()
-            expect(page.get_by_role("heading", name="工作与看板")).to_be_visible(timeout=20000)
+            expect(page.get_by_role("heading", name="工作与任务看板")).to_be_visible(timeout=20000)
             page.get_by_role("button", name=re.compile(r"需求列表与验收")).click()
             expect(page.get_by_text("验收标准 10 条", exact=True)).to_be_visible()
             expect(page.get_by_text("875", exact=True)).to_have_count(0)
