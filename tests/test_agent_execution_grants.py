@@ -710,6 +710,8 @@ def test_cross_function_agent_owner_and_task_assignee_can_share_grant_responsibi
     )
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["status"] == "ACCEPTED"
+    agent_task_read = client.get(f"/api/v1/tasks/{task_id}", headers=agent_headers)
+    assert agent_task_read.status_code == 200, agent_task_read.text
 
     with main_module.conn() as db:
         row = db.execute(
