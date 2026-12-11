@@ -199,7 +199,7 @@ watch(
   async (open) => {
     if (open) {
       execForm.task_id = appState.activeTaskId || grantableTasks.value[0]?.id || appState.tasks[0]?.id || '';
-      await loadProjectBoundAgents();
+      await loadProjectBoundAgents().catch((err) => showToast(err instanceof Error ? err.message : '加载项目 Agent 失败', 'error'));
       const preferredId = appState.modals.executionGrantAgentId;
       const validPreferred = appState.projectBoundAgents.some((a) => a.id === preferredId);
       execForm.agent_id = validPreferred ? preferredId : appState.projectBoundAgents[0]?.id || '';
