@@ -84,7 +84,7 @@ def test_cross_function_execution_grant_is_visible_in_both_workbench_views(daep_
                 };
             }""")
 
-            async def open_workbench(page, token):
+            def open_workbench(page, token):
                 page.goto(daep_server, wait_until="domcontentloaded")
                 page.evaluate(
                     "(token) => localStorage.setItem('daep.web.access_token', token)",
