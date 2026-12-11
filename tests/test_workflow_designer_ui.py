@@ -4,6 +4,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GOVERNANCE = (ROOT / "web2.0" / "src" / "views" / "GovernanceView.vue").read_text(encoding="utf-8")
 CANVAS = (ROOT / "web2.0" / "src" / "components" / "WorkflowCanvasEditor.vue").read_text(encoding="utf-8")
 EXECUTION = (ROOT / "web2.0" / "src" / "views" / "WorkflowExecutionView.vue").read_text(encoding="utf-8")
+TASK_DETAIL = (ROOT / "web2.0" / "src" / "components" / "modals" / "TaskDetailModal.vue").read_text(encoding="utf-8")
 MAIN = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
 
 
