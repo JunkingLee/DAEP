@@ -118,6 +118,10 @@ def test_agent_management_full_browser_lifecycle(daep_server):
                 const task = await call('/api/v1/tasks','POST',{requirement_id:requirement.id,title:'Agent lifecycle task',assignee_member_ids:[(await call('/api/v1/me')).id]});
                 const created = await call('/api/v1/agents','POST',{name:'Web2 E2E Agent',description:'Agent management'});
                 const agent = created.agent;
+                const binding = await call('/api/v1/agents/'+agent.id+'/projects','POST',{
+                    project_id:project.id,role:'member',work_function:'developer'
+                });
+                if (binding.status !== 'ACTIVE') throw new Error('Expected admin-approved active Agent project binding: '+JSON.stringify(binding));
                 const grant = await call('/api/v1/tasks/'+task.id+'/agent-grants','POST',{
                     agent_id:agent.id,requested_scope:['task.read','task.progress.report']
                 });
