@@ -117,6 +117,8 @@ def test_agent_execution_grant_supports_permanent_lifecycle():
     agent = created.json()['agent']
     agent_headers = {'Authorization': f"Bearer {created.json()['token']}"}
 
+    bind_agent_to_task_project(agent['id'], task_id)
+
     grant = client.post(f'/api/v1/tasks/{task_id}/agent-grants',
                          headers=owner_headers, json={
                              'agent_id': agent['id'],
@@ -336,6 +338,7 @@ def test_agent_cannot_review_accept_or_close_and_disable_revokes_grants():
     assignment_id=assigned.json()['id']
     accepted=client.post(f'/api/v1/agent-assignments/{assignment_id}/accept',headers=ah)
     assert accepted.status_code==200,accepted.text
+    bind_agent_to_task_project(agent['id'], tid)
     task_grant=client.post(f'/api/v1/tasks/{tid}/agent-grants',headers=owner_headers,json={
         'agent_id':agent['id'],'requested_scope':['task.read','task.progress.report']})
     assert task_grant.status_code==200,task_grant.text
@@ -405,6 +408,7 @@ def test_agent_task_assignment_is_identity_scoped_and_revocable():
     assert inbox.status_code==200 and any(x['task_id']==tid for x in inbox.json()['items'])
     accepted=client.post(f'/api/v1/agent-assignments/{assignment_id}/accept',headers=ah,json={})
     assert accepted.status_code==200 and accepted.json()['status']=='ACCEPTED'
+    bind_agent_to_task_project(agent['id'], tid)
     task_grant=client.post(f'/api/v1/tasks/{tid}/agent-grants',headers=owner_headers,json={
         'agent_id':agent['id'],'requested_scope':['task.read','task.progress.report']})
     assert task_grant.status_code==200,task_grant.text
@@ -542,6 +546,7 @@ def test_agent_unbind_revokes_legacy_assignment_but_not_owner_task_grant():
     accepted=client.post(f'/api/v1/agent-assignments/{assignment_id}/accept',
         headers=agent_headers,json={})
     assert accepted.status_code==200,accepted.text
+    bind_agent_to_task_project(agent['id'], task_id)
     grant=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,json={
         'agent_id':agent['id'],'requested_scope':['task.read','task.progress.report']})
     assert grant.status_code==200,grant.text
@@ -599,6 +604,8 @@ def test_agent_token_rotation_and_revocation_preserve_collaboration_grant_only()
     original=created.json()['token']
     assert created.json()['token_once'] is True
     original_headers={'Authorization':'Bearer '+original}
+
+    bind_agent_to_task_project(agent['id'], task_id)
 
     task_grant=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,json={
         'agent_id':agent['id'],'requested_scope':['task.read','task.progress.report']})
@@ -1475,6 +1482,7 @@ def test_rc17_stalled_work_package_requires_manager_reassignment_and_notifies_ne
     new_headers={'Authorization':'Bearer '+new_member['token']}
     old_identity=client.post('/api/v1/agents',headers=old_headers,json={'name':'Old Assignee Private Agent'})
     assert old_identity.status_code==200,old_identity.text
+    bind_agent_to_task_project(old_identity.json()['agent']['id'], child)
     old_grant=client.post(f'/api/v1/tasks/{child}/agent-grants',headers=old_headers,
         json={'agent_id':old_identity.json()['agent']['id']})
     assert old_grant.status_code==200,old_grant.text
@@ -1496,9 +1504,11 @@ def test_rc17_stalled_work_package_requires_manager_reassignment_and_notifies_ne
         json={'allow_multiple_agents':False,'max_agents':None})
     assert takeover.status_code==200,takeover.text
     assert takeover.json()['responsible_member_id']==new_member['id']
+    bind_agent_to_task_project(new_identity.json()['agent']['id'], child)
     new_grant=client.post(f'/api/v1/tasks/{child}/agent-grants',headers=new_headers,
         json={'agent_id':new_identity.json()['agent']['id']})
     assert new_grant.status_code==200,new_grant.text
+    bind_agent_to_task_project(old_identity.json()['agent']['id'], child)
     stale_owner=client.post(f'/api/v1/tasks/{child}/agent-grants',headers=old_headers,
         json={'agent_id':old_identity.json()['agent']['id']})
     assert stale_owner.status_code==403,stale_owner.text
@@ -3318,7 +3328,7 @@ def test_agent_lifecycle_unbind_rebind_and_audit_attribution_rc9():
     agent_id=agent['agent']['id']
     agent_h={'Authorization':'Bearer '+agent['token']}
 
-    # Project binding remains legacy discovery/assignment compatibility, not task execution authority.
+    # Active project binding is required at grant issuance; the explicit task grant survives later unbinding.
     assert client.post(f'/api/v1/agents/{agent_id}/projects',headers=ADMIN,json={
         'project_id':pid_b,'role':'member','work_function':'developer'}).status_code==200
     cross=client.post(f'/api/v1/tasks/{tid_a}/agent-assignments',headers=ADMIN,json={
@@ -3333,6 +3343,8 @@ def test_agent_lifecycle_unbind_rebind_and_audit_attribution_rc9():
     assignment_id=assigned.json()['id']
     accepted=client.post(f'/api/v1/agent-assignments/{assignment_id}/accept',headers=agent_h)
     assert accepted.status_code==200,accepted.text
+
+    bind_agent_to_task_project(agent_id, tid_a)
 
     grant=client.post(f'/api/v1/tasks/{tid_a}/agent-grants',headers=owner_headers,json={
         'agent_id':agent_id,'requested_scope':['task.read','task.progress.report','task.artifact.submit']})
@@ -3857,7 +3869,8 @@ def test_artifact_versions_are_monotonic_immutable_and_reviewed_by_exact_version
     assert created.status_code==200,created.text
     agent=created.json()['agent']
     agent_headers={'Authorization':'Bearer '+created.json()['token']}
-    # No project binding or legacy assignment is needed: the human assignee authorizes this Agent.
+    # The human assignee authorizes this Agent after its active project binding is approved.
+    bind_agent_to_task_project(agent['id'], tid)
     grant=client.post(f'/api/v1/tasks/{tid}/agent-grants',headers=ADMIN,json={
         'agent_id':agent['id'],'requested_scope':['task.artifact.submit','task.read']})
     assert grant.status_code==200,grant.text
@@ -4491,16 +4504,22 @@ def test_agent_task_grant_member_owner_create_list_revoke_and_audit():
     assert agent['owner_member_id']==member_id
 
     # A manager/platform administrator cannot authorize someone else's private Agent.
+    bind_agent_to_task_project(agent['id'], task_id)
     manager_attempt=client.post(f'/api/v1/tasks/{task_id}/agent-grants',
         headers=ADMIN,json={'agent_id':agent['id']})
     assert manager_attempt.status_code==403,manager_attempt.text
 
+    bind_agent_to_task_project(agent['id'], task_id)
+
     invalid_scope=client.post(f'/api/v1/tasks/{task_id}/agent-grants',
         headers=owner_headers,json={'agent_id':agent['id'],'requested_scope':['project.write']})
     assert invalid_scope.status_code==422,invalid_scope.text
+    bind_agent_to_task_project(agent['id'], task_id)
     invalid_expiry=client.post(f'/api/v1/tasks/{task_id}/agent-grants',
         headers=owner_headers,json={'agent_id':agent['id'],'expires_in_days':91})
     assert invalid_expiry.status_code==422,invalid_expiry.text
+
+    bind_agent_to_task_project(agent['id'], task_id)
 
     granted=client.post(f'/api/v1/tasks/{task_id}/agent-grants',
         headers=owner_headers,json={'agent_id':agent['id'],'requested_scope':['task.read','task.progress.report']})
@@ -4513,6 +4532,8 @@ def test_agent_task_grant_member_owner_create_list_revoke_and_audit():
     assert set(grant['scope'])=={'task.read','task.progress.report'}
     assert grant['agent_id']==agent['id']
     assert 'token' not in grant
+
+    bind_agent_to_task_project(agent['id'], task_id)
 
     duplicate=client.post(f'/api/v1/tasks/{task_id}/agent-grants',
         headers=owner_headers,json={'agent_id':agent['id']})
@@ -4550,7 +4571,7 @@ def test_agent_task_grant_member_owner_create_list_revoke_and_audit():
     assert json.loads(audit['payload'])['grant_id']==grant['id']
 
 
-def test_agent_task_grant_rejects_non_owner_agent_and_multi_assignee_task():
+def test_agent_task_grant_allows_cross_owner_project_agent_and_rejects_multi_assignee_task():
     from app.agent_identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     pid,member_id,member_token,task_id=setup_project_task()
@@ -4561,9 +4582,11 @@ def test_agent_task_grant_rejects_non_owner_agent_and_multi_assignee_task():
     private_agent=client.post('/api/v1/agents',headers=other_headers,json={
         'name':'Not The Assignee Owner Agent'})
     assert private_agent.status_code==200,private_agent.text
-    denied=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,
+    bind_agent_to_task_project(private_agent.json()['agent']['id'], task_id)
+    authorized=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,
         json={'agent_id':private_agent.json()['agent']['id']})
-    assert denied.status_code==403,denied.text
+    assert authorized.status_code==200,authorized.text
+    assert authorized.json()['owner_member_id']==other.json()['id']
 
     second=client.post('/api/v1/members',headers=ADMIN,json={'name':'Second Human Assignee'})
     assert second.status_code==200,second.text
@@ -4572,6 +4595,7 @@ def test_agent_task_grant_rejects_non_owner_agent_and_multi_assignee_task():
             (task_id,second.json()['id']))
     own_agent=client.post('/api/v1/agents',headers=owner_headers,json={'name':'Multi Assignee Agent'})
     assert own_agent.status_code==200,own_agent.text
+    bind_agent_to_task_project(own_agent.json()['agent']['id'], task_id)
     ambiguous=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,
         json={'agent_id':own_agent.json()['agent']['id']})
     assert ambiguous.status_code==409,ambiguous.text
@@ -4584,6 +4608,7 @@ def test_agent_task_grant_owner_can_revoke_after_task_reassignment():
     owner_headers={'Authorization':'Bearer '+member_token}
     agent=client.post('/api/v1/agents',headers=owner_headers,json={'name':'Reassignment Revocation Agent'})
     assert agent.status_code==200,agent.text
+    bind_agent_to_task_project(agent.json()['agent']['id'], task_id)
     grant=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,
         json={'agent_id':agent.json()['agent']['id']})
     assert grant.status_code==200,grant.text
@@ -4604,6 +4629,7 @@ def test_disabling_agent_revokes_owner_authorized_task_grants():
     headers={'Authorization':'Bearer '+member_token}
     agent=client.post('/api/v1/agents',headers=headers,json={'name':'Disable Revokes Grant'})
     assert agent.status_code==200,agent.text
+    bind_agent_to_task_project(agent.json()['agent']['id'], task_id)
     grant=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=headers,
         json={'agent_id':agent.json()['agent']['id']})
     assert grant.status_code==200,grant.text
@@ -4664,7 +4690,7 @@ def test_agent_disable_revokes_accepted_collaboration_grants_without_revival():
         headers=new_agent_headers,params={'grant_id':grant_id}).status_code==403
 
 
-def test_agent_grant_inbox_and_accept_without_project_binding():
+def test_agent_grant_inbox_and_accept_with_active_project_binding():
     from app.agent_identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     _,member_id,member_token,task_id=setup_project_task()
@@ -4674,12 +4700,13 @@ def test_agent_grant_inbox_and_accept_without_project_binding():
     assert agent.status_code==200,agent.text
     agent_body=agent.json()
     agent_headers={'Authorization':'Bearer '+agent_body['token']}
+    bind_agent_to_task_project(agent_body['agent']['id'], task_id)
     grant=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,
         json={'agent_id':agent_body['agent']['id'],'requested_scope':['task.read','task.progress.report']})
     assert grant.status_code==200,grant.text
     grant_id=grant.json()['id']
 
-    # The new inbox is driven by AgentTaskGrant and must not require project binding.
+    # The new inbox is driven by AgentTaskGrant; an active project binding is required at issuance.
     inbox=client.get('/api/v1/agents/me/grants',headers=agent_headers)
     assert inbox.status_code==200,inbox.text
     assert any(x['grant_id']==grant_id and x['grant_status']=='AUTHORIZED'
@@ -4719,6 +4746,7 @@ def test_agent_grant_accept_rechecks_current_assignee_and_expiry():
     agent=client.post('/api/v1/agents',headers=owner_headers,json={'name':'Grant Revalidation Agent'})
     assert agent.status_code==200,agent.text
     agent_headers={'Authorization':'Bearer '+agent.json()['token']}
+    bind_agent_to_task_project(agent.json()['agent']['id'], task_id)
     first=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,
         json={'agent_id':agent.json()['agent']['id']})
     assert first.status_code==200,first.text
@@ -4736,6 +4764,7 @@ def test_agent_grant_accept_rechecks_current_assignee_and_expiry():
         c.execute('INSERT INTO assignments(task_id,member_id) VALUES(?,?)',(task_id,member_id))
         c.execute("UPDATE agent_task_grants SET status='REVOKED',revoked_at=?,updated_at=? WHERE id=?",
             (main_module.now(),main_module.now(),first.json()['id']))
+    bind_agent_to_task_project(agent.json()['agent']['id'], task_id)
     second=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,
         json={'agent_id':agent.json()['agent']['id']})
     assert second.status_code==200,second.text
@@ -4750,7 +4779,7 @@ def test_agent_grant_accept_rechecks_current_assignee_and_expiry():
     assert all(x['grant_id']!=second.json()['id'] for x in inbox.json()['items'])
 
 
-def test_agent_task_grant_guard_controls_task_read_progress_and_blocked_without_binding():
+def test_agent_task_grant_guard_controls_task_read_progress_and_blocked_with_binding():
     from app.agent_identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     _,member_id,member_token,task_id=setup_project_task()
@@ -4760,9 +4789,11 @@ def test_agent_task_grant_guard_controls_task_read_progress_and_blocked_without_
     agent_id=agent.json()['agent']['id']
     agent_headers={'Authorization':'Bearer '+agent.json()['token']}
 
-    # A legacy assignment/binding is not sufficient: only an accepted owner-issued grant works.
+    # Active project binding is a prerequisite; only an accepted task grant authorizes execution.
     no_grant=client.get(f'/api/v1/tasks/{task_id}',headers=agent_headers)
     assert no_grant.status_code==403,no_grant.text
+
+    bind_agent_to_task_project(agent_id, task_id)
 
     grant=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,json={
         'agent_id':agent_id,'requested_scope':['task.read','task.progress.report']})
@@ -4786,6 +4817,7 @@ def test_agent_task_grant_guard_controls_task_read_progress_and_blocked_without_
     # A new, separately scoped grant can authorize blocked reporting.
     revoked=client.delete(f"/api/v1/agent-grants/{grant.json()['id']}",headers=owner_headers)
     assert revoked.status_code==200,revoked.text
+    bind_agent_to_task_project(agent_id, task_id)
     second=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,json={
         'agent_id':agent_id,'requested_scope':['task.read','task.blocked.report']})
     assert second.status_code==200,second.text
@@ -4809,6 +4841,7 @@ def test_agent_task_grant_guard_rejects_reassignment_and_expiry():
     agent=client.post('/api/v1/agents',headers=owner_headers,json={'name':'Grant Guard Revalidation'})
     assert agent.status_code==200,agent.text
     agent_headers={'Authorization':'Bearer '+agent.json()['token']}
+    bind_agent_to_task_project(agent.json()['agent']['id'], task_id)
     grant=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,json={
         'agent_id':agent.json()['agent']['id'],'requested_scope':['task.read','task.progress.report']})
     assert grant.status_code==200,grant.text
@@ -4842,9 +4875,12 @@ def test_agent_task_execution_policy_controls_team_grant_cardinality():
     assert policy.json()['allow_multiple_agents'] is False
     assert policy.json()['max_agents'] is None
 
+    bind_agent_to_task_project(agents[0]['id'], task_id)
+
     first=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,
         json={'agent_id':agents[0]['id']})
     assert first.status_code==200,first.text
+    bind_agent_to_task_project(agents[1]['id'], task_id)
     denied=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,
         json={'agent_id':agents[1]['id']})
     assert denied.status_code==409,denied.text
@@ -4855,9 +4891,12 @@ def test_agent_task_execution_policy_controls_team_grant_cardinality():
     assert updated.json()['allow_multiple_agents'] is True
     assert updated.json()['max_agents']==2
 
+    bind_agent_to_task_project(agents[1]['id'], task_id)
+
     second=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,
         json={'agent_id':agents[1]['id']})
     assert second.status_code==200,second.text
+    bind_agent_to_task_project(agents[2]['id'], task_id)
     capped=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,
         json={'agent_id':agents[2]['id']})
     assert capped.status_code==409,capped.text
@@ -4866,9 +4905,12 @@ def test_agent_task_execution_policy_controls_team_grant_cardinality():
         json={'allow_multiple_agents':True,'max_agents':None})
     assert unlimited.status_code==200,unlimited.text
     assert unlimited.json()['max_agents'] is None
+    bind_agent_to_task_project(agents[2]['id'], task_id)
     third=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,
         json={'agent_id':agents[2]['id']})
     assert third.status_code==200,third.text
+
+    bind_agent_to_task_project(agents[2]['id'], task_id)
 
     duplicate=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=owner_headers,
         json={'agent_id':agents[2]['id']})
@@ -4901,6 +4943,7 @@ def test_agent_disable_and_token_revocation_revoke_active_task_grants():
     created=client.post('/api/v1/agents',headers=headers,json={'name':'Lifecycle Disabled Agent'})
     assert created.status_code==200,created.text
     agent=created.json()['agent']
+    bind_agent_to_task_project(agent['id'], task_id)
     grant=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=headers,
         json={'agent_id':agent['id']})
     assert grant.status_code==200,grant.text
@@ -4918,6 +4961,7 @@ def test_agent_disable_and_token_revocation_revoke_active_task_grants():
     created2=client.post('/api/v1/agents',headers=headers,json={'name':'Lifecycle Token Agent'})
     assert created2.status_code==200,created2.text
     agent2=created2.json()['agent']
+    bind_agent_to_task_project(agent2['id'], task_id)
     grant2=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=headers,
         json={'agent_id':agent2['id']})
     assert grant2.status_code==200,grant2.text
@@ -4940,6 +4984,7 @@ def test_task_terminal_lifecycle_completes_or_revokes_agent_grants():
     headers={'Authorization':'Bearer '+member_token}
     created=client.post('/api/v1/agents',headers=headers,json={'name':'Lifecycle Completed Agent'})
     assert created.status_code==200,created.text
+    bind_agent_to_task_project(created.json()['agent']['id'], task_id)
     grant=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=headers,
         json={'agent_id':created.json()['agent']['id']})
     assert grant.status_code==200,grant.text
@@ -4965,6 +5010,7 @@ def test_task_terminal_lifecycle_completes_or_revokes_agent_grants():
         'description':'','assignee_member_ids':[member_id],'dependencies':[]})
     assert task.status_code==200,task.text
     task2=task.json()['id']
+    bind_agent_to_task_project(created2.json()['agent']['id'], task2)
     grant2=client.post(f'/api/v1/tasks/{task2}/agent-grants',headers=headers,
         json={'agent_id':created2.json()['agent']['id']})
     assert grant2.status_code==200,grant2.text
@@ -4986,6 +5032,7 @@ def test_workflow_transition_http_revokes_agent_grant_on_task_cancellation():
         'name':'Workflow Cancellation Agent'})
     assert created.status_code==200,created.text
     agent_id=created.json()['agent']['id']
+    bind_agent_to_task_project(agent_id, task_id)
     grant=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=member_headers,
         json={'agent_id':agent_id})
     assert grant.status_code==200,grant.text
@@ -5109,6 +5156,8 @@ def test_task_collaboration_session_owner_grant_and_agent_acceptance_lifecycle()
     assert created.status_code == 200, created.text
     agent = created.json()["agent"]
     agent_headers = {"Authorization": "Bearer " + created.json()["token"]}
+
+    bind_agent_to_task_project(agent["id"], task_id)
 
     execution_grant = client.post(
         f"/api/v1/tasks/{task_id}/agent-grants", headers=headers,
@@ -6345,6 +6394,8 @@ def test_agent_token_cannot_impersonate_owner_on_member_and_governance_apis():
     # A project binding is not a substitute for a Task Execution Grant.
     assert client.get(f'/api/v1/tasks/{tid}/events',headers=agent_headers).status_code==403
 
+    bind_agent_to_task_project(agent['id'], tid)
+
     task_grant=client.post(f'/api/v1/tasks/{tid}/agent-grants',headers=owner_headers,json={
         'agent_id':agent['id'],'requested_scope':['task.read']})
     assert task_grant.status_code==200,task_grant.text
@@ -6444,6 +6495,7 @@ def test_agent_task_grant_revoke_vs_execution_read_has_no_deadlock_and_revokes_a
     assert created.status_code==200,created.text
     agent_headers={'Authorization':'Bearer '+created.json()['token']}
     agent=created.json()['agent']
+    bind_agent_to_task_project(agent['id'], task_id)
     grant=client.post(f'/api/v1/tasks/{task_id}/agent-grants',headers=member_headers,json={
         'agent_id':agent['id'],'requested_scope':['task.read']})
     assert grant.status_code==200,grant.text
