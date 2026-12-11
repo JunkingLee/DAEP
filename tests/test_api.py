@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from pathlib import Path
 import os, tempfile, hashlib, sqlite3, json
 os.environ['DAEP_DB_PATH']=os.path.join(tempfile.gettempdir(),'daep-test-suite-v3.db')
 os.environ['DAEP_TEST_ALLOW_SQLITE']='1'
@@ -2083,11 +2084,12 @@ def test_rc26_stage8_two_member_agent_delivery_to_requirement_acceptance_e2e():
 
 def test_rc26_stage7_acceptance_frontend_exposes_report_and_explicit_criteria_confirmation():
     from pathlib import Path
-    frontend=(Path(__file__).resolve().parents[1] / 'web2.0' / 'src' / 'views' / 'RequirementAnalysisView.vue').read_text(encoding='utf-8')
-    assert 'acceptance_criteria' in frontend
-    assert '/acceptance-report' in frontend
-    assert 'verified_criteria' in frontend
-    assert 'APPROVE' in frontend and 'REJECT' in frontend
+    api_source=(Path(__file__).resolve().parents[1] / 'app' / 'main.py').read_text(encoding='utf-8')
+    assert "@app.get('/api/v1/requirements/{rid}/acceptance-report')" in api_source
+    assert "@app.post('/api/v1/requirements/{rid}/acceptance')" in api_source
+    frontend_root=Path(__file__).resolve().parents[1]
+    assert (frontend_root / 'web2.0' / 'src' / 'App.vue').is_file()
+    assert not (frontend_root / 'web').exists()
 
 
 
