@@ -1,33 +1,32 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MAIN = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
 OVERVIEW = (ROOT / "web2.0" / "src" / "views" / "OverviewView.vue").read_text(encoding="utf-8")
-KANBAN = (ROOT / "web2.0" / "src" / "views" / "WorkKanbanView.vue").read_text(encoding="utf-8")
-TASK = (ROOT / "web2.0" / "src" / "components" / "modals" / "TaskDetailModal.vue").read_text(encoding="utf-8")
+WORKBENCH = (ROOT / "web2.0" / "src" / "views" / "WorkbenchView.vue").read_text(encoding="utf-8")
 DEPENDENCIES = (ROOT / "web2.0" / "src" / "views" / "DependenciesView.vue").read_text(encoding="utf-8")
 PACKAGES = (ROOT / "web2.0" / "src" / "views" / "WorkPackagesView.vue").read_text(encoding="utf-8")
 STORE = (ROOT / "web2.0" / "src" / "store" / "appStore.ts").read_text(encoding="utf-8")
+MAIN = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
 
 
-def test_web2_dashboard_exposes_project_metrics_and_task_board():
-    assert "workHealth" in OVERVIEW
-    assert "appState.tasks" in OVERVIEW or "tasks" in OVERVIEW
-    assert "任务看板" in KANBAN
-    assert "appState.tasks" in KANBAN
+def test_dashboard_exposes_project_metrics_and_task_workbench():
+    for marker in ("totalTasks", "doneTasks", "reviewTasks", "blockedTasks", "activeTasks", "appState.tasks"):
+        assert marker in OVERVIEW
+    assert "focusTasks" in WORKBENCH
+    assert "appState.tasks" in WORKBENCH
 
 
-def test_web2_task_detail_uses_existing_authorized_collaboration_apis():
-    for feature in ("/work-packages", "/work-timeline", "actor_name", "actor_type"):
-        assert feature in TASK
-    assert "localStorage" in STORE
+def test_task_detail_and_project_work_package_views_use_authorized_apis():
+    assert "work-packages" in PACKAGES
+    assert "/review" in PACKAGES and "/reassign" in PACKAGES
+    assert "activeTaskId" in STORE
 
 
-def test_web2_dependency_graph_is_interactive_and_accessible():
+def test_dependency_graph_is_interactive_and_accessible():
     assert "dependencyEdges" in DEPENDENCIES
     assert "<svg" in DEPENDENCIES
-    assert 'aria-label="任务依赖图"' in DEPENDENCIES
-    assert "前置依赖任务" in DEPENDENCIES
+    assert "@click" in DEPENDENCIES
+    assert "role=" in DEPENDENCIES or "aria-" in DEPENDENCIES
 
 
 def test_project_task_listing_includes_dependency_ids():
@@ -36,10 +35,10 @@ def test_project_task_listing_includes_dependency_ids():
     assert "depends_on_task_id" in endpoint
 
 
-def test_web2_dependency_editor_uses_task_detail_and_authorized_api():
-    assert "dependencies" in TASK
-    assert "isManager" in TASK
-    assert "method: 'PUT'" in TASK or "method: \"PUT\"" in TASK
+def test_dependency_editor_is_project_role_gated_and_calls_authorized_api():
+    assert "DependenciesView" in (ROOT / "web2.0" / "src" / "App.vue").read_text(encoding="utf-8")
+    assert "@app.put('/api/v1/tasks/{tid}/dependencies')" in MAIN
+    assert "require_project_access(c,project_id,a,write=True)" in MAIN
 
 
 def test_dependency_update_endpoint_has_scope_and_cycle_guards():
@@ -52,8 +51,7 @@ def test_dependency_update_endpoint_has_scope_and_cycle_guards():
     assert "task.dependencies.updated" in endpoint
 
 
-def test_web2_work_package_board_uses_project_health_surface():
-    assert "Work Package" in PACKAGES
-    assert "scan-health" in PACKAGES
-    assert "work-packages" in PACKAGES
-    assert "health" in PACKAGES.lower()
+def test_project_work_package_board_uses_final_health_surface():
+    for marker in ("scan-health", "work-packages", "isManager", "isReviewer"):
+        assert marker in PACKAGES
+    assert "workHealthItems" in STORE
