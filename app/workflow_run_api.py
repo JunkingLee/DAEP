@@ -131,6 +131,8 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                               body: HumanStepExecutionIn, authorization: str = Header(None)):
         with conn() as c:
             current, tenant_id = project_context(c, project_id, authorization)
+            if str(body.actor_member_id) != str(current["id"]):
+                raise HTTPException(403, "Human Step actor must be the authenticated member")
             try:
                 result = create_human_execution(c, tenant_id=tenant_id, workflow_run_id=run_id,
                     step_instance_id=step_instance_id, actor_member_id=current["id"],
@@ -146,6 +148,15 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                                authorization: str = Header(None)):
         with conn() as c:
             current, tenant_id = project_context(c, project_id, authorization)
+            ownership = c.execute(
+                """SELECT e.id
+                   FROM workflow_human_step_executions e
+                   JOIN workflow_runs wr ON wr.id=e.workflow_run_id AND wr.tenant_id=e.tenant_id
+                   WHERE e.tenant_id=? AND e.id=? AND e.workflow_run_id=? AND wr.project_id=?""",
+                (tenant_id, execution_id, run_id, project_id),
+            ).fetchone()
+            if not ownership:
+                raise HTTPException(404, "Human Step execution not found in Workflow Run")
             try:
                 result = complete_human_execution(c, tenant_id=tenant_id, execution_id=execution_id,
                     actor_member_id=current["id"], timestamp=now())
@@ -215,14 +226,29 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             if not run:
                 raise HTTPException(404, "Workflow Run not found")
             artifact = c.execute(
-                """SELECT a.id,e.workflow_run_id,e.step_instance_id
+                """SELECT a.id,e.workflow_run_id,e.step_instance_id,
+                          e.project_id,e.task_id
                    FROM workflow_agent_execution_artifacts a
                    JOIN workflow_agent_executions e ON e.id=a.execution_id
-                   WHERE a.tenant_id=? AND a.id=? AND e.workflow_run_id=?""",
-                (tenant_id, body.artifact_id, run_id),
+                   WHERE a.tenant_id=? AND a.id=? AND e.workflow_run_id=?
+                     AND e.project_id=?""",
+                (tenant_id, body.artifact_id, run_id, project_id),
             ).fetchone()
             if not artifact:
                 raise HTTPException(404, "Artifact not found in Workflow Run")
+            revision = c.execute(
+                """SELECT ar.id,ar.artifact_id,ar.execution_id,ar.step_instance_id
+                   FROM workflow_artifact_revisions ar
+                   JOIN workflow_agent_execution_artifacts a
+                     ON a.id=ar.artifact_id AND a.tenant_id=ar.tenant_id
+                   JOIN workflow_agent_executions e
+                     ON e.id=ar.execution_id AND e.tenant_id=ar.tenant_id
+                   WHERE ar.tenant_id=? AND ar.id=? AND ar.artifact_id=?
+                     AND e.workflow_run_id=? AND e.project_id=?""",
+                (tenant_id, body.artifact_revision_id, body.artifact_id, run_id, project_id),
+            ).fetchone()
+            if not revision:
+                raise HTTPException(404, "Artifact revision not found in Workflow Run")
             try:
                 result = record_agent_artifact_review(
                     c, tenant_id=tenant_id, artifact_revision_id=body.artifact_revision_id,
