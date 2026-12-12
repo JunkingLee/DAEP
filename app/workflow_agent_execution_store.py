@@ -24,18 +24,51 @@ def _event(c, execution_id: str, tenant_id: str, event_type: str,
     )
 
 
+def _resolve_step_instance_for_execution(c, plan) -> str | None:
+    """Bind a new Agent Execution to the active runtime Step Instance.
+
+    Retry executions keep the same Step Instance. A newly created execution is
+    otherwise bound to the active Step Instance for the run/stage.
+    """
+    explicit = getattr(plan, "step_instance_id", None)
+    if explicit:
+        row = c.execute(
+            """SELECT id,workflow_run_id,step_key,status
+               FROM workflow_step_instances
+               WHERE tenant_id=? AND id=?""",
+            (plan.tenant_id, explicit),
+        ).fetchone()
+        if not row:
+            raise LookupError("step instance not found")
+        if str(row["workflow_run_id"]) != str(plan.workflow_run_id):
+            raise ValueError("Step Instance does not belong to Workflow Run")
+        return row["id"]
+
+    row = c.execute(
+        """SELECT id FROM workflow_step_instances
+           WHERE tenant_id=? AND workflow_run_id=? AND step_key=?
+             AND status IN ('PENDING','READY','RUNNING')
+           ORDER BY CASE status WHEN 'RUNNING' THEN 0 WHEN 'READY' THEN 1 ELSE 2 END,
+                    updated_at DESC,id DESC
+           LIMIT 1""",
+        (plan.tenant_id, plan.workflow_run_id, plan.stage_key),
+    ).fetchone()
+    return row["id"] if row else None
+
+
 def create_or_get_execution(c, plan, timestamp: str) -> tuple[dict[str, Any], bool]:
     """Atomically create one PLANNED record per tenant/idempotency key."""
     execution_id = f"wfaexec_{uuid.uuid4().hex}"
+    step_instance_id = _resolve_step_instance_for_execution(c, plan)
     insert_cursor = c.execute(
         """INSERT INTO workflow_agent_executions
-           (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
+           (id,tenant_id,project_id,task_id,workflow_run_id,step_instance_id,stage_key,profile_key,
             initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
             retry_delay_seconds,result_json,created_at,updated_at)
-           VALUES(?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?)
+           VALUES(?,?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?)
            ON CONFLICT (tenant_id, idempotency_key) DO NOTHING""",
         (execution_id, plan.tenant_id, plan.project_id, plan.task_id,
-         plan.workflow_run_id, plan.stage_key, plan.profile_key,
+         plan.workflow_run_id, step_instance_id, plan.stage_key, plan.profile_key,
          plan.initiated_by_member_id, plan.idempotency_key, plan.timeout_seconds,
          plan.max_retries, plan.retry_delay_seconds, timestamp, timestamp),
     )
@@ -51,7 +84,8 @@ def create_or_get_execution(c, plan, timestamp: str) -> tuple[dict[str, Any], bo
         _event(c, row["id"], plan.tenant_id, "workflow.agent_execution.planned",
                plan.initiated_by_member_id,
                {"project_id": plan.project_id, "task_id": plan.task_id,
-                "workflow_run_id": plan.workflow_run_id, "stage_key": plan.stage_key,
+                "workflow_run_id": plan.workflow_run_id, "step_instance_id": step_instance_id,
+                "stage_key": plan.stage_key,
                 "profile_key": plan.profile_key, "status": "PLANNED"}, timestamp)
     return dict(row), created
 
@@ -342,14 +376,14 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
             ).isoformat()
             inserted = c.execute(
                 """INSERT INTO workflow_agent_executions
-                   (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
+                   (id,tenant_id,project_id,task_id,workflow_run_id,step_instance_id,stage_key,profile_key,
                     initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
                     retry_delay_seconds,result_json,attempt_count,retry_of_execution_id,
                     available_at,created_at,updated_at)
-                   VALUES(?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?,?,?,?)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?,?,?,?)
                    ON CONFLICT (tenant_id, idempotency_key) DO NOTHING""",
                 (retry_id,tenant_id,source["project_id"],source["task_id"],
-                 source["workflow_run_id"],source["stage_key"],source["profile_key"],
+                 source["workflow_run_id"],source.get("step_instance_id"),source["stage_key"],source["profile_key"],
                  source["initiated_by_member_id"],retry_key,source["timeout_seconds"],
                  source["max_retries"],source["retry_delay_seconds"],source["attempt_count"],
                  execution_id,available_at,timestamp,timestamp),
