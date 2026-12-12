@@ -11,7 +11,7 @@ import {
 } from '../api';
 import StatusTag from '../components/StatusTag.vue';
 // 指定项目成员
-WorkflowCanvasEditor from '../components/WorkflowCanvasEditor.vue';
+import WorkflowCanvasEditor from '../components/WorkflowCanvasEditor.vue';
 import {
   api,
   appState,
