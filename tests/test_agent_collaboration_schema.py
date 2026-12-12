@@ -21,7 +21,7 @@ def test_agent_team_collaboration_initial_schema_contract():
         tables = {
             row["name"]
             for row in c.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
+                "SELECT tablename AS name FROM pg_tables WHERE schemaname='public'"
             ).fetchall()
         }
         assert expected_tables <= tables
@@ -110,7 +110,7 @@ def test_team_policy_accepts_unbounded_agent_count_in_initial_schema():
                    id,tenant_id,project_id,task_id,responsible_member_id,
                    allow_multiple_agents,max_agents,collaboration_mode,
                    policy_version,created_at,updated_at
-               ) VALUES(?,?,?,?,?,1,NULL,'TEAM',1,?,?)""",
+               ) VALUES(?,?,?,?,?,TRUE,NULL,'TEAM',1,?,?)""",
             ("schema-team-policy","tenant-default","schema-team-project",
              "schema-team-task","member-admin",
              "2026-11-24T00:00:00+00:00","2026-11-24T00:00:00+00:00"),
@@ -130,7 +130,7 @@ def test_team_policy_accepts_unbounded_agent_count_in_initial_schema():
                        allow_multiple_agents,max_agents,collaboration_mode,
                        policy_version,created_at,updated_at
                    ) VALUES('duplicate-policy','tenant-default','schema-team-project',
-                            'schema-team-task','member-admin',1,NULL,'TEAM',1,?,?)""",
+                            'schema-team-task','member-admin',TRUE,NULL,'TEAM',1,?,?)""",
                 ("2026-11-24T00:00:00+00:00","2026-11-24T00:00:00+00:00"),
             )
         except psycopg.errors.UniqueViolation:
@@ -196,7 +196,7 @@ def test_multiple_agent_grants_share_one_task_but_duplicate_agent_is_rejected():
                 ("2026-11-24T00:00:00+00:00","2026-11-24T00:00:00+00:00",
                  "2026-12-24T00:00:00+00:00"),
             )
-        except sqlite3.IntegrityError:
+        except psycopg.errors.UniqueViolation:
             pass
         else:
             raise AssertionError("The same Agent cannot hold duplicate active grants for one Task")
