@@ -11020,22 +11020,3 @@ from app.gitlab_evidence_api import register_gitlab_evidence_routes
 register_gitlab_evidence_routes(app, conn, actor, require_project_access, now, event, begin_serialized_write)
 
 
-@app.get('/{path:path}',include_in_schema=False)
-def web_app_spa(path: str):
-    # API namespaces must never fall through to the SPA document. Unknown API
-    # versions/endpoints should remain genuine 404 responses, not HTML 200s.
-    if (path == 'api' or path.startswith('api/')
-            or path == 'v2' or path.startswith('v2/')
-            or path == 'static' or path.startswith('static/')):
-        raise HTTPException(404,'Not found')
-    index=os.path.join(WEB2_DIST_DIR,'index.html')
-    if not os.path.isfile(index):
-        raise HTTPException(503,'Web application assets are not built')
-    requested=os.path.abspath(os.path.join(WEB2_DIST_DIR,path))
-    try:
-        inside_dist=os.path.commonpath([requested,os.path.abspath(WEB2_DIST_DIR)])==os.path.abspath(WEB2_DIST_DIR)
-    except ValueError:
-        inside_dist=False
-    if inside_dist and os.path.isfile(requested):
-        return FileResponse(requested)
-    return FileResponse(index)
