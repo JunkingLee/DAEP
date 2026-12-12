@@ -93,14 +93,11 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
     gates = []
     decisions = []
     execution_events = []
-    interventions = []
-
     if step_ids:
         marks = ",".join("?" for _ in step_ids)
         agent_rows = c.execute(
-            f"""SELECT e.*,a.name AS agent_name,a.owner_member_id
+            f"""SELECT e.*
                 FROM workflow_agent_executions e
-                LEFT JOIN agents a ON a.id=e.profile_key
                 WHERE e.tenant_id=? AND e.workflow_run_id=?
                   AND e.step_instance_id IN ({marks})
                 ORDER BY e.created_at,e.id""",
@@ -209,19 +206,6 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
                 "payload": _json(x["payload_json"], {}),
             } for x in event_rows]
 
-            # Intervention history is part of the existing execution infrastructure.
-            # Keep it optional so older deployed schemas can still serve the read model.
-            try:
-                intervention_rows = c.execute(
-                    f"""SELECT * FROM workflow_agent_execution_interventions
-                        WHERE tenant_id=? AND execution_id IN ({marks_e})
-                        ORDER BY created_at,id""",
-                    (tenant_id, *execution_ids),
-                ).fetchall()
-                interventions = [_dict(x) for x in intervention_rows]
-            except Exception:
-                interventions = []
-
     run_events = c.execute(
         """SELECT id,event_type,to_stage_key,stage_snapshot_json,created_at,sequence_no
            FROM workflow_run_events
@@ -254,7 +238,7 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
             "AGENT_EXECUTION", row["id"], row.get("created_at"),
             f"Agent Execution {row.get('stage_key') or row['id']}",
             row.get("status"), row.get("step_instance_id"),
-            {"agent_name": row.get("agent_name"), "profile_key": row.get("profile_key"),
+            {"profile_key": row.get("profile_key"),
              "worker_outcome": row.get("worker_outcome"),
              "retry_of_execution_id": row.get("retry_of_execution_id"),
              "attempt_count": row.get("attempt_count")},
@@ -346,7 +330,17 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
         "gates": gates,
         "gate_decisions": decisions,
         "execution_events": execution_events,
-        "interventions": interventions,
+        "interventions": [
+            {
+                "execution_id": row["id"],
+                "status": row.get("intervention_status"),
+                "acknowledged_at": row.get("intervention_acknowledged_at"),
+                "resolved_at": row.get("intervention_resolved_at"),
+                "resolution_note": row.get("intervention_resolution_note"),
+            }
+            for row in agent_executions
+            if row.get("intervention_status") and row.get("intervention_status") != "OPEN"
+        ],
         "timeline": timeline,
         "meta": {
             "model": "workflow-runtime-read-model-v1",
