@@ -433,6 +433,16 @@ def test_completed_step_opens_gate_and_approval_activates_configured_path():
                                decision="APPROVED", decided_by_member_id="admin", comment="ok",
                                idempotency_key=f"gate:{suffix}:approve", timestamp="2026-12-12T04:02:00+00:00")
         assert approved["decision"] == "APPROVED"
+        replay = decide_gate(
+            db, tenant_id=run["tenant_id"], gate_instance_id=gate["id"],
+            decision="APPROVED", decided_by_member_id="admin", comment="ok",
+            idempotency_key=f"gate:{suffix}:approve", timestamp="2026-12-12T04:03:00+00:00")
+        assert replay["id"] == approved["id"]
+        decision_count = db.execute(
+            "SELECT COUNT(*) AS n FROM workflow_gate_decisions WHERE tenant_id=? AND gate_instance_id=?",
+            (run["tenant_id"], gate["id"]),
+        ).fetchone()
+        assert decision_count["n"] == 1
         next_step = db.execute(
             "SELECT step_key,status FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? AND step_key=?",
             (run["tenant_id"], run["id"], "PASS_"+suffix),
