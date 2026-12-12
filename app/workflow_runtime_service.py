@@ -273,16 +273,6 @@ def _append_run_event(c, *, run: dict[str, Any], event_type: str, actor_member_i
 
 def _activate_next_step(c, *, tenant_id: str, workflow_run_id: str, source_step: dict[str, Any],
                         target_key: str, timestamp: str, rework: bool = False) -> dict[str, Any]:
-    existing = c.execute(
-        """SELECT * FROM workflow_run_events
-           WHERE tenant_id=? AND workflow_run_id=? AND event_type='BRANCH_SELECTED'
-             AND comment LIKE ? AND comment LIKE ?
-           ORDER BY sequence_no DESC LIMIT 1""",
-        (tenant_id, workflow_run_id, "idempotency:"+idempotency_key+"%",
-         "%step:"+step_instance_id+"%"),
-    ).fetchone()
-    if existing:
-        return {"idempotent": True, "event_id": existing["id"], "selected_next_key": selected_next_key}
     run = _workflow_run(c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, lock=True)
     nodes = _workflow_snapshot_nodes(run)
     target = nodes.get(str(target_key or "").strip().upper())
@@ -421,6 +411,16 @@ def select_next_branch(c, *, tenant_id: str, workflow_run_id: str,
     if target not in candidates:
         raise ValueError("selected branch is not configured for this Step")
     run = _workflow_run(c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, lock=True)
+    existing = c.execute(
+        """SELECT * FROM workflow_run_events
+           WHERE tenant_id=? AND workflow_run_id=? AND event_type='BRANCH_SELECTED'
+             AND comment LIKE ? AND comment LIKE ?
+           ORDER BY sequence_no DESC LIMIT 1""",
+        (tenant_id, workflow_run_id, "idempotency:"+idempotency_key+"%",
+         "%step:"+step_instance_id+"%"),
+    ).fetchone()
+    if existing:
+        return {"idempotent": True, "event_id": existing["id"], "selected_next_key": selected_next_key}
     nodes = _workflow_snapshot_nodes(run)
     if target not in nodes:
         raise ValueError("selected branch target is not in the Workflow Run snapshot")
