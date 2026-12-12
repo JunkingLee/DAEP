@@ -106,6 +106,18 @@ interface EngineeringEvidenceSnapshot {
 interface EngineeringEvidenceHistory {
   artifact_id:string; items:EngineeringEvidenceSnapshot[]; latest:EngineeringEvidenceSnapshot|null;
 }
+interface ExecutionCenterModel {
+  workflow_run:{id:string;status:string;current_stage_key:string;current_step_instance_id:string|null;task_title:string};
+  steps:Array<{id:string;step_key:string;status:string;attempt_no:number;started_at:string|null;updated_at:string;completed_at:string|null;rework:{is_rework:boolean;of_step_instance_id:string|null};definition:Record<string,any>}>;
+  agent_executions:Array<{id:string;step_instance_id:string|null;stage_key:string;profile_key:string;status:string;worker_outcome:string|null;retry_of_execution_id:string|null;attempt_count?:number;created_at:string}>;
+  human_executions:Array<{id:string;step_instance_id:string;actor_member_id:string;actor_name?:string|null;status:string;outcome:string|null;started_at:string;completed_at?:string|null}>;
+  artifacts:Array<{id:string;step_instance_id:string|null;title:string;artifact_type:string;review_status:string;uri:string;created_at:string}>;
+  artifact_revisions:Array<{id:string;artifact_id:string;step_instance_id:string|null;revision_number:number;uri:string;created_at:string}>;
+  agent_reviews:Array<{id:string;artifact_id:string;decision:string;reviewer_member_id:string;reviewer_name?:string|null;comment:string;created_at:string}>;
+  gates:Array<{id:string;step_instance_id:string|null;gate_key:string;status:string;opened_at:string;resolved_at:string|null}>;
+  gate_decisions:Array<{id:string;gate_instance_id:string;decision:string;decided_by_member_id:string;decided_by_name?:string|null;comment:string;created_at:string}>;
+  timeline:Array<{kind:string;id:string;at:string|null;title:string;status:string|null;step_instance_id:string|null;payload:Record<string,any>}>;
+}
 interface RunDetail extends RunItem {
   parent_run_id?:string|null; restart_reason?:string|null;
   child_runs?:Array<{id:string;status:'ACTIVE'|'COMPLETED'|'CANCELLED';current_stage_key:string;started_at:string;updated_at:string;completed_at:string|null;restart_reason:string|null}>;
@@ -269,6 +281,8 @@ const advancingWorkflow=ref(false);
 const selected=ref<RunDetail|null>(null);
 const sdlcTrace=ref<SdlcTrace|null>(null);
 const sdlcTraceLoading=ref(false);
+const executionCenter=ref<ExecutionCenterModel|null>(null);
+const executionCenterLoading=ref(false);
 const gitlabIntegration=ref<GitLabIntegrationState>({configured:false,enabled:false,token_configured:false,base_url:'https://gitlab.com/api/v4',gitlab_project_id:'',token_secret_ref:'DAEP_GITLAB_ACCESS_TOKEN'});
 const gitlabIntegrationLoading=ref(false);
 const savingGitlabIntegration=ref(false);
@@ -1065,14 +1079,16 @@ async function syncGitLabEvidence(artifactId:string){
 async function openRun(run:RunItem){
   const runId=run.id;
   loadingExecutions.value=true;
+  executionCenterLoading.value=true;
   try{
     sdlcTraceLoading.value=true;
-    const [detail,firstExecutions,decision,runAudit,trace]=await Promise.all([
+    const [detail,firstExecutions,decision,runAudit,trace,center]=await Promise.all([
       api<RunDetail>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}`),
       api<{items:AgentExecution[];total:number;has_more:boolean}>(`/api/v1/projects/${projectId.value}/workflow-agent-executions?workflow_run_id=${encodeURIComponent(runId)}&limit=100&offset=0`),
       api<Record<string,any>>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}/orchestration`),
       api<{items:AuditEvent[];total?:number}>(`/api/v1/projects/${projectId.value}/workflow-audit-events?workflow_run_id=${encodeURIComponent(runId)}&limit=100&offset=0`).catch(()=>({items:[],total:0})),
-      api<SdlcTrace>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}/trace`).catch(()=>null)
+      api<SdlcTrace>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}/trace`).catch(()=>null),
+      api<ExecutionCenterModel>(`/api/v1/projects/${projectId.value}/workflow-runs/${runId}/execution-center`).catch(()=>null)
     ]);
     const allExecutions=[...(firstExecutions.items||[])];
     let executionOffset=allExecutions.length;
@@ -1083,6 +1099,8 @@ async function openRun(run:RunItem){
       if(!page.has_more||!page.items?.length)break;
     }
     selected.value=detail;
+    executionCenter.value=center;
+    executionCenterLoading.value=false;
     sdlcTrace.value=trace;
     sdlcTraceLoading.value=false;
     engineeringEvidenceByArtifact.value={};
@@ -1157,7 +1175,7 @@ async function loadMoreExecutionEvents(executionId:string){
   }catch(e){showToast(e instanceof Error?e.message:'加载后续执行事件失败','error');}
   finally{loadingExecutionEvents.value={...loadingExecutionEvents.value,[executionId]:false};}
 }
-watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{restartReason.value='';restartIdempotencyKey.value='';selected.value=null;sdlcTrace.value=null;sdlcTraceLoading.value=false;selectedExecutions.value=[];taskHistoryExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
+watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{restartReason.value='';restartIdempotencyKey.value='';selected.value=null;executionCenter.value=null;executionCenterLoading.value=false;sdlcTrace.value=null;sdlcTraceLoading.value=false;selectedExecutions.value=[];taskHistoryExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
 let viewReady=false;
 let consumingExecutionTarget=false;
 async function consumeExecutionTarget(target:{runId:string;executionId:string}|null){
@@ -1791,6 +1809,34 @@ onMounted(async()=>{
             <p class="text-xs text-light-on-surface-variant mt-1">仅结束当前 Workflow Run，不会修改 Task 状态。终止原因将写入不可变执行轨迹。</p>
             <textarea v-model="terminationReason" rows="2" maxlength="1000" placeholder="填写终止原因（必填）" class="mt-3 w-full rounded-lg border border-light-outline-variant bg-transparent p-2 text-sm"></textarea>
             <div class="mt-2 flex justify-end"><button class="h-9 px-3 rounded bg-light-error text-white text-sm disabled:opacity-50" :disabled="terminating||!terminationReason.trim()" @click="terminateRun">{{terminating?'正在终止…':'确认终止 Run'}}</button></div>
+          </div>
+          <div class="mt-5 rounded-lg border border-light-outline-variant p-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div><h3 class="text-sm font-semibold">Workflow Runtime 执行中心</h3><p class="mt-1 text-[10px] text-light-on-surface-variant">Run → Step → Agent / Human → Artifact → Review → Gate → Rework</p></div>
+              <span class="text-[10px] text-light-on-surface-variant">{{executionCenterLoading?'加载中…':executionCenter?'统一运行模型':'暂无运行模型'}}</span>
+            </div>
+            <div v-if="executionCenter" class="mt-3 space-y-3">
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">当前 Step</p><p class="text-xs font-semibold">{{executionCenter.workflow_run.current_step_instance_id||'—'}}</p></div>
+                <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">Step 实例</p><p class="text-xs font-semibold">{{executionCenter.steps.length}}</p></div>
+                <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">Agent 执行</p><p class="text-xs font-semibold">{{executionCenter.agent_executions.length}}</p></div>
+                <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">Gate</p><p class="text-xs font-semibold">{{executionCenter.gates.length}}</p></div>
+              </div>
+              <div class="rounded-md bg-light-surface-container-low p-3">
+                <p class="text-[11px] font-semibold mb-2">Runtime 时间线</p>
+                <div v-if="executionCenter.timeline.length" class="space-y-2 max-h-80 overflow-auto">
+                  <div v-for="item in executionCenter.timeline" :key="item.kind+'-'+item.id" class="flex gap-2 text-[10px] border-l-2 border-light-outline-variant pl-3">
+                    <div class="min-w-0">
+                      <p class="font-medium">{{item.title}} <span v-if="item.status" class="text-light-primary">· {{item.status}}</span></p>
+                      <p class="text-light-on-surface-variant">{{item.at?formatTime(item.at):'—'}} · {{item.kind}}</p>
+                      <p v-if="item.payload.rework_of_step_instance_id" class="text-light-on-surface-variant">返工来源：{{item.payload.rework_of_step_instance_id}}</p>
+                      <p v-if="item.payload.reviewer_name||item.payload.decided_by_name||item.payload.actor_name" class="text-light-on-surface-variant">{{item.payload.reviewer_name||item.payload.decided_by_name||item.payload.actor_name}}</p>
+                    </div>
+                  </div>
+                </div>
+                <p v-else class="text-[10px] text-light-on-surface-variant">暂无 Runtime 时间线记录。</p>
+              </div>
+            </div>
           </div>
           <div class="mt-5 rounded-lg border border-light-outline-variant p-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
