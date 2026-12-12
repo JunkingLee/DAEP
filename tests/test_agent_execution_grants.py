@@ -824,3 +824,99 @@ def test_execution_grant_is_revoked_when_task_assignee_account_is_disabled():
     assert row["status"] == "REVOKED"
     assert row["revoke_reason"] == "Task assignee account disabled"
     assert row["revoked_by_member_id"]
+
+
+def test_agent_owner_can_review_own_artifacts_and_task_as_project_member():
+    from app.agent_identity import ensure_agent_schema
+    import app.main as main_module
+
+    ensure_agent_schema(main_module.conn)
+    project_id, developer_id, developer_token, task_id = setup_project_task()
+    developer_headers = {"Authorization": f"Bearer {developer_token}"}
+
+    owner = client.post("/api/v1/members", headers=ADMIN, json={
+        "name": "BA Agent Owner",
+    })
+    assert owner.status_code == 200, owner.text
+    owner_body = owner.json()
+    owner_headers = {"Authorization": f"Bearer {owner_body['token']}"}
+    joined = client.post(
+        f"/api/v1/projects/{project_id}/members",
+        headers=ADMIN,
+        json={"member_id": owner_body["id"], "role": "member"},
+    )
+    assert joined.status_code == 200, joined.text
+
+    created = client.post("/api/v1/agents", headers=owner_headers, json={
+        "name": "BA Owned Review Agent",
+        "description": "The owner is responsible for this Agent's output",
+    })
+    assert created.status_code == 200, created.text
+    agent_id = created.json()["agent"]["id"]
+    agent_headers = {"Authorization": f"Bearer {created.json()['token']}"}
+    bind_agent_to_task_project(agent_id, task_id)
+
+    grant = client.post(
+        f"/api/v1/tasks/{task_id}/agent-grants",
+        headers=developer_headers,
+        json={"agent_id": agent_id, "requested_scope": ["task.read", "task.artifact.submit"]},
+    )
+    assert grant.status_code == 200, grant.text
+    accepted = client.post(
+        f"/api/v1/agent-grants/{grant.json()['id']}/accept",
+        headers=agent_headers,
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    submitted = client.post(
+        f"/api/v1/tasks/{task_id}/artifacts",
+        headers=agent_headers,
+        json={
+            "artifact_type": "ANALYSIS_REPORT",
+            "uri": "https://example.invalid/ba-analysis.md",
+            "metadata": {"title": "BA analysis"},
+        },
+    )
+    assert submitted.status_code == 200, submitted.text
+    version_id = submitted.json()["artifact_version_id"]
+
+    # A different Agent owner who is only a project member must not inherit
+    # review rights for this Agent's artifact.
+    other = client.post("/api/v1/members", headers=ADMIN, json={
+        "name": "Unrelated Agent Owner",
+    })
+    assert other.status_code == 200, other.text
+    other_headers = {"Authorization": f"Bearer {other.json()['token']}"}
+    other_joined = client.post(
+        f"/api/v1/projects/{project_id}/members",
+        headers=ADMIN,
+        json={"member_id": other.json()["id"], "role": "member"},
+    )
+    assert other_joined.status_code == 200, other_joined.text
+    denied = client.post(
+        f"/api/v1/artifact-versions/{version_id}/review",
+        headers=other_headers,
+        json={"decision": "APPROVE", "comment": "Should not be authorized"},
+    )
+    assert denied.status_code == 403, denied.text
+
+    artifact_review = client.post(
+        f"/api/v1/artifact-versions/{version_id}/review",
+        headers=owner_headers,
+        json={"decision": "APPROVE", "comment": "Reviewed by Agent owner"},
+    )
+    assert artifact_review.status_code == 200, artifact_review.text
+    assert artifact_review.json()["authorization_source"] == "AGENT_OWNER"
+
+    with main_module.conn() as db:
+        db.execute(
+            "UPDATE tasks SET status='REVIEW',progress=100 WHERE id=?",
+            (task_id,),
+        )
+    task_review = client.post(
+        f"/api/v1/tasks/{task_id}/review",
+        headers=owner_headers,
+        json={"decision": "REJECT", "comment": "Owner can perform task acceptance review"},
+    )
+    assert task_review.status_code == 200, task_review.text
+    assert task_review.json()["authorization_source"] == "AGENT_OWNER"
