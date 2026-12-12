@@ -1,4 +1,4 @@
-import sqlite3
+import psycopg
 
 import app.main as main_module
 from app.agent_identity import ensure_agent_schema
@@ -133,7 +133,7 @@ def test_team_policy_accepts_unbounded_agent_count_in_initial_schema():
                             'schema-team-task','member-admin',1,NULL,'TEAM',1,?,?)""",
                 ("2026-11-24T00:00:00+00:00","2026-11-24T00:00:00+00:00"),
             )
-        except sqlite3.IntegrityError:
+        except psycopg.errors.UniqueViolation:
             pass
         else:
             raise AssertionError("A Task must have at most one execution policy")
