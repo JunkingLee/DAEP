@@ -299,18 +299,25 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
             None, {"execution_id": row["execution_id"], "actor_member_id": row["actor_member_id"],
                    "payload": row["payload"]},
         ))
-    interventions = [{
-        "execution_id": row["id"],
-        "status": row.get("intervention_status"),
-        "acknowledged_at": row.get("intervention_acknowledged_at"),
-        "resolved_at": row.get("intervention_resolved_at"),
-        "resolution_note": row.get("intervention_resolution_note"),
-    } for row in agent_executions if row.get("intervention_status")]
+    intervention_rows = c.execute(
+        """SELECT i.*,m.name AS created_by_name,rm.name AS resolved_by_name
+           FROM workflow_step_interventions i
+           LEFT JOIN members m ON m.id=i.created_by_member_id
+           LEFT JOIN members rm ON rm.id=i.resolved_by_member_id
+           WHERE i.tenant_id=? AND i.workflow_run_id=?
+           ORDER BY i.created_at,i.id""",
+        (tenant_id, workflow_run_id),
+    ).fetchall()
+    interventions = [_dict(x) for x in intervention_rows]
     for row in interventions:
         timeline.append(_timeline_item(
-            "INTERVENTION", row["execution_id"], row.get("acknowledged_at") or row.get("resolved_at"),
-            f"Execution Intervention {row["execution_id"]}", row.get("status"), None,
-            {"execution_id": row["execution_id"], "resolution_note": row.get("resolution_note")},
+            "INTERVENTION", row["id"], row.get("created_at") or row.get("resolved_at"),
+            f"Step Intervention {row['step_instance_id']}", row.get("status"),
+            row.get("step_instance_id"),
+            {"reason": row.get("reason"), "created_by_member_id": row.get("created_by_member_id"),
+             "created_by_name": row.get("created_by_name"), "resolution_note": row.get("resolution_note"),
+             "resolved_by_member_id": row.get("resolved_by_member_id"),
+             "resolved_by_name": row.get("resolved_by_name")},
         ))
 
     timeline.sort(key=lambda x: (x["at"] or "", x["kind"], x["id"]))
