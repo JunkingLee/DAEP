@@ -504,7 +504,8 @@ function removeEdge(edge: EdgeGeometry) {
               <div class="text-[13px] font-semibold text-light-on-surface truncate">{{ st.name }}</div>
               <div class="font-mono text-[10px] text-light-on-surface-variant truncate">
                 {{ st.key }}
-                <span v-if="st.approval_role !== 'none'"> · 审:{{ st.approval_role }}</span>
+                <span v-if="st.approval_member_id"> · 审:指定成员</span>
+                <span v-else-if="st.approval_role !== 'none'"> · 审:{{ st.approval_role }}</span>
               </div>
             </div>
 
