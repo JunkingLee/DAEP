@@ -504,3 +504,50 @@ def test_rejected_gate_creates_configured_rework_step_and_preserves_history():
             (run["tenant_id"], gate["id"]),
         ).fetchone()
         assert gate_row["status"] == "REJECTED"
+
+
+def test_human_step_execution_completes_step_and_uses_runtime_continuation():
+    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    suffix = uuid.uuid4().hex[:10]
+    client = TestClient(main.app)
+    project = client.post("/api/v1/projects", headers=headers, json={"name": f"Human runtime {suffix}"})
+    project_id = project.json()["id"]
+    requirement = client.post("/api/v1/requirements", headers=headers, json={
+        "project_id": project_id, "title": f"Human req {suffix}",
+        "description": "human runtime", "acceptance_criteria": ["human"],
+    })
+    task = client.post("/api/v1/tasks", headers=headers, json={
+        "requirement_id": requirement.json()["id"], "title": f"Human task {suffix}",
+        "description": "human runtime",
+    })
+    assert task.status_code == 200, task.text
+    with main.conn() as db:
+        run = db.execute(
+            "SELECT id,tenant_id FROM workflow_runs WHERE project_id=? AND task_id=? AND status='ACTIVE'",
+            (project_id, task.json()["id"]),
+        ).fetchone()
+        stages = [
+            {"key":"HUMAN_"+suffix, "name":"Human Work", "order":1, "next_keys":["NEXT_"+suffix],
+             "actor_member_ids":["admin"], "node_config":{"node_type":"MANUAL"}},
+            {"key":"NEXT_"+suffix, "name":"Next", "order":2, "next_keys":[],
+             "node_config":{"node_type":"SYSTEM"}},
+        ]
+        step_id = _configure_runtime_snapshot(db, run["id"], run["tenant_id"], stages)
+        from app.workflow_runtime_service import create_human_execution, complete_human_execution
+        execution = create_human_execution(
+            db, tenant_id=run["tenant_id"], workflow_run_id=run["id"],
+            step_instance_id=step_id, actor_member_id="admin",
+            timestamp="2026-12-12T06:00:00+00:00", idempotency_key=f"human:{suffix}",
+        )
+        assert execution["status"] == "RUNNING"
+        completed = complete_human_execution(
+            db, tenant_id=run["tenant_id"], execution_id=execution["id"],
+            actor_member_id="admin", timestamp="2026-12-12T06:01:00+00:00",
+        )
+        assert completed["status"] == "COMPLETED"
+        current = db.execute(
+            "SELECT step_key,status FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? "
+            "ORDER BY updated_at DESC,id DESC LIMIT 1", (run["tenant_id"], run["id"])
+        ).fetchone()
+        assert current["step_key"] == "NEXT_"+suffix
+        assert current["status"] == "READY"
