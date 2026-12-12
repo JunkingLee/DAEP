@@ -56,7 +56,7 @@ def get_step_instance(c, *, tenant_id: str, step_instance_id: str) -> dict[str, 
 def transition_step_instance(c, *, tenant_id: str, step_instance_id: str,
                             to_status: str, timestamp: str) -> dict[str, Any]:
     """Apply the Step Instance state machine with an atomic compare-and-set."""
-    if to_status not in {"READY", "RUNNING", "COMPLETED", "REJECTED", "FAILED", "CANCELLED"}:
+    if to_status not in {"READY", "RUNNING", "PAUSED", "COMPLETED", "REJECTED", "FAILED", "CANCELLED"}:
         raise ValueError("unsupported Step Instance status")
     row = c.execute(
         "SELECT * FROM workflow_step_instances WHERE tenant_id=? AND id=? FOR UPDATE",
@@ -68,7 +68,8 @@ def transition_step_instance(c, *, tenant_id: str, step_instance_id: str,
     allowed = {
         "PENDING": {"READY", "CANCELLED"},
         "READY": {"RUNNING", "CANCELLED"},
-        "RUNNING": {"COMPLETED", "REJECTED", "FAILED", "CANCELLED"},
+        "RUNNING": {"COMPLETED", "REJECTED", "FAILED", "CANCELLED", "PAUSED"},
+        "PAUSED": {"RUNNING", "CANCELLED"},
         "COMPLETED": set(), "REJECTED": set(), "FAILED": set(), "CANCELLED": set(),
     }
     if to_status != current and to_status not in allowed.get(current, set()):
