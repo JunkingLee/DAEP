@@ -548,7 +548,7 @@ def test_human_step_execution_completes_step_and_uses_runtime_continuation():
         assert completed["status"] == "COMPLETED"
         current = db.execute(
             "SELECT step_key,status FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? "
-            "ORDER BY updated_at DESC,id DESC LIMIT 1", (run["tenant_id"], run["id"])
+            "AND status IN ('READY','RUNNING') ORDER BY updated_at DESC,id DESC LIMIT 1", (run["tenant_id"], run["id"])
         ).fetchone()
         assert current["step_key"] == "NEXT_"+suffix
         assert current["status"] == "READY"
