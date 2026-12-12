@@ -174,14 +174,6 @@ class _PGConn:
         self.c.close()
     def execute(self,sql,args=()):
         q=sql.replace('?', '%s')
-        if 'AUTOINCREMENT' in q:
-            q=q.replace('INTEGER PRIMARY KEY AUTOINCREMENT','BIGSERIAL PRIMARY KEY')
-        if q.strip().startswith('PRAGMA table_info('):
-            table=q.split('(')[1].split(')')[0]
-            cur=self.c.execute(
-                "SELECT column_name AS name FROM information_schema.columns "
-                "WHERE table_schema='public' AND table_name=%s",(table,))
-            return _PGCursor(cur)
         return _PGCursor(self.c.execute(q,args))
 
 def conn():
