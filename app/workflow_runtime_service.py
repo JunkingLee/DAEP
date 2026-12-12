@@ -391,6 +391,16 @@ def select_next_branch(c, *, tenant_id: str, workflow_run_id: str,
     ).fetchone()
     if not step:
         raise LookupError("step instance not found")
+    existing = c.execute(
+        """SELECT * FROM workflow_run_events
+           WHERE tenant_id=? AND workflow_run_id=? AND event_type='BRANCH_SELECTED'
+             AND comment LIKE ? AND comment LIKE ?
+           ORDER BY sequence_no DESC LIMIT 1""",
+        (tenant_id, workflow_run_id, "idempotency:"+idempotency_key+"%",
+         "%step:"+step_instance_id+"%"),
+    ).fetchone()
+    if existing:
+        return {"idempotent": True, "event_id": existing["id"], "selected_next_key": selected_next_key}
     selected = c.execute(
         """SELECT id,comment FROM workflow_run_events
            WHERE tenant_id=? AND workflow_run_id=? AND event_type='BRANCH_SELECTED'
@@ -411,16 +421,6 @@ def select_next_branch(c, *, tenant_id: str, workflow_run_id: str,
     if target not in candidates:
         raise ValueError("selected branch is not configured for this Step")
     run = _workflow_run(c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, lock=True)
-    existing = c.execute(
-        """SELECT * FROM workflow_run_events
-           WHERE tenant_id=? AND workflow_run_id=? AND event_type='BRANCH_SELECTED'
-             AND comment LIKE ? AND comment LIKE ?
-           ORDER BY sequence_no DESC LIMIT 1""",
-        (tenant_id, workflow_run_id, "idempotency:"+idempotency_key+"%",
-         "%step:"+step_instance_id+"%"),
-    ).fetchone()
-    if existing:
-        return {"idempotent": True, "event_id": existing["id"], "selected_next_key": selected_next_key}
     nodes = _workflow_snapshot_nodes(run)
     if target not in nodes:
         raise ValueError("selected branch target is not in the Workflow Run snapshot")
