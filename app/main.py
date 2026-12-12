@@ -212,11 +212,10 @@ class _PGConn:
                 "AND a.attnum=ANY(ix.indkey) WHERE c.relname=%s ORDER BY a.attnum"
             args=(index,)
         else:
-            sql=sql.replace('%','%%').replace('?', '%s').replace('INSERT OR IGNORE','INSERT')
-            if sql.strip().upper().startswith('INSERT INTO') and ' ON CONFLICT' not in sql.upper() and sql != sql.replace('INSERT','INSERT'):
-                pass
-            if sql.strip().upper().startswith('INSERT INTO') and 'ON CONFLICT' not in sql.upper() and 'DO NOTHING' not in sql.upper() and 'OR IGNORE' in stripped.upper():
-                sql=sql.replace('INSERT','INSERT',1) + ' ON CONFLICT DO NOTHING'
+            insert_ignore = stripped.upper().startswith('INSERT OR IGNORE')
+            sql=sql.replace('%','%%').replace('?','%s').replace('INSERT OR IGNORE','INSERT')
+            if insert_ignore and 'ON CONFLICT' not in sql.upper():
+                sql += ' ON CONFLICT DO NOTHING'
         return _PGCursor(self.c.execute(sql,args))
     def commit(self): self.c.commit()
     def rollback(self): self.c.rollback()
