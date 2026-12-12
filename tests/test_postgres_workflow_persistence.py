@@ -622,3 +622,44 @@ def test_execution_center_returns_unified_runtime_read_model():
     assert body["artifacts"][0]["id"] == artifact_id
     assert body["meta"]["source_of_truth"].startswith("runtime tables")
     assert {item["kind"] for item in body["timeline"]} >= {"STEP","AGENT_EXECUTION","ARTIFACT"}
+
+
+def test_multi_branch_requires_explicit_runtime_selection():
+    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    suffix = uuid.uuid4().hex[:10]
+    client = TestClient(main.app)
+    project = client.post("/api/v1/projects", headers=headers, json={"name": f"Branch {suffix}"})
+    assert project.status_code == 200, project.text
+    project_id = project.json()["id"]
+    requirement = client.post("/api/v1/requirements", headers=headers, json={
+        "project_id": project_id, "title": f"Branch requirement {suffix}",
+        "description": "explicit branch selection", "acceptance_criteria": ["branch"],
+    })
+    assert requirement.status_code == 200, requirement.text
+    task = client.post("/api/v1/tasks", headers=headers, json={
+        "requirement_id": requirement.json()["id"], "title": f"Branch task {suffix}",
+        "description": "runtime branch selection",
+    })
+    assert task.status_code == 200, task.text
+    with main.conn() as db:
+        run = db.execute("SELECT id,tenant_id FROM workflow_runs WHERE project_id=? AND task_id=? AND status='ACTIVE'",
+                         (project_id, task.json()["id"])).fetchone()
+        step = db.execute("SELECT * FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? ORDER BY updated_at,id LIMIT 1",
+                          (run["tenant_id"], run["id"])).fetchone()
+        definition = json.loads(step["step_definition_snapshot_json"])
+        definition["next_keys"] = ["BRANCH_A", "BRANCH_B"]
+        db.execute("UPDATE workflow_step_instances SET step_definition_snapshot_json=?,status='COMPLETED' WHERE tenant_id=? AND id=?",
+                   (json.dumps(definition), run["tenant_id"], step["id"]))
+        for key in ("BRANCH_A", "BRANCH_B"):
+            node = {"key": key, "name": key, "node_type": "HUMAN", "next_keys": []}
+            snapshot = json.loads(run["workflow_snapshot_json"]) if run.get("workflow_snapshot_json") else []
+            snapshot.append(node)
+        db.execute("UPDATE workflow_runs SET workflow_snapshot_json=? WHERE tenant_id=? AND id=?",
+                   (json.dumps(snapshot), run["tenant_id"], run["id"]))
+    response = client.post(
+        f"/api/v1/projects/{project_id}/workflow-runs/{run['id']}/steps/{step['id']}/branch-selection",
+        headers=headers,
+        json={"selected_next_key":"BRANCH_B","comment":"choose B","idempotency_key":"branch-"+suffix},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["branch_selection"]["step_instance"]["step_key"] == "BRANCH_B"
