@@ -112,7 +112,7 @@ def record_workflow_transition(c, *, tenant_id, project_id, task_id, from_stage,
     # reserved stage names. A stage can opt into run_status when it truly closes
     # the Run; otherwise the Run remains ACTIVE.
     target_config = target if isinstance(target, dict) else {}
-    lifecycle = str(target_config.get("run_status") or "").upper()
+    lifecycle = str(target_config.get("run_status") or ((target_config.get("node_config") or {}).get("run_status") if isinstance(target_config.get("node_config"), dict) else "") or "").upper()
     status = lifecycle if lifecycle in {"ACTIVE", "COMPLETED", "CANCELLED"} else "ACTIVE"
     completed_at = stamp if status in ("COMPLETED", "CANCELLED") else None
     c.execute("""UPDATE workflow_runs SET current_stage_key=?,status=?,updated_at=?,completed_at=?
