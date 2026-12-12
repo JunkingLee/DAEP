@@ -413,3 +413,42 @@ Gate 决策仍保持：
 Agent Execution / Agent Review 在 Step 完成后也会调用同一 Runtime continuation，因此 Execution Center 后续可以统一展示 Agent、Human、System Step 的真实推进链。
 
 当前尚未把“多分支自动选择”写成固定业务规则；多个 `next_keys` 会进入 `branch_selection_required`，后续由用户定义的 Condition / Gate 运行语义负责选择路径。
+
+
+## Phase 5: Workflow Execution Center Runtime Read Model
+
+1.1.0 now exposes a dedicated read-only runtime aggregation endpoint:
+
+- GET /api/v1/projects/{project_id}/workflow-runs/{run_id}/execution-center
+- implementation: app/workflow_execution_center_read_model.py
+- route: app/workflow_run_api.py
+
+The read model is a projection over existing runtime facts; it is not a second persistence model.
+
+### Returned runtime facts
+
+- Workflow Run summary and immutable snapshot
+- Step Instance history, including rework lineage
+- Agent Execution and retry lineage
+- Human Step Execution
+- Artifact and Artifact Revision
+- Agent Review
+- Gate Instance and Gate Decision
+- Agent execution events
+- intervention state already attached to Agent Execution
+- deterministic unified timeline
+
+### Runtime UI boundary
+
+The Web 2.0 Execution Center should consume this endpoint as its primary runtime read model instead of reconstructing a Run by joining unrelated APIs in the browser.
+
+The endpoint deliberately keeps workflow_run.current_stage_key as a display/compatibility projection. The authoritative active runtime object is the Step Instance.
+
+### Ordering
+
+Timeline ordering is deterministic by at, then kind, then id. No business-stage ordering is inferred from names or fixed SDLC assumptions.
+
+### Source-of-truth rule
+
+The read model reads the existing Workflow Runtime tables and the immutable Workflow Run snapshot. It does not introduce a duplicate event store, duplicate execution table, or generic artifact store.
+
