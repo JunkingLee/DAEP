@@ -145,16 +145,31 @@ _member_ctx=contextvars.ContextVar('daep_member_id',default='')
 _lifecycle_action_ctx=contextvars.ContextVar('daep_lifecycle_action',default='')
 _agent_ctx=contextvars.ContextVar('daep_agent_id',default='')
 
+class _PGRow(dict):
+    """Mapping row with legacy positional access for existing test assertions."""
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return list(self.values())[key]
+        return super().__getitem__(key)
+    def __eq__(self, other):
+        if isinstance(other, tuple):
+            return tuple(self.values()) == other
+        return super().__eq__(other)
+
+class _PGNoopCursor:
+    rowcount = 0
+    def fetchone(self): return None
+    def fetchall(self): return []
+
 class _PGCursor:
     def __init__(self, cur): self.cur=cur
     @property
     def rowcount(self): return self.cur.rowcount
     def fetchone(self):
-        r=self.cur.fetchone();
-        if r is None: return None
-        return dict(r) if hasattr(r,'keys') else r
+        r=self.cur.fetchone()
+        return None if r is None else _PGRow(r)
     def fetchall(self):
-        rows=self.cur.fetchall(); return [dict(r) if hasattr(r,'keys') else r for r in rows]
+        return [_PGRow(r) for r in self.cur.fetchall()]
     def __iter__(self):
         return iter(self.fetchall())
 
@@ -173,8 +188,36 @@ class _PGConn:
         else: self.c.commit()
         self.c.close()
     def execute(self,sql,args=()):
-        q=sql.replace('?', '%s')
-        return _PGCursor(self.c.execute(q,args))
+        if sql.strip().upper() == 'PRAGMA FOREIGN_KEYS=ON':
+            return _PGCursor(_PGNoopCursor())
+        if sql.strip().upper() == 'BEGIN IMMEDIATE':
+            sql='BEGIN'
+        stripped=sql.strip()
+        if stripped.upper().startswith('PRAGMA TABLE_INFO('):
+            table=stripped[len('PRAGMA TABLE_INFO('):].split(')',1)[0].strip().strip("'\\\"")
+            sql="SELECT ordinal_position - 1 AS cid, column_name AS name, data_type AS type, " \
+                "CASE WHEN is_nullable='NO' THEN 1 ELSE 0 END AS notnull, column_default AS dflt_value, 0 AS pk " \
+                "FROM information_schema.columns WHERE table_schema='public' AND table_name=%s ORDER BY ordinal_position"
+            args=(table,)
+        elif stripped.upper().startswith('PRAGMA INDEX_LIST('):
+            table=stripped[len('PRAGMA INDEX_LIST('):].split(')',1)[0].strip().strip("'\\\"")
+            sql="SELECT indexname AS name, 0 AS seq, CASE WHEN indisunique THEN 1 ELSE 0 END AS "unique", 'c' AS origin, 0 AS partial " \
+                "FROM pg_indexes i JOIN pg_class c ON c.relname=i.indexname JOIN pg_index x ON x.indexrelid=c.oid " \
+                "WHERE i.schemaname='public' AND i.tablename=%s ORDER BY i.indexname"
+            args=(table,)
+        elif stripped.upper().startswith('PRAGMA INDEX_INFO('):
+            index=stripped[len('PRAGMA INDEX_INFO('):].split(')',1)[0].strip().strip("'\\\"")
+            sql="SELECT 0 AS seqno, 0 AS cid, a.attname AS name FROM pg_index ix " \
+                "JOIN pg_class c ON c.oid=ix.indexrelid JOIN pg_attribute a ON a.attrelid=ix.indrelid " \
+                "AND a.attnum=ANY(ix.indkey) WHERE c.relname=%s ORDER BY a.attnum"
+            args=(index,)
+        else:
+            sql=sql.replace('%','%%').replace('?', '%s').replace('INSERT OR IGNORE','INSERT')
+            if sql.strip().upper().startswith('INSERT INTO') and ' ON CONFLICT' not in sql.upper() and sql != sql.replace('INSERT','INSERT'):
+                pass
+            if sql.strip().upper().startswith('INSERT INTO') and 'ON CONFLICT' not in sql.upper() and 'DO NOTHING' not in sql.upper() and 'OR IGNORE' in stripped.upper():
+                sql=sql.replace('INSERT','INSERT',1) + ' ON CONFLICT DO NOTHING'
+        return _PGCursor(self.c.execute(sql,args))
     def commit(self): self.c.commit()
     def rollback(self): self.c.rollback()
     def close(self): self.c.close()
