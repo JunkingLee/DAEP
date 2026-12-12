@@ -67,7 +67,7 @@ def transition_step_instance(c, *, tenant_id: str, step_instance_id: str,
     current = str(row["status"])
     allowed = {
         "PENDING": {"READY", "CANCELLED"},
-        "READY": {"RUNNING", "CANCELLED"},
+        "READY": {"RUNNING", "COMPLETED", "CANCELLED"},
         "RUNNING": {"COMPLETED", "REJECTED", "FAILED", "CANCELLED", "PAUSED"},
         "PAUSED": {"RUNNING", "CANCELLED"},
         "COMPLETED": set(), "REJECTED": set(), "FAILED": set(), "CANCELLED": set(),
@@ -220,8 +220,8 @@ def _configured_gate(step_definition: dict[str, Any]) -> dict[str, Any] | None:
         return None
     key = str(gate.get("key") or "").strip()
     approvers = gate.get("approver_member_ids")
-    rejected = str(gate.get("rejected_next_key") or "").strip().upper()
-    approved = str(gate.get("approved_next_key") or "").strip().upper()
+    rejected = str(gate.get("rejected_next_key") or "").strip()
+    approved = str(gate.get("approved_next_key") or "").strip()
     if not key or not isinstance(approvers, list) or not approvers or not rejected:
         raise ValueError("configured Gate is incomplete")
     return {
@@ -278,7 +278,7 @@ def _activate_next_step(c, *, tenant_id: str, workflow_run_id: str, source_step:
     target = nodes.get(str(target_key or "").strip().upper())
     if not target:
         raise ValueError(f"configured Workflow target step not found: {target_key}")
-    target_key = str(target.get("key")).strip().upper()
+    target_key = str(target.get("key")).strip()
     existing = c.execute(
         """SELECT * FROM workflow_step_instances
            WHERE tenant_id=? AND workflow_run_id=? AND step_key=?
@@ -359,7 +359,7 @@ def advance_completed_step(c, *, tenant_id: str, workflow_run_id: str,
         )
         return {"step": dict(step), "advanced": True, "gate": gate_instance}
     next_keys = step_definition.get("next_keys")
-    normalized = [str(x).strip().upper() for x in next_keys or [] if str(x).strip()] if isinstance(next_keys, list) else []
+    normalized = [str(x).strip() for x in next_keys or [] if str(x).strip()] if isinstance(next_keys, list) else []
     if not normalized:
         completed_run = _complete_run(
             c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, timestamp=timestamp,
@@ -413,16 +413,17 @@ def select_next_branch(c, *, tenant_id: str, workflow_run_id: str,
     if step["status"] != "COMPLETED":
         raise ValueError("branch selection requires a completed Step Instance")
     definition = _json_object(step["step_definition_snapshot_json"], "step definition snapshot is invalid")
-    candidates = [str(x).strip().upper() for x in definition.get("next_keys", [])
+    candidates = [str(x).strip() for x in definition.get("next_keys", [])
                   if str(x).strip()] if isinstance(definition.get("next_keys"), list) else []
-    target = str(selected_next_key).strip().upper()
+    requested_target = str(selected_next_key).strip()
     if len(candidates) < 2:
         raise ValueError("branch selection requires multiple configured next steps")
-    if target not in candidates:
+    target = next((item for item in candidates if item.upper() == requested_target.upper()), None)
+    if target is None:
         raise ValueError("selected branch is not configured for this Step")
     run = _workflow_run(c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, lock=True)
     nodes = _workflow_snapshot_nodes(run)
-    if target not in nodes:
+    if target.upper() not in nodes:
         raise ValueError("selected branch target is not in the Workflow Run snapshot")
     _append_run_event(
         c, run=run, event_type="BRANCH_SELECTED", actor_member_id=decided_by_member_id,
