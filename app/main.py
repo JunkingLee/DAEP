@@ -1,4 +1,4 @@
-import os, json, sqlite3, uuid, asyncio, hashlib, base64, secrets, urllib.parse, urllib.request, time, contextvars, hmac, re
+import os, json, uuid, asyncio, hashlib, base64, secrets, urllib.parse, urllib.request, time, contextvars, hmac, re
 from datetime import datetime, timezone, timedelta
 from contextlib import asynccontextmanager
 from typing import Optional
@@ -11,22 +11,10 @@ from pydantic import BaseModel, Field
 from app.artifact_quality import assess_artifact_quality
 from app.workflow_node_schema import validate_workflow_node_config
 
-DB=os.getenv('DAEP_DB_PATH','')
 ADMIN_TOKEN=os.getenv('DAEP_ADMIN_TOKEN','change-me-before-use')
 @asynccontextmanager
 async def lifespan(app):
     bootstrap()
-    from app.agent_identity import ensure_agent_schema
-    from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
-    from app.workflow_run_store import ensure_workflow_run_schema
-    from app.requirement_analysis_api import ensure_requirement_analysis_schema
-    from app.gitlab_evidence_store import ensure_gitlab_evidence_schema
-    if not DATABASE_URL.startswith(('postgresql://','postgres://')):
-        ensure_agent_schema(conn)
-        ensure_workflow_agent_execution_schema(conn)
-        ensure_workflow_run_schema(conn)
-        ensure_requirement_analysis_schema(conn)
-        ensure_gitlab_evidence_schema(conn)
     yield
 
 app=FastAPI(title='DAEP Enterprise Platform API',version='1.0.0-rc9',description='Task-centric distributed agent engineering platform',lifespan=lifespan)
@@ -51,7 +39,7 @@ async def tenant_context(request, call_next):
             lookup_reset=_auth_lookup_ctx.set(True)
             try:
                 with conn() as c:
-                    row=(c.execute("SELECT tenant_id,role FROM daep_authenticate_member(?,?)",(digest,now())).fetchone() if DATABASE_URL.startswith(('postgresql://','postgres://')) else c.execute("SELECT tenant_id,role FROM members WHERE token=? AND token_status='ACTIVE' AND password_status='ACTIVE' AND (token_expires_at IS NULL OR token_expires_at>?)",(digest,now())).fetchone())
+                    row=c.execute("SELECT tenant_id,role FROM daep_authenticate_member(?,?)",(digest,now())).fetchone()
             finally:
                 _auth_lookup_ctx.reset(lookup_reset)
             if row:
@@ -176,63 +164,39 @@ class _PGConn:
         from psycopg.rows import dict_row
         self.c=psycopg.connect(url,row_factory=dict_row)
         self.c.execute("SELECT set_config('app.tenant_id', %s, false), set_config('app.member_id', %s, false), set_config('app.lifecycle_action', %s, false), set_config('app.platform_admin', %s, false), set_config('app.internal_service', %s, false), set_config('app.auth_lookup', %s, false)",(
-            _tenant_ctx.get() or '', _member_ctx.get() or '', _lifecycle_action_ctx.get() or '', 'true' if _admin_ctx.get() else 'false', 'true' if _service_ctx.get() else 'false', 'true' if _auth_lookup_ctx.get() else 'false'))
+            _tenant_ctx.get() or '', _member_ctx.get() or '', _lifecycle_action_ctx.get() or '',
+            'true' if _admin_ctx.get() else 'false', 'true' if _service_ctx.get() else 'false',
+            'true' if _auth_lookup_ctx.get() else 'false'))
     def __enter__(self): return self
     def __exit__(self,typ,val,tb):
         if typ: self.c.rollback()
         else: self.c.commit()
         self.c.close()
     def execute(self,sql,args=()):
-        import sqlite3 as _sqlite
-        # SQLite compatibility statements are translated or ignored explicitly.
-        if sql.strip().upper() == 'PRAGMA FOREIGN_KEYS=ON':
-            return _NoopCursor()
-        q=sql.replace('INSERT OR IGNORE INTO','INSERT INTO')
-        if 'INSERT INTO' in q and 'ON CONFLICT' not in q and sql.startswith('INSERT OR IGNORE INTO'):
-            q += ' ON CONFLICT DO NOTHING'
-        q=q.replace('BEGIN IMMEDIATE','BEGIN').replace('?', '%s')
+        q=sql.replace('?', '%s')
+        if 'AUTOINCREMENT' in q:
+            q=q.replace('INTEGER PRIMARY KEY AUTOINCREMENT','BIGSERIAL PRIMARY KEY')
         if q.strip().startswith('PRAGMA table_info('):
             table=q.split('(')[1].split(')')[0]
-            cur=self.c.execute("SELECT column_name AS name FROM information_schema.columns WHERE table_schema='public' AND table_name=%s",(table,)); return _PGCursor(cur)
-        if 'AUTOINCREMENT' in q: q=q.replace('INTEGER PRIMARY KEY AUTOINCREMENT','BIGSERIAL PRIMARY KEY')
-        try: return _PGCursor(self.c.execute(q,args))
-        except Exception as e:
-            if e.__class__.__name__ in ('UniqueViolation','IntegrityError'): raise _sqlite.IntegrityError(str(e)) from e
-            raise
-
-class _NoopCursor:
-    rowcount=0
-    def fetchone(self): return None
-    def fetchall(self): return []
-
-def _sqlite_test_mode():
-    """Temporary compatibility switch for legacy tests, never active on PostgreSQL."""
-    return (os.getenv('DAEP_TEST_ALLOW_SQLITE') == '1'
-            and not DATABASE_URL.startswith(('postgresql://','postgres://')))
+            cur=self.c.execute(
+                "SELECT column_name AS name FROM information_schema.columns "
+                "WHERE table_schema='public' AND table_name=%s",(table,))
+            return _PGCursor(cur)
+        return _PGCursor(self.c.execute(q,args))
 
 def conn():
-    if DATABASE_URL.startswith(('postgresql://','postgres://')):
-        privileged = _admin_ctx.get() or _service_ctx.get()
-        if privileged:
-            if not PRIVILEGED_DATABASE_URL:
-                raise RuntimeError('DAEP_PRIVILEGED_DATABASE_URL is required for platform-admin and internal-service PostgreSQL operations')
-            return _PGConn(PRIVILEGED_DATABASE_URL)
-        return _PGConn(DATABASE_URL)
-    if _sqlite_test_mode():
-        if not DB:
-            raise RuntimeError('DAEP_DB_PATH is required when the legacy SQLite test switch is enabled')
-        os.makedirs(os.path.dirname(DB) or '.',exist_ok=True)
-        c=sqlite3.connect(DB,timeout=5); c.row_factory=sqlite3.Row
-        c.execute('PRAGMA foreign_keys=ON'); c.execute('PRAGMA busy_timeout=5000')
-        return c
-    raise RuntimeError('PostgreSQL is required: set DATABASE_URL to a PostgreSQL connection URL')
+    if not DATABASE_URL.startswith(('postgresql://','postgres://')):
+        raise RuntimeError('PostgreSQL is required: set DATABASE_URL to a PostgreSQL connection URL')
+    privileged = _admin_ctx.get() or _service_ctx.get()
+    if privileged:
+        if not PRIVILEGED_DATABASE_URL:
+            raise RuntimeError('DAEP_PRIVILEGED_DATABASE_URL is required for platform-admin and internal-service PostgreSQL operations')
+        return _PGConn(PRIVILEGED_DATABASE_URL)
+    return _PGConn(DATABASE_URL)
 
 def begin_serialized_write(c):
-    """PostgreSQL uses row locks; BEGIN IMMEDIATE is restricted to legacy tests."""
-    if _sqlite_test_mode():
-        c.execute('BEGIN IMMEDIATE')
-    elif not DATABASE_URL.startswith(('postgresql://','postgres://')):
-        raise RuntimeError('PostgreSQL is required for serialized writes')
+    """PostgreSQL transaction semantics are required for serialized writes."""
+    return None
 
 def bootstrap():
     service_reset=_service_ctx.set(True)
@@ -245,7 +209,6 @@ def init():
     if not ADMIN_TOKEN or ADMIN_TOKEN == 'change-me-before-use' or len(ADMIN_TOKEN) < 32:
         raise RuntimeError('Set a unique DAEP_ADMIN_TOKEN of at least 32 characters before starting DAEP')
     with conn() as c:
-        if _sqlite_test_mode(): c.execute('PRAGMA journal_mode=WAL')
         schema='''
         PRAGMA foreign_keys=ON;
         CREATE TABLE IF NOT EXISTS tenants(id TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'ACTIVE',created_at TEXT NOT NULL);
@@ -366,45 +329,34 @@ def init():
         CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,event_type TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'PENDING',attempts INTEGER NOT NULL DEFAULT 0,available_at TEXT NOT NULL,lease_until TEXT,lease_owner TEXT,lease_token TEXT,last_error TEXT,created_at TEXT NOT NULL,sent_at TEXT,tenant_id TEXT NOT NULL DEFAULT 'tenant-default');
         CREATE INDEX IF NOT EXISTS idx_outbox_ready ON outbox(status,available_at,lease_until);
         '''
-        if DATABASE_URL.startswith(('postgresql://','postgres://')):
-            schema=schema.replace('INTEGER PRIMARY KEY AUTOINCREMENT','BIGSERIAL PRIMARY KEY')
+        schema=schema.replace('INTEGER PRIMARY KEY AUTOINCREMENT','BIGSERIAL PRIMARY KEY')
             schema=schema.replace('CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT','CREATE TABLE IF NOT EXISTS messages(seq BIGSERIAL PRIMARY KEY')
             schema=schema.replace('CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY','CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY')
-            for stmt in [x.strip() for x in schema.split(';') if x.strip()]:
-                # PostgreSQL creates this table only in Alembic RC46, after
-                # the referenced Agent identity tables have been migrated.
-                if stmt.startswith('CREATE TABLE IF NOT EXISTS agent_task_grants') or stmt.startswith('CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_task_grants_') or stmt.startswith('CREATE INDEX IF NOT EXISTS idx_agent_task_grants_'):
-                    continue
-                c.execute(stmt)
-        else: c.executescript(schema)
-        if not DATABASE_URL.startswith(('postgresql://','postgres://')):
-            artifact_version_cols={r['name'] for r in c.execute('PRAGMA table_info(artifact_versions)').fetchall()}
-            if 'quality_policy_snapshot' not in artifact_version_cols:
-                c.execute('ALTER TABLE artifact_versions ADD COLUMN quality_policy_snapshot TEXT')
-            c.execute("""CREATE TRIGGER IF NOT EXISTS trg_artifact_quality_snapshot_immutable
-                BEFORE UPDATE OF quality_policy_snapshot ON artifact_versions
-                WHEN OLD.quality_policy_snapshot IS NOT NEW.quality_policy_snapshot
-                BEGIN SELECT RAISE(ABORT, 'artifact quality policy snapshot is immutable'); END""")
-        c.execute("INSERT OR IGNORE INTO tenants(id,name,status,created_at) VALUES('tenant-default','Default Tenant','ACTIVE',?)",(now(),))
+        for stmt in [x.strip() for x in schema.split(';') if x.strip()]:
+            # Agent identity grant tables are managed by their PostgreSQL migration.
+            if stmt.startswith('CREATE TABLE IF NOT EXISTS agent_task_grants') or stmt.startswith('CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_task_grants_') or stmt.startswith('CREATE INDEX IF NOT EXISTS idx_agent_task_grants_'):
+                continue
+            c.execute(stmt)
+                c.execute("INSERT OR IGNORE INTO tenants(id,name,status,created_at) VALUES('tenant-default','Default Tenant','ACTIVE',?)",(now(),))
         # Versioned, additive schema ledger. Existing RC databases are baselined without destructive changes.
         c.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)")
         c.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES('0005-rc5-baseline',?)",(now(),))
         c.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES('0006-tenant-indexes-oidc-state',?)",(now(),))
         # Additive tenant and credential lifecycle migrations.
-        work_package_cols={r['name'] for r in c.execute('PRAGMA table_info(task_work_packages)').fetchall()}
+        work_package_cols={r['name'] for r in c.execute("SELECT column_name AS name FROM information_schema.columns WHERE table_schema='public' AND table_name='task_work_packages'").fetchall()}
         for col,ddl in [('needs_attention','INTEGER NOT NULL DEFAULT 0'),('stalled_at','TEXT'),('stall_reason','TEXT'),('correlation_id','TEXT'),('sla_due_at','TEXT'),('risk_state',"TEXT NOT NULL DEFAULT 'ON_TRACK'")]:
             if col not in work_package_cols: c.execute(f'ALTER TABLE task_work_packages ADD COLUMN {col} {ddl}')
-        project_cols={r['name'] for r in c.execute('PRAGMA table_info(projects)').fetchall()}
+        project_cols={r['name'] for r in c.execute("SELECT column_name AS name FROM information_schema.columns WHERE table_schema='public' AND table_name='projects'").fetchall()}
         if 'status' not in project_cols: c.execute("ALTER TABLE projects ADD COLUMN status TEXT NOT NULL DEFAULT 'ACTIVE'")
-        project_member_cols={r['name'] for r in c.execute('PRAGMA table_info(project_members)').fetchall()}
+        project_member_cols={r['name'] for r in c.execute("SELECT column_name AS name FROM information_schema.columns WHERE table_schema='public' AND table_name='project_members'").fetchall()}
         if 'work_function' not in project_member_cols: c.execute("ALTER TABLE project_members ADD COLUMN work_function TEXT NOT NULL DEFAULT 'other'")
         c.execute("UPDATE project_members SET work_function='other' WHERE work_function IS NULL OR work_function=''")
         table_cols = {
-            'members': {r['name'] for r in c.execute('PRAGMA table_info(members)').fetchall()},
-            'projects': {r['name'] for r in c.execute('PRAGMA table_info(projects)').fetchall()},
-            'events': {r['name'] for r in c.execute('PRAGMA table_info(events)').fetchall()},
-            'artifacts': {r['name'] for r in c.execute('PRAGMA table_info(artifacts)').fetchall()},
-            'outbox': {r['name'] for r in c.execute('PRAGMA table_info(outbox)').fetchall()},
+'members': {r['name'] for r in c.execute("SELECT column_name AS name FROM information_schema.columns WHERE table_schema='public' AND table_name='members'").fetchall()},
+            'projects': {r['name'] for r in c.execute("SELECT column_name AS name FROM information_schema.columns WHERE table_schema='public' AND table_name='projects'").fetchall()},
+            'events': {r['name'] for r in c.execute("SELECT column_name AS name FROM information_schema.columns WHERE table_schema='public' AND table_name='events'").fetchall()},
+            'artifacts': {r['name'] for r in c.execute("SELECT column_name AS name FROM information_schema.columns WHERE table_schema='public' AND table_name='artifacts'").fetchall()},
+            'outbox': {r['name'] for r in c.execute("SELECT column_name AS name FROM information_schema.columns WHERE table_schema='public' AND table_name='outbox'").fetchall()},
         }
         for col, ddl in [('tenant_id', "TEXT NOT NULL DEFAULT 'tenant-default'"),('token_status',"TEXT NOT NULL DEFAULT 'ACTIVE'"),('token_created_at','TEXT'),('token_revoked_at','TEXT'),('token_expires_at','TEXT'),('oidc_subject','TEXT'),('oidc_email','TEXT'),('username','TEXT'),('password_hash','TEXT'),('password_status',"TEXT NOT NULL DEFAULT 'ACTIVE'")]:
             if col not in table_cols['members']: c.execute(f'ALTER TABLE members ADD COLUMN {col} {ddl}')
@@ -547,7 +499,7 @@ def actor(authorization):
     lookup_reset=_auth_lookup_ctx.set(True)
     try:
         with conn() as c:
-            r=(c.execute("SELECT * FROM daep_authenticate_member(?,?)",(token,now())).fetchone() if DATABASE_URL.startswith(('postgresql://','postgres://')) else c.execute("SELECT * FROM members WHERE token=? AND token_status='ACTIVE' AND password_status='ACTIVE' AND (token_expires_at IS NULL OR token_expires_at>?)",(token,now())).fetchone())
+            r=c.execute("SELECT * FROM daep_authenticate_member(?,?)",(token,now())).fetchone()
     finally:
         _auth_lookup_ctx.reset(lookup_reset)
     if not r:
@@ -880,7 +832,7 @@ def _lock_member_agent_grants(c, member_id):
     Every path that can create an owned Agent or grant acquires this transaction
     advisory lock before taking any Task row lock. Member disablement follows the
     same order, then locks all affected Tasks in sorted order before revocation.
-    SQLite write transactions are already serialized by begin_serialized_write.
+    PostgreSQL transaction semantics are enforced by row and advisory locks.
     """
     if DATABASE_URL.startswith(('postgresql://','postgres://')):
         c.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (member_id,))
@@ -1069,8 +1021,7 @@ def create_agent_task_grant(task_id:str, body:dict, authorization:str=Header(Non
             raise HTTPException(403,'Active Agent owner account required')
         agent_lock_sql="""SELECT id,name,status,owner_member_id,tenant_id
             FROM agents WHERE id=? AND tenant_id=?"""
-        if DATABASE_URL.startswith(('postgresql://','postgres://')):
-            agent_lock_sql += " FOR UPDATE"
+        agent_lock_sql += " FOR UPDATE"
         agent=c.execute(agent_lock_sql,(agent_id,task['project_tenant_id'])).fetchone()
         if not agent or agent['status']!='ACTIVE':
             raise HTTPException(404,'Active Agent not found in this tenant')
@@ -4434,9 +4385,8 @@ def project_coordination_center(pid:str,authorization:str=Header(None)):
             WHERE r.project_id=? AND t.status!='DONE' AND a.task_id IS NULL
             AND NOT EXISTS (SELECT 1 FROM task_work_packages w WHERE w.child_task_id=t.id AND w.status='ACTIVE')
             ORDER BY t.updated_at""",(pid,)).fetchall()
-        # Keep this query portable across PostgreSQL and SQLite. The previous
-        # implementation used SQLite-only json_group_array(), which caused the
-        # production PostgreSQL coordination endpoint to return 500.
+        # Build ownership arrays in Python so the coordination endpoint does not depend
+        # on database-specific JSON aggregation functions.
         reviews=c.execute("""SELECT t.id AS task_id,t.title,t.progress,t.updated_at,
             (SELECT COUNT(*) FROM artifacts ar WHERE ar.task_id=t.id) AS artifact_count
             FROM tasks t JOIN requirements r ON r.id=t.requirement_id
@@ -5039,7 +4989,7 @@ def restore_missing_message_outbox(message_id:str,body:dict,authorization:str=He
     with conn() as c:
         begin_serialized_write(c)
         query='SELECT * FROM messages WHERE id=?'
-        if DATABASE_URL.startswith(('postgresql://','postgres://')): query += ' FOR UPDATE'
+        query += ' FOR UPDATE'
         message=c.execute(query,(message_id,)).fetchone()
         if not message: raise HTTPException(404,'Message not found')
         existing_rows=c.execute("SELECT id,payload FROM outbox WHERE event_type='message.created'").fetchall()
