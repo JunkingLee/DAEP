@@ -39,6 +39,7 @@ def upgrade():
     op.execute("CREATE POLICY daep_workflow_human_step_executions_tenant ON public.workflow_human_step_executions USING (public.daep_tenant_visible(tenant_id)) WITH CHECK (public.daep_tenant_visible(tenant_id))")
     op.execute("GRANT SELECT,INSERT,UPDATE ON public.workflow_human_step_executions TO daep_runtime")
     op.execute("GRANT SELECT,INSERT,UPDATE,DELETE ON public.workflow_human_step_executions TO daep_privileged_login")
+    op.execute("ALTER TABLE public.workflow_human_step_executions OWNER TO daep_schema_owner")
     op.execute("REVOKE daep_schema_owner FROM CURRENT_USER")
 
 
