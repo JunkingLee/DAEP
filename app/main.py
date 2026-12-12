@@ -175,6 +175,9 @@ class _PGConn:
     def execute(self,sql,args=()):
         q=sql.replace('?', '%s')
         return _PGCursor(self.c.execute(q,args))
+    def commit(self): self.c.commit()
+    def rollback(self): self.c.rollback()
+    def close(self): self.c.close()
 
 def conn():
     if not DATABASE_URL.startswith(('postgresql://','postgres://')):
