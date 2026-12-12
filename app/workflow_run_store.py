@@ -89,12 +89,17 @@ def record_workflow_transition(c, *, tenant_id, project_id, task_id, from_stage,
         "AND status IN ('PENDING','READY','RUNNING') ORDER BY updated_at DESC LIMIT 1",
         (tenant_id, run_id),
     ).fetchone()
-    if active_step and str(active_step["step_key"]).upper() == str(from_stage).upper():
+    # A runtime transition only closes the current Step when the configured
+    # target actually differs. Same-stage events must not manufacture duplicate
+    # Step Instances.
+    same_stage = str(from_stage or "").upper() == str(to_stage or "").upper()
+    if active_step and str(active_step["step_key"]).upper() == str(from_stage).upper() and not same_stage:
         transition_step_instance(c, tenant_id=tenant_id, step_instance_id=active_step["id"],
                                  to_status="COMPLETED", timestamp=stamp)
     target = stage_by_key.get(to_stage, {"key": to_stage, "name": to_stage})
-    create_step_instance(c, tenant_id=tenant_id, workflow_run_id=run_id, step_key=to_stage,
-                         step_definition=target, timestamp=stamp, status="READY", attempt_no=1)
+    if not same_stage:
+        create_step_instance(c, tenant_id=tenant_id, workflow_run_id=run_id, step_key=to_stage,
+                             step_definition=target, timestamp=stamp, status="READY", attempt_no=1)
     c.execute("""INSERT INTO workflow_run_events
         (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
          actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
@@ -103,12 +108,12 @@ def record_workflow_transition(c, *, tenant_id, project_id, task_id, from_stage,
          "STAGE_TRANSITIONED", from_stage, to_stage, actor_member_id, actor_type,
          comment or "", json.dumps(target, ensure_ascii=False), stamp,
          _next_event_sequence(c, tenant_id, run_id)))
-    if to_stage == "DONE":
-        status = "COMPLETED"
-    elif to_stage in ("CANCELLED", "CLOSED", "ARCHIVED"):
-        status = "CANCELLED"
-    else:
-        status = "ACTIVE"
+    # Run lifecycle is derived from explicit Workflow configuration, never from
+    # reserved stage names. A stage can opt into run_status when it truly closes
+    # the Run; otherwise the Run remains ACTIVE.
+    target_config = target if isinstance(target, dict) else {}
+    lifecycle = str(target_config.get("run_status") or "").upper()
+    status = lifecycle if lifecycle in {"ACTIVE", "COMPLETED", "CANCELLED"} else "ACTIVE"
     completed_at = stamp if status in ("COMPLETED", "CANCELLED") else None
     c.execute("""UPDATE workflow_runs SET current_stage_key=?,status=?,updated_at=?,completed_at=?
         WHERE tenant_id=? AND id=?""",
