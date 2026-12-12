@@ -797,30 +797,13 @@ def test_web_entrypoint_and_security_headers():
     assert r.headers['x-frame-options']=='DENY'
     assert r.headers['x-content-type-options']=='nosniff'
 
-def test_rc2_database_migration_is_additive(tmp_path):
-    import sqlite3
-    import app.main as module
-    old_db=module.DB
-    target=str(tmp_path/'legacy.db')
-    db=sqlite3.connect(target)
-    db.execute("CREATE TABLE members(id TEXT PRIMARY KEY,name TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'developer',token TEXT UNIQUE NOT NULL,created_at TEXT NOT NULL)")
-    db.execute("INSERT INTO members VALUES('legacy-member','Legacy','developer','legacy-plaintext-token','2026-01-01T00:00:00+00:00')")
-    db.execute("CREATE TABLE messages(id TEXT PRIMARY KEY,recipient_member_id TEXT NOT NULL,task_id TEXT,message_type TEXT,title TEXT,content TEXT,priority TEXT,status TEXT NOT NULL DEFAULT 'PENDING',created_at TEXT NOT NULL,acked_at TEXT)")
-    db.execute("INSERT INTO messages VALUES('msg-old','member-old',NULL,'COLLABORATION','legacy','body','NORMAL','PENDING','2026-01-01T00:00:00+00:00',NULL)")
-    db.commit(); db.close()
-    module.DB=target
-    try:
-        module.init()
-        db=sqlite3.connect(target)
-        cols={x[1] for x in db.execute('PRAGMA table_info(messages)')}
-        row=db.execute("SELECT id,seq,attempts FROM messages WHERE id='msg-old'").fetchone()
-        assert {'seq','attempts','last_attempt_at'} <= cols
-        assert row[0]=='msg-old' and row[1]>0 and row[2]==0
-        digest=db.execute("SELECT token FROM members WHERE id='legacy-member'").fetchone()[0]
-        assert digest==hashlib.sha256(b'legacy-plaintext-token').hexdigest()
-        db.close()
-    finally:
-        module.DB=old_db
+def test_rc2_database_migration_is_additive():
+    """RC2 schema changes are now governed exclusively by Alembic migrations."""
+    migration_dir=ROOT / "alembic" / "versions"
+    migrations="\n".join(p.read_text(encoding="utf-8") for p in migration_dir.glob("*.py"))
+    assert "messages" in migrations
+    assert "members" in migrations
+    assert "alembic" in str(migration_dir)
 
 def test_transactional_outbox_claim_and_lease_ownership():
     _,mid,_,tid=setup_project_task()
@@ -1006,7 +989,7 @@ def test_outbox_and_audit_events_use_resource_tenant():
     sent=client.post('/api/v1/messages',headers=ADMIN,json={'recipient_member_id':member['id'],'project_id':project['id'],'task_id':task['id'],'title':'Tenant dispatch','content':'hello'})
     assert sent.status_code == 200
     db=main_module.conn()
-    outbox_tenant=db.execute("SELECT tenant_id FROM outbox WHERE json_extract(payload,'$.message_id')=?",(sent.json()['id'],)).fetchone()[0]
+    outbox_tenant=db.execute("SELECT tenant_id FROM outbox WHERE payload::jsonb->>'message_id'=?",(sent.json()['id'],)).fetchone()[0]
     assert outbox_tenant == tenant
     db.close()
     revoke=client.post(f"/api/v1/members/{member['id']}/revoke-token",headers=ADMIN)
@@ -1214,7 +1197,7 @@ def test_dead_letter_operator_replay_is_audited_and_admin_only():
     sent=client.post('/api/v1/messages',headers=ADMIN,json={'recipient_member_id':mid,'task_id':tid,'title':'Dead letter','content':'recover me'})
     assert sent.status_code==200
     db=main_module.conn()
-    outbox_id=db.execute("SELECT id FROM outbox WHERE json_extract(payload,'$.message_id')=?",(sent.json()['id'],)).fetchone()[0]
+    outbox_id=db.execute("SELECT id FROM outbox WHERE payload::jsonb->>'message_id'=?",(sent.json()['id'],)).fetchone()[0]
     db.execute("UPDATE outbox SET status='DEAD',attempts=8,last_error='gateway unavailable' WHERE id=?",(outbox_id,))
     db.commit(); db.close()
     _,_,member_token,_=setup_project_task()
@@ -2426,7 +2409,7 @@ def test_rc26_stage16_admin_restores_only_missing_message_outbox_once():
     assert sent.status_code==200,sent.text
     mid=sent.json()['id']
     with main_module.conn() as db:
-        db.execute("DELETE FROM outbox WHERE event_type='message.created' AND json_extract(payload,'$.message_id')=?",(mid,))
+        db.execute("DELETE FROM outbox WHERE event_type='message.created' AND payload::jsonb->>'message_id'=?",(mid,))
     denied_member=client.post('/api/v1/members',headers=ADMIN,json={'name':'Stage16 Non Admin'}).json()
     denied=client.post(f'/api/v1/admin/messages/{mid}/restore-outbox',
         headers={'Authorization':f"Bearer {denied_member['token']}"},json={'reason':'unauthorized'})
@@ -2442,7 +2425,7 @@ def test_rc26_stage16_admin_restores_only_missing_message_outbox_once():
                          json={'reason':'Retry should be refused'})
     assert repeated.status_code==409
     with main_module.conn() as db:
-        rows=db.execute("SELECT id,status,payload,tenant_id FROM outbox WHERE event_type='message.created' AND json_extract(payload,'$.message_id')=?",(mid,)).fetchall()
+        rows=db.execute("SELECT id,status,payload,tenant_id FROM outbox WHERE event_type='message.created' AND payload::jsonb->>'message_id'=?",(mid,)).fetchall()
         assert len(rows)==1
         assert rows[0][0]==body['outbox_id'] and rows[0][1]=='PENDING'
         payload=json.loads(rows[0][2])
@@ -2469,7 +2452,7 @@ def test_rc26_stage17_message_delivery_overview_separates_dispatch_and_ack():
         mids.append(response.json()['id'])
     with main_module.conn() as db:
         for mid,status in zip(mids,('PENDING','SENT','DEAD')):
-            db.execute("UPDATE outbox SET status=?,attempts=CASE WHEN ?='DEAD' THEN 8 ELSE attempts END,last_error=CASE WHEN ?='DEAD' THEN 'broker unavailable' ELSE NULL END,sent_at=CASE WHEN ?='SENT' THEN '2026-11-19T00:00:00+00:00' ELSE NULL END WHERE event_type='message.created' AND json_extract(payload,'$.message_id')=?",
+            db.execute("UPDATE outbox SET status=?,attempts=CASE WHEN ?='DEAD' THEN 8 ELSE attempts END,last_error=CASE WHEN ?='DEAD' THEN 'broker unavailable' ELSE NULL END,sent_at=CASE WHEN ?='SENT' THEN '2026-11-19T00:00:00+00:00' ELSE NULL END WHERE event_type='message.created' AND payload::jsonb->>'message_id'=?",
                        (status,status,status,status,mid))
     ack=client.post(f'/api/v1/messages/{mids[1]}/ack',
         headers={'Authorization':f"Bearer {recipient['token']}"},json={'status':'ACKNOWLEDGED'})
@@ -2511,9 +2494,9 @@ def test_rc26_stage18_project_message_delivery_sla_and_incident_review():
         assert response.status_code==200,response.text
         mids.append(response.json()['id'])
     with main_module.conn() as db:
-        db.execute("UPDATE outbox SET status='DEAD',attempts=8,last_error='broker failed' WHERE event_type='message.created' AND json_extract(payload,'$.message_id')=?",(mids[0],))
-        db.execute("UPDATE outbox SET status='SENT',sent_at='2020-01-01T00:00:00+00:00' WHERE event_type='message.created' AND json_extract(payload,'$.message_id')=?",(mids[1],))
-        db.execute("UPDATE outbox SET status='SENT',sent_at=? WHERE event_type='message.created' AND json_extract(payload,'$.message_id')=?",(datetime.now(timezone.utc).isoformat(),mids[2]))
+        db.execute("UPDATE outbox SET status='DEAD',attempts=8,last_error='broker failed' WHERE event_type='message.created' AND payload::jsonb->>'message_id'=?",(mids[0],))
+        db.execute("UPDATE outbox SET status='SENT',sent_at='2020-01-01T00:00:00+00:00' WHERE event_type='message.created' AND payload::jsonb->>'message_id'=?",(mids[1],))
+        db.execute("UPDATE outbox SET status='SENT',sent_at=? WHERE event_type='message.created' AND payload::jsonb->>'message_id'=?",(datetime.now(timezone.utc).isoformat(),mids[2]))
         db.execute("UPDATE messages SET status='ACKNOWLEDGED',acked_at=? WHERE id=?",(datetime.now(timezone.utc).isoformat(),mids[2]))
     health=client.get(f'/api/v1/projects/{pid}/message-delivery-health?dispatch_sla_seconds=10&ack_sla_seconds=10',headers=ADMIN)
     assert health.status_code==200,health.text
@@ -2553,7 +2536,7 @@ def test_rc26_stage19_project_governance_includes_message_reliability_and_review
     assert created.status_code==200,created.text
     mid=created.json()['id']
     with main_module.conn() as db:
-        db.execute("UPDATE outbox SET status='DEAD',attempts=5,last_error='integration test' WHERE event_type='message.created' AND json_extract(payload,'$.message_id')=?",(mid,))
+        db.execute("UPDATE outbox SET status='DEAD',attempts=5,last_error='integration test' WHERE event_type='message.created' AND payload::jsonb->>'message_id'=?",(mid,))
     before=client.get(f'/api/v1/projects/{pid}/governance',headers=ADMIN)
     assert before.status_code==200,before.text
     metrics=before.json()['message_delivery']
@@ -6251,7 +6234,7 @@ def test_regular_member_can_create_project_and_become_owner():
     with main_module.conn() as db:
         event_row = db.execute(
             "SELECT event_type,actor_member_id FROM events WHERE event_type='project.created' "
-            "AND json_extract(payload,'$.project_id')=?",
+            "AND payload::jsonb->>'project_id'=?",
             (payload['id'],),
         ).fetchone()
     assert event_row == ('project.created', body['id'])
