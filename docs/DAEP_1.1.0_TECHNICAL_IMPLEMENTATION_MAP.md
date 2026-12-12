@@ -22,7 +22,7 @@
 | Workflow Orchestrator | `workflow_orchestrator.py` | 复用并收敛为 Runtime 决策层 |
 | Workflow Run Restart | restart lineage / idempotency 已存在 | 复用 |
 | Tenant/RLS | 现有 Runtime 表均有租户隔离设计 | 新表保持同一安全边界 |
-| Web2.0 | 已有 Workflow Designer / API / 类型体系 | 后续接入 Execution Center，不推倒重做 |
+| Web2.0 | 已有 Workflow Designer / API / 类型体系 | 作为 1.1.0 正式产品体验范围，演进为 Runtime 驱动的 Designer + Execution Center，不推倒重做 |
 
 ### 1.2 已存在但语义不足，需要扩展
 
@@ -170,7 +170,26 @@ Workflow Definition
 - Rework；
 - Run History。
 
-### Phase 5：Workflow Execution Center
+### Phase 5：Web 2.0 Workflow Experience
+目标：
+- 完整落地《DAEP Web 2.0 体验与系统架构改造方案》；
+- Workflow Designer；
+- Workflow Version / Publish；
+- Run 列表与详情；
+- Execution Center；
+- Run Timeline；
+- Step Detail；
+- Agent / Human / System Actor；
+- Artifact / Revision；
+- Agent Review；
+- Human Step；
+- Gate / Decision；
+- Rework / Loop；
+- Exception / Intervention；
+- Restart Lineage；
+- UI 全部基于真实 Runtime 数据。
+
+### Phase 6：稳定化
 目标：
 - Run 列表；
 - Run 详情；
@@ -303,9 +322,14 @@ PostgreSQL
 13. PostgreSQL 17 CI 全绿。
 14. Python 3.11 CI 全绿。
 
-## 10. 下一步
+## 10. Web 2.0 总纲
 
-Phase 0 已完成，下一步正式进入 **Phase 1：Runtime Domain Model**。
+1.1.0 的 Web 2.0 产品与架构总纲见：`docs/DAEP_WEB2.0_EXPERIENCE_AND_ARCHITECTURE.md`。
+该文档与本技术实施地图共同构成 1.1.0 的版本范围；Runtime 与 Web 2.0 必须协同完成。
+
+## 11. 下一步
+
+Phase 0 已完成，当前继续进入 **Phase 1：Runtime Domain Model / Phase 2：Runtime State Machine**，并在后续同步推进 Web 2.0 Runtime Experience。
 
 但 Phase 1 的第一项工作仍然不是立即写 Migration，而是完成：
 
