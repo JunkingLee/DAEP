@@ -14,6 +14,8 @@ from typing import Any
 STEP_TERMINAL = {"COMPLETED", "REJECTED", "FAILED", "CANCELLED"}
 GATE_TERMINAL = {"APPROVED", "REJECTED", "CANCELLED"}
 
+BRANCH_DECISION_TERMINAL = {"SELECTED", "CANCELLED"}
+
 
 def _id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex}"
@@ -347,6 +349,53 @@ def advance_completed_step(c, *, tenant_id: str, workflow_run_id: str,
         target_key=normalized[0], timestamp=timestamp,
     )
     return {"step": dict(step), "advanced": True, "step_instance": next_step}
+
+
+def select_next_branch(c, *, tenant_id: str, workflow_run_id: str,
+                       step_instance_id: str, selected_next_key: str,
+                       decided_by_member_id: str, idempotency_key: str,
+                       comment: str, timestamp: str) -> dict[str, Any]:
+    """Explicitly select one configured branch; never infer a branch automatically."""
+    if not selected_next_key or not idempotency_key:
+        raise ValueError("branch selection requires target and idempotency key")
+    existing = c.execute(
+        """SELECT * FROM workflow_run_events
+           WHERE tenant_id=? AND workflow_run_id=? AND event_type='BRANCH_SELECTED'
+             AND comment LIKE ? ORDER BY sequence_no DESC LIMIT 1""",
+        (tenant_id, workflow_run_id, "idempotency:"+idempotency_key+"%"),
+    ).fetchone()
+    if existing:
+        return {"idempotent": True, "event_id": existing["id"], "selected_next_key": selected_next_key}
+    step = c.execute(
+        "SELECT * FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? AND id=? FOR UPDATE",
+        (tenant_id, workflow_run_id, step_instance_id),
+    ).fetchone()
+    if not step:
+        raise LookupError("step instance not found")
+    if step["status"] != "COMPLETED":
+        raise ValueError("branch selection requires a completed Step Instance")
+    definition = _json_object(step["step_definition_snapshot_json"], "step definition snapshot is invalid")
+    candidates = [str(x).strip().upper() for x in definition.get("next_keys", [])
+                  if str(x).strip()] if isinstance(definition.get("next_keys"), list) else []
+    target = str(selected_next_key).strip().upper()
+    if len(candidates) < 2:
+        raise ValueError("branch selection requires multiple configured next steps")
+    if target not in candidates:
+        raise ValueError("selected branch is not configured for this Step")
+    run = _workflow_run(c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, lock=True)
+    nodes = _workflow_snapshot_nodes(run)
+    if target not in nodes:
+        raise ValueError("selected branch target is not in the Workflow Run snapshot")
+    _append_run_event(
+        c, run=run, event_type="BRANCH_SELECTED", actor_member_id=decided_by_member_id,
+        actor_type="MEMBER", comment="idempotency:"+idempotency_key+" "+(comment or ""),
+        stage=nodes[target], timestamp=timestamp,
+    )
+    next_step = _activate_next_step(
+        c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, source_step=dict(step),
+        target_key=target, timestamp=timestamp,
+    )
+    return {"idempotent": False, "selected_next_key": target, "step_instance": next_step}
 
 
 def _continue_after_gate(c, *, tenant_id: str, gate: dict[str, Any],
