@@ -1,19 +1,13 @@
 from datetime import datetime, timezone
 from pathlib import Path
 import os, tempfile, hashlib, sqlite3, json
-os.environ['DAEP_DB_PATH']=os.path.join(tempfile.gettempdir(),'daep-test-suite-v3.db')
-os.environ['DAEP_TEST_ALLOW_SQLITE']='1'
-os.environ['DAEP_ADMIN_TOKEN']='test-admin-token-with-32-characters-minimum'
-os.environ['DAEP_WORKER_TOKEN']='test-worker-token-with-32-characters-minimum'
-try: os.remove(os.environ['DAEP_DB_PATH'])
-except FileNotFoundError: pass
 from fastapi.testclient import TestClient
 from app.main import app, init
 import app.main as main_module
 init()
 client=TestClient(app)
-ADMIN={'Authorization':'Bearer test-admin-token-with-32-characters-minimum'}
-WORKER={'Authorization':'Bearer test-worker-token-with-32-characters-minimum'}
+ADMIN={'Authorization':'Bearer '+os.environ['DAEP_ADMIN_TOKEN']}
+WORKER={'Authorization':'Bearer '+os.environ['DAEP_WORKER_TOKEN']}
 
 
 def test_runtime_requires_postgres_without_legacy_test_switch(monkeypatch):
