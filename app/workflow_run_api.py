@@ -5,6 +5,7 @@ from app.workflow_run_store import workflow_snapshot_digest
 from fastapi import Header, HTTPException
 from pydantic import BaseModel, Field
 from app.workflow_runtime_service import create_human_execution, complete_human_execution, decide_gate
+from app.workflow_execution_center_read_model import build_workflow_execution_center
 
 
 class HumanStepExecutionIn(BaseModel):
@@ -88,6 +89,21 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             return {"project_id":project_id,"items":items,"total":total,"limit":limit,
                     "offset":offset,"has_more":offset+len(items)<total}
 
+
+
+    @app.get("/api/v1/projects/{project_id}/workflow-runs/{run_id}/execution-center")
+    def workflow_run_execution_center(project_id: str, run_id: str,
+                                      authorization: str = Header(None)):
+        """Return one unified, read-only runtime model for the Web 2.0 Execution Center."""
+        with conn() as c:
+            _, tenant_id = project_context(c, project_id, authorization)
+            try:
+                return build_workflow_execution_center(
+                    c, tenant_id=tenant_id, project_id=project_id,
+                    workflow_run_id=run_id,
+                )
+            except LookupError as exc:
+                raise HTTPException(404, str(exc)) from exc
 
 
     @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/steps/{step_instance_id}/human-execution")
