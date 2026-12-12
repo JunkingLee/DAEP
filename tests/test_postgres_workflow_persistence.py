@@ -1,4 +1,5 @@
 """PostgreSQL-backed Workflow Run persistence regression tests."""
+import json
 import os
 import uuid
 from types import SimpleNamespace
@@ -103,7 +104,7 @@ def test_runtime_step_and_gate_instances_are_authoritative_runtime_state():
         assert steps[0]["step_key"] == run["current_stage_key"]
         assert steps[0]["status"] == "READY"
         db.execute("UPDATE workflow_step_instances SET status='COMPLETED',completed_at=?,updated_at=? WHERE tenant_id=? AND workflow_run_id=?", ("2026-12-12T00:00:00+00:00","2026-12-12T00:00:00+00:00",run["tenant_id"],run["id"]))
-        db.execute("INSERT INTO workflow_gate_instances (id,tenant_id,workflow_run_id,step_instance_id,gate_key,status,approver_snapshot_json,definition_snapshot_json,opened_at) VALUES (?,?,?,?,?,?,?,?,?)", ("gate_test_"+suffix,run["tenant_id"],run["id"],steps[0]["id"] if "id" in steps[0] else db.execute("SELECT id FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? LIMIT 1",(run["tenant_id"],run["id"])).fetchone()["id"],"human-check","WAITING",'[{"member_id":"admin"}]','{"required":true}',"2026-12-12T00:00:00+00:00"))
+        db.execute("INSERT INTO workflow_gate_instances (id,tenant_id,workflow_run_id,step_instance_id,gate_key,status,approver_snapshot_json,definition_snapshot_json,opened_at) VALUES (?,?,?,?,?,?,?,?,?)", ("gate_test_"+suffix,run["tenant_id"],run["id"],steps[0]["id"] if "id" in steps[0] else db.execute("SELECT id FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? LIMIT 1",(run["tenant_id"],run["id"])).fetchone()["id"],"human-check","WAITING",'[{"member_id":"member-admin"}]','{"required":true}',"2026-12-12T00:00:00+00:00"))
         gate = db.execute("SELECT status,gate_key FROM workflow_gate_instances WHERE tenant_id=? AND id=?", (run["tenant_id"],"gate_test_"+suffix)).fetchone()
         assert gate["status"] == "WAITING"
         assert gate["gate_key"] == "human-check"
@@ -146,7 +147,7 @@ def test_agent_execution_binds_to_step_and_review_completes_agent_step():
         plan = SimpleNamespace(
             tenant_id=run["tenant_id"], project_id=project_id, task_id=task_id,
             workflow_run_id=run["id"], stage_key=step["step_key"],
-            profile_key="default", initiated_by_member_id="admin",
+            profile_key="default", initiated_by_member_id="member-admin",
             idempotency_key=f"binding:{suffix}", timeout_seconds=300,
             max_retries=1, retry_delay_seconds=0,
         )
@@ -187,7 +188,7 @@ def test_agent_execution_binds_to_step_and_review_completes_agent_step():
         )
         record_agent_artifact_review(
             db, tenant_id=run["tenant_id"], artifact_revision_id=revision["id"],
-            artifact_id=artifact_id, reviewer_member_id="admin",
+            artifact_id=artifact_id, reviewer_member_id="member-admin",
             decision="APPROVED", comment="accepted",
             idempotency_key=f"review:{suffix}", timestamp="2026-12-12T00:03:00+00:00",
         )
@@ -234,7 +235,7 @@ def test_agent_execution_claim_moves_bound_step_to_running():
         plan = SimpleNamespace(
             tenant_id=run["tenant_id"], project_id=project_id, task_id=task.json()["id"],
             workflow_run_id=run["id"], stage_key=step["step_key"], profile_key="default",
-            initiated_by_member_id="admin", idempotency_key=f"lifecycle:{suffix}",
+            initiated_by_member_id="member-admin", idempotency_key=f"lifecycle:{suffix}",
             timeout_seconds=300, max_retries=0, retry_delay_seconds=0,
         )
         execution, created = create_or_get_execution(
@@ -411,7 +412,7 @@ def test_completed_step_opens_gate_and_approval_activates_configured_path():
         stages = [
             {"key":"REVIEW_STEP_"+suffix, "name":"Review", "order":1, "next_keys":[],
              "node_config":{"node_type":"MANUAL","gate":{
-                 "enabled":True,"key":"GATE_"+suffix,"approver_member_ids":["admin"],
+                 "enabled":True,"key":"GATE_"+suffix,"approver_member_ids":["member-admin"],
                  "approved_next_key":"PASS_"+suffix,"rejected_next_key":"REWORK_"+suffix}}},
             {"key":"PASS_"+suffix, "name":"Pass", "order":2, "next_keys":[],
              "node_config":{"node_type":"SYSTEM"}},
@@ -428,14 +429,14 @@ def test_completed_step_opens_gate_and_approval_activates_configured_path():
                                         step_instance_id=step_id, timestamp="2026-12-12T04:01:00+00:00")
         gate = opened["gate"]
         assert gate["status"] == "WAITING"
-        assert __import__("json").loads(gate["approver_snapshot_json"])[0]["member_id"] == "admin"
+        assert __import__("json").loads(gate["approver_snapshot_json"])[0]["member_id"] == "member-admin"
         approved = decide_gate(db, tenant_id=run["tenant_id"], gate_instance_id=gate["id"],
-                               decision="APPROVED", decided_by_member_id="admin", comment="ok",
+                               decision="APPROVED", decided_by_member_id="member-admin", comment="ok",
                                idempotency_key=f"gate:{suffix}:approve", timestamp="2026-12-12T04:02:00+00:00")
         assert approved["decision"] == "APPROVED"
         replay = decide_gate(
             db, tenant_id=run["tenant_id"], gate_instance_id=gate["id"],
-            decision="APPROVED", decided_by_member_id="admin", comment="ok",
+            decision="APPROVED", decided_by_member_id="member-admin", comment="ok",
             idempotency_key=f"gate:{suffix}:approve", timestamp="2026-12-12T04:03:00+00:00")
         assert replay["id"] == approved["id"]
         decision_count = db.execute(
@@ -473,7 +474,7 @@ def test_rejected_gate_creates_configured_rework_step_and_preserves_history():
         stages = [
             {"key":"REVIEW_"+suffix, "name":"Review", "order":1, "next_keys":[],
              "node_config":{"node_type":"MANUAL","gate":{
-                 "enabled":True,"key":"GATE_"+suffix,"approver_member_ids":["admin"],
+                 "enabled":True,"key":"GATE_"+suffix,"approver_member_ids":["member-admin"],
                  "approved_next_key":"PASS_"+suffix,"rejected_next_key":"REWORK_"+suffix}}},
             {"key":"PASS_"+suffix, "name":"Pass", "order":2, "next_keys":[],
              "node_config":{"node_type":"SYSTEM"}},
@@ -489,7 +490,7 @@ def test_rejected_gate_creates_configured_rework_step_and_preserves_history():
         gate = advance_completed_step(db, tenant_id=run["tenant_id"], workflow_run_id=run["id"],
                                       step_instance_id=step_id, timestamp="2026-12-12T05:01:00+00:00")["gate"]
         decision = decide_gate(db, tenant_id=run["tenant_id"], gate_instance_id=gate["id"],
-                               decision="REJECTED", decided_by_member_id="admin", comment="需要返工",
+                               decision="REJECTED", decided_by_member_id="member-admin", comment="需要返工",
                                idempotency_key=f"gate:{suffix}:reject", timestamp="2026-12-12T05:02:00+00:00")
         assert decision["decision"] == "REJECTED"
         rework = db.execute(
@@ -528,7 +529,7 @@ def test_human_step_execution_completes_step_and_uses_runtime_continuation():
         ).fetchone()
         stages = [
             {"key":"HUMAN_"+suffix, "name":"Human Work", "order":1, "next_keys":["NEXT_"+suffix],
-             "actor_member_ids":["admin"], "node_config":{"node_type":"MANUAL"}},
+             "actor_member_ids":["member-admin"], "node_config":{"node_type":"MANUAL"}},
             {"key":"NEXT_"+suffix, "name":"Next", "order":2, "next_keys":[],
              "node_config":{"node_type":"SYSTEM"}},
         ]
@@ -536,13 +537,13 @@ def test_human_step_execution_completes_step_and_uses_runtime_continuation():
         from app.workflow_runtime_service import create_human_execution, complete_human_execution
         execution = create_human_execution(
             db, tenant_id=run["tenant_id"], workflow_run_id=run["id"],
-            step_instance_id=step_id, actor_member_id="admin",
+            step_instance_id=step_id, actor_member_id="member-admin",
             timestamp="2026-12-12T06:00:00+00:00", idempotency_key=f"human:{suffix}",
         )
         assert execution["status"] == "RUNNING"
         completed = complete_human_execution(
             db, tenant_id=run["tenant_id"], execution_id=execution["id"],
-            actor_member_id="admin", timestamp="2026-12-12T06:01:00+00:00",
+            actor_member_id="member-admin", timestamp="2026-12-12T06:01:00+00:00",
         )
         assert completed["status"] == "COMPLETED"
         current = db.execute(
@@ -597,7 +598,7 @@ def test_execution_center_returns_unified_runtime_read_model():
                 max_retries,retry_delay_seconds,result_json,created_at,updated_at)
                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (execution_id,run["tenant_id"],project_id,task_id,run["id"],step["id"],
-             step["step_key"],"default","admin","center:"+suffix,"PLANNED",300,1,1,"{}",
+             step["step_key"],"default","member-admin","center:"+suffix,"PLANNED",300,1,1,"{}",
              "2026-12-12T00:00:00+00:00","2026-12-12T00:00:00+00:00"),
         )
         db.execute(
@@ -714,7 +715,7 @@ def test_execution_center_exposes_explicit_branch_and_rework_lineage():
         branch = select_next_branch(
             db, tenant_id=run["tenant_id"], workflow_run_id=run["id"],
             step_instance_id=step_id, selected_next_key="PATH_A_" + suffix,
-            decided_by_member_id="admin", idempotency_key="branch-lineage-"+suffix,
+            decided_by_member_id="member-admin", idempotency_key="branch-lineage-"+suffix,
             comment="choose configured A", timestamp="2026-12-12T03:02:00+00:00",
         )
         assert branch["selected_next_key"] == "PATH_A_" + suffix
