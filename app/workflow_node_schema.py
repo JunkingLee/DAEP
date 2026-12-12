@@ -96,6 +96,7 @@ class WorkflowNodeConfig(StrictModel):
     max_retries: int = Field(default=0, ge=0, le=5)
     retry_delay_seconds: int = Field(default=30, ge=1, le=3600)
     gate: WorkflowGateConfig | None = None
+    actor_member_ids: list[str] = Field(default_factory=list, max_length=20)
 
     @field_validator("agent_profile_key", "script_registry_key")
     @classmethod
