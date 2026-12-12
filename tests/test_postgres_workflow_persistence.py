@@ -663,3 +663,81 @@ def test_multi_branch_requires_explicit_runtime_selection():
     )
     assert response.status_code == 200, response.text
     assert response.json()["branch_selection"]["step_instance"]["step_key"] == "BRANCH_B"
+
+def test_execution_center_exposes_explicit_branch_and_rework_lineage():
+    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    suffix = uuid.uuid4().hex[:10]
+    client = TestClient(main.app)
+    project = client.post("/api/v1/projects", headers=headers, json={"name": f"Lineage center {suffix}"})
+    assert project.status_code == 200, project.text
+    project_id = project.json()["id"]
+    requirement = client.post("/api/v1/requirements", headers=headers, json={
+        "project_id": project_id, "title": f"Lineage requirement {suffix}",
+        "description": "Execution Center lineage", "acceptance_criteria": ["branch and rework"],
+    })
+    assert requirement.status_code == 200, requirement.text
+    task = client.post("/api/v1/tasks", headers=headers, json={
+        "requirement_id": requirement.json()["id"], "title": f"Lineage task {suffix}",
+        "description": "Explicit branch selection and rework lineage",
+    })
+    assert task.status_code == 200, task.text
+
+    with main.conn() as db:
+        run = db.execute(
+            "SELECT id,tenant_id,current_stage_key FROM workflow_runs "
+            "WHERE project_id=? AND task_id=? AND status='ACTIVE'",
+            (project_id, task.json()["id"]),
+        ).fetchone()
+        assert run is not None
+        stages = [
+            {"key": "BRANCH_" + suffix, "name": "分支入口", "order": 1,
+             "next_keys": ["PATH_A_" + suffix, "PATH_B_" + suffix],
+             "node_config": {"node_type": "SYSTEM"}},
+            {"key": "PATH_A_" + suffix, "name": "路径 A", "order": 2,
+             "next_keys": ["BRANCH_" + suffix], "node_config": {"node_type": "SYSTEM"}},
+            {"key": "PATH_B_" + suffix, "name": "路径 B", "order": 3,
+             "node_config": {"node_type": "SYSTEM"}},
+        ]
+        step_id = _configure_runtime_snapshot(db, run["id"], run["tenant_id"], stages)
+        db.execute(
+            "UPDATE workflow_step_instances SET status='COMPLETED',completed_at=?,updated_at=? "
+            "WHERE tenant_id=? AND id=?",
+            ("2026-12-12T03:00:00+00:00", "2026-12-12T03:00:00+00:00",
+             run["tenant_id"], step_id),
+        )
+        from app.workflow_runtime_service import advance_completed_step, select_next_branch, _activate_next_step
+        result = advance_completed_step(
+            db, tenant_id=run["tenant_id"], workflow_run_id=run["id"],
+            step_instance_id=step_id, timestamp="2026-12-12T03:01:00+00:00",
+        )
+        assert result["reason"] == "branch_selection_required"
+        branch = select_next_branch(
+            db, tenant_id=run["tenant_id"], workflow_run_id=run["id"],
+            step_instance_id=step_id, selected_next_key="PATH_A_" + suffix,
+            decided_by_member_id="admin", idempotency_key="branch-lineage-"+suffix,
+            comment="choose configured A", timestamp="2026-12-12T03:02:00+00:00",
+        )
+        assert branch["selected_next_key"] == "PATH_A_" + suffix
+        path_a = branch["step_instance"]
+        rework = _activate_next_step(
+            db, tenant_id=run["tenant_id"], workflow_run_id=run["id"],
+            source_step=path_a, target_key="BRANCH_" + suffix,
+            timestamp="2026-12-12T03:03:00+00:00", rework=True,
+        )
+        assert rework["rework_of_step_instance_id"] == path_a["id"]
+
+        from app.workflow_execution_center_read_model import build_workflow_execution_center
+        model = build_workflow_execution_center(
+            db, tenant_id=run["tenant_id"], project_id=project_id, workflow_run_id=run["id"],
+        )
+        assert model["branch_selections"][0]["selected_next_key"] == "PATH_A_" + suffix
+        assert any(
+            link["from_step_instance_id"] == path_a["id"]
+            and link["to_step_instance_id"] == rework["id"]
+            for link in model["rework_links"]
+        )
+        assert any(
+            step["id"] == rework["id"] and step["rework"]["is_rework"]
+            for step in model["steps"]
+        )
+
