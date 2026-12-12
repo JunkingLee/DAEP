@@ -3,11 +3,6 @@ import sys
 import tempfile
 import sqlite3
 
-if "app.main" not in sys.modules:
-    os.environ["DAEP_DB_PATH"] = os.path.join(tempfile.gettempdir(), "daep-rc22-standalone.db")
-    os.environ["DAEP_ADMIN_TOKEN"] = "rc22-admin-token-with-32-characters-minimum"
-    os.environ["DAEP_WORKER_TOKEN"] = "rc22-worker-token-with-32-characters-minimum"
-
 from fastapi.testclient import TestClient
 import app.main as main_module
 
