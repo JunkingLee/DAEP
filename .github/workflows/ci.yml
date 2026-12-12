@@ -59,8 +59,13 @@ jobs:
           DAEP_PRIVILEGED_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_test
           DAEP_ADMIN_TOKEN: "ci-admin-token-abcdefghijklmnopqrstuvwxyz-012345"
           DAEP_WORKER_TOKEN: "ci-worker-token-abcdefghijklmnopqrstuvwxyz-678901"
+          PGPASSWORD: postgres
         run: |
+          psql "host=127.0.0.1 port=5432 user=postgres dbname=daep_test" -v ON_ERROR_STOP=1 -c "CREATE ROLE daep_bootstrap NOLOGIN"
+          psql "host=127.0.0.1 port=5432 user=postgres dbname=daep_test" -v ON_ERROR_STOP=1 -c "CREATE ROLE daep_runtime NOLOGIN"
+          psql "host=127.0.0.1 port=5432 user=postgres dbname=daep_test" -v ON_ERROR_STOP=1 -c "CREATE ROLE daep_privileged_login NOLOGIN"
           python -c "import app.main; app.main.bootstrap()"
+          alembic upgrade head
           pytest -q
 
   web2-build:
@@ -386,6 +391,9 @@ jobs:
           DAEP_ADMIN_TOKEN: "browser-e2e-admin-token-abcdefghijklmnopqrstuvwxyz-012345"
           DAEP_WORKER_TOKEN: "browser-e2e-worker-token-abcdefghijklmnopqrstuvwxyz-678901"
         run: |
+          psql "host=127.0.0.1 port=5432 user=postgres dbname=daep_browser_e2e" -v ON_ERROR_STOP=1 -c "CREATE ROLE daep_bootstrap NOLOGIN"
+          psql "host=127.0.0.1 port=5432 user=postgres dbname=daep_browser_e2e" -v ON_ERROR_STOP=1 -c "CREATE ROLE daep_runtime NOLOGIN"
+          psql "host=127.0.0.1 port=5432 user=postgres dbname=daep_browser_e2e" -v ON_ERROR_STOP=1 -c "CREATE ROLE daep_privileged_login NOLOGIN"
           python -c "import app.main; app.main.bootstrap()"
           alembic upgrade head
           pytest -q tests/test_agent_management_e2e.py tests/test_task_collaboration_ui_e2e.py tests/test_agent_grant_workbench_e2e.py tests/test_requirement_data_e2e.py
