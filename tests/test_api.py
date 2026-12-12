@@ -821,7 +821,7 @@ def test_outbox_failure_schedules_retry():
 
 
 def test_rc26_stage9_expired_outbox_lease_reclaims_and_rejects_stale_worker():
-        _,member_id,member_token,task_id=setup_project_task()
+    _,member_id,member_token,task_id=setup_project_task()
     sent=client.post('/api/v1/messages',headers=ADMIN,json={
         'recipient_member_id':member_id,'task_id':task_id,
         'title':'Lease recovery','content':'Recover after worker interruption'})
