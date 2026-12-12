@@ -196,3 +196,63 @@ def test_agent_execution_binds_to_step_and_review_completes_agent_step():
             (run["tenant_id"], step["id"]),
         ).fetchone()
         assert final_step["status"] == "COMPLETED"
+
+
+def test_agent_execution_claim_moves_bound_step_to_running():
+    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    suffix = uuid.uuid4().hex[:10]
+    client = TestClient(main.app)
+    project = client.post("/api/v1/projects", headers=headers,
+                          json={"name": f"Execution lifecycle {suffix}"})
+    assert project.status_code == 200, project.text
+    project_id = project.json()["id"]
+    requirement = client.post("/api/v1/requirements", headers=headers, json={
+        "project_id": project_id, "title": f"Lifecycle requirement {suffix}",
+        "description": "Execution claim lifecycle", "acceptance_criteria": ["running"],
+    })
+    assert requirement.status_code == 200, requirement.text
+    task = client.post("/api/v1/tasks", headers=headers, json={
+        "requirement_id": requirement.json()["id"],
+        "title": f"Lifecycle task {suffix}",
+        "description": "Claiming an execution starts its Step Instance",
+    })
+    assert task.status_code == 200, task.text
+
+    with main.conn() as db:
+        run = db.execute(
+            "SELECT id,tenant_id,current_stage_key FROM workflow_runs "
+            "WHERE project_id=? AND task_id=? AND status='ACTIVE'",
+            (project_id, task.json()["id"]),
+        ).fetchone()
+        step = db.execute(
+            "SELECT id,status,step_key FROM workflow_step_instances "
+            "WHERE tenant_id=? AND workflow_run_id=? ORDER BY updated_at,id LIMIT 1",
+            (run["tenant_id"], run["id"]),
+        ).fetchone()
+        from app.workflow_agent_execution_store import create_or_get_execution, claim_execution_leases
+
+        plan = SimpleNamespace(
+            tenant_id=run["tenant_id"], project_id=project_id, task_id=task.json()["id"],
+            workflow_run_id=run["id"], stage_key=step["step_key"], profile_key="default",
+            initiated_by_member_id="admin", idempotency_key=f"lifecycle:{suffix}",
+            timeout_seconds=300, max_retries=0, retry_delay_seconds=0,
+        )
+        execution, created = create_or_get_execution(
+            db, plan, "2026-12-12T01:00:00+00:00"
+        )
+        assert created is True
+        assert execution["step_instance_id"] == step["id"]
+
+        claimed = claim_execution_leases(
+            db, worker_id="worker-lifecycle", limit=1, lease_seconds=300,
+            timestamp="2026-12-12T01:01:00+00:00",
+            lease_expires_at="2026-12-12T01:06:00+00:00",
+            project_id=project_id, tenant_id=run["tenant_id"],
+        )
+        assert len(claimed) == 1
+        assert claimed[0]["step_instance_id"] == step["id"]
+        current = db.execute(
+            "SELECT status FROM workflow_step_instances WHERE tenant_id=? AND id=?",
+            (run["tenant_id"], step["id"]),
+        ).fetchone()
+        assert current["status"] == "RUNNING"
