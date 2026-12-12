@@ -202,7 +202,6 @@ def init():
         raise RuntimeError('Set a unique DAEP_ADMIN_TOKEN of at least 32 characters before starting DAEP')
     with conn() as c:
         schema='''
-        PRAGMA foreign_keys=ON;
         CREATE TABLE IF NOT EXISTS tenants(id TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'ACTIVE',created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS members(id TEXT PRIMARY KEY,name TEXT NOT NULL,username TEXT UNIQUE,role TEXT NOT NULL DEFAULT 'developer',token TEXT UNIQUE NOT NULL,created_at TEXT NOT NULL,tenant_id TEXT NOT NULL DEFAULT 'tenant-default',token_status TEXT NOT NULL DEFAULT 'ACTIVE',token_created_at TEXT,token_revoked_at TEXT,token_expires_at TEXT,oidc_subject TEXT,oidc_email TEXT,password_hash TEXT,password_status TEXT NOT NULL DEFAULT 'ACTIVE');
         CREATE TABLE IF NOT EXISTS schema_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
@@ -321,9 +320,6 @@ def init():
         CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,event_type TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'PENDING',attempts INTEGER NOT NULL DEFAULT 0,available_at TEXT NOT NULL,lease_until TEXT,lease_owner TEXT,lease_token TEXT,last_error TEXT,created_at TEXT NOT NULL,sent_at TEXT,tenant_id TEXT NOT NULL DEFAULT 'tenant-default');
         CREATE INDEX IF NOT EXISTS idx_outbox_ready ON outbox(status,available_at,lease_until);
         '''
-        schema=schema.replace('INTEGER PRIMARY KEY AUTOINCREMENT','BIGSERIAL PRIMARY KEY')
-            schema=schema.replace('CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT','CREATE TABLE IF NOT EXISTS messages(seq BIGSERIAL PRIMARY KEY')
-            schema=schema.replace('CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY','CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY')
         for stmt in [x.strip() for x in schema.split(';') if x.strip()]:
             # Agent identity grant tables are managed by their PostgreSQL migration.
             if stmt.startswith('CREATE TABLE IF NOT EXISTS agent_task_grants') or stmt.startswith('CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_task_grants_') or stmt.startswith('CREATE INDEX IF NOT EXISTS idx_agent_task_grants_'):
@@ -332,8 +328,8 @@ def init():
                 c.execute("INSERT INTO tenants(id,name,status,created_at) VALUES('tenant-default','Default Tenant','ACTIVE',?) ON CONFLICT (id) DO NOTHING",(now(),))
         # Versioned, additive schema ledger. Existing RC databases are baselined without destructive changes.
         c.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)")
-        c.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES('0005-rc5-baseline',?)",(now(),))
-        c.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES('0006-tenant-indexes-oidc-state',?)",(now(),))
+        c.execute("INSERT INTO schema_migrations(version,applied_at) VALUES('0005-rc5-baseline',?) ON CONFLICT (version) DO NOTHING",(now(),))
+        c.execute("INSERT INTO schema_migrations(version,applied_at) VALUES('0006-tenant-indexes-oidc-state',?) ON CONFLICT (version) DO NOTHING",(now(),))
         # Additive tenant and credential lifecycle migrations.
         work_package_cols={r['name'] for r in c.execute("SELECT column_name AS name FROM information_schema.columns WHERE table_schema='public' AND table_name='task_work_packages'").fetchall()}
         for col,ddl in [('needs_attention','INTEGER NOT NULL DEFAULT 0'),('stalled_at','TEXT'),('stall_reason','TEXT'),('correlation_id','TEXT'),('sla_due_at','TEXT'),('risk_state',"TEXT NOT NULL DEFAULT 'ON_TRACK'")]:
@@ -436,30 +432,12 @@ def init():
         bootstrap_password=os.getenv('DAEP_BOOTSTRAP_ADMIN_PASSWORD','')
         if bootstrap_password and len(bootstrap_password)>=12:
             c.execute("UPDATE members SET password_hash=?,password_status='ACTIVE' WHERE id='member-admin' AND (password_hash IS NULL OR password_hash='')",(hash_password(bootstrap_password),))
-        c.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES('0007-platform-admin-boundary',?)",(now(),))
-        # Additive migration for databases created by earlier release candidates.
-        cols={r['name'] for r in c.execute('PRAGMA table_info(messages)')}
-        if 'tenant_id' not in cols:
-            c.execute("ALTER TABLE messages ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'tenant-default'")
-            c.execute("UPDATE messages SET tenant_id=COALESCE((SELECT tenant_id FROM members WHERE members.id=messages.recipient_member_id), 'tenant-default') WHERE tenant_id='tenant-default'")
-        if 'seq' not in cols:
-            c.execute('ALTER TABLE messages RENAME TO messages_legacy')
-            c.execute("CREATE TABLE messages(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE NOT NULL,recipient_member_id TEXT NOT NULL,tenant_id TEXT NOT NULL DEFAULT 'tenant-default',task_id TEXT,message_type TEXT,title TEXT,content TEXT,priority TEXT,status TEXT NOT NULL DEFAULT 'PENDING',created_at TEXT NOT NULL,acked_at TEXT,attempts INTEGER NOT NULL DEFAULT 0,last_attempt_at TEXT)")
-            c.execute('INSERT INTO messages(id,recipient_member_id,task_id,message_type,title,content,priority,status,created_at,acked_at) SELECT id,recipient_member_id,task_id,message_type,title,content,priority,status,created_at,acked_at FROM messages_legacy ORDER BY created_at')
-            c.execute('DROP TABLE messages_legacy')
+        c.execute("INSERT INTO schema_migrations(version,applied_at) VALUES('0007-platform-admin-boundary',?) ON CONFLICT (version) DO NOTHING",(now(),))
         c.execute('CREATE INDEX IF NOT EXISTS idx_messages_inbox ON messages(recipient_member_id,status,seq)')
         c.execute('CREATE INDEX IF NOT EXISTS idx_messages_tenant_seq ON messages(tenant_id,seq)')
-        c.execute("INSERT OR IGNORE INTO project_members(project_id,member_id,role,joined_at) SELECT id,created_by,'owner',created_at FROM projects WHERE created_by IS NOT NULL")
-        c.execute("INSERT OR IGNORE INTO project_members(project_id,member_id,role,joined_at) SELECT DISTINCT r.project_id,a.member_id,'member',t.created_at FROM assignments a JOIN tasks t ON t.id=a.task_id JOIN requirements r ON r.id=t.requirement_id")
+        c.execute("INSERT INTO project_members(project_id,member_id,role,joined_at) SELECT id,created_by,'owner',created_at FROM projects WHERE created_by IS NOT NULL ON CONFLICT(project_id,member_id) DO NOTHING")
+        c.execute("INSERT INTO project_members(project_id,member_id,role,joined_at) SELECT DISTINCT r.project_id,a.member_id,'member',t.created_at FROM assignments a JOIN tasks t ON t.id=a.task_id JOIN requirements r ON r.id=t.requirement_id ON CONFLICT(project_id,member_id) DO NOTHING")
     # Keep direct init() callers (including maintenance scripts and tests) schema-complete.
-    from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
-    from app.workflow_run_store import ensure_workflow_run_schema
-    from app.requirement_analysis_api import ensure_requirement_analysis_schema
-    from app.gitlab_evidence_store import ensure_gitlab_evidence_schema
-    ensure_workflow_agent_execution_schema(conn)
-    ensure_workflow_run_schema(conn)
-    ensure_requirement_analysis_schema(conn)
-    ensure_gitlab_evidence_schema(conn)
 
 def hash_password(password):
     salt=secrets.token_bytes(16)
@@ -3029,7 +3007,7 @@ def create_task(b:TaskIn,authorization:str=Header(None)):
             project_tenant=c.execute('SELECT tenant_id FROM projects WHERE id=?',(req['project_id'],)).fetchone()['tenant_id']
             if member_row['tenant_id'] != project_tenant: raise HTTPException(400,'Assignee belongs to a different tenant')
             c.execute('INSERT INTO assignments VALUES(?,?)',(tid,mid))
-            c.execute("INSERT OR IGNORE INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,'other',?)",(req['project_id'],mid,'member',now()))
+            c.execute("INSERT INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,'other',?)",(req['project_id'],mid,'member',now()))
         for dep in b.dependencies: c.execute('INSERT INTO dependencies VALUES(?,?)',(tid,dep))
         event(c,'task.created',a['id'],tid,{'title':b.title})
         from app.workflow_run_store import start_workflow_run
@@ -4471,7 +4449,7 @@ def reassign_work_package(package_id:str,b:WorkPackageReassignIn,authorization:s
         _lock_agent_policy_task(c,package['child_task_id'])
         _revoke_task_agent_grants_for_assignee_change(c,package['child_task_id'],a['id'],'Human task assignee changed',stamp,assignee_member_id=package['assignee_member_id'])
         c.execute('DELETE FROM assignments WHERE task_id=? AND member_id=?',(package['child_task_id'],package['assignee_member_id']))
-        c.execute('INSERT OR IGNORE INTO assignments(task_id,member_id) VALUES(?,?)',(package['child_task_id'],b.assignee_member_id))
+        c.execute('INSERT INTO assignments(task_id,member_id) VALUES(?,?)',(package['child_task_id'],b.assignee_member_id))
         c.execute('UPDATE task_work_packages SET assignee_member_id=?,agent_name=?,needs_attention=0,stalled_at=NULL,stall_reason=NULL,updated_at=? WHERE id=?',(b.assignee_member_id,agent_name,stamp,package_id))
         c.execute('UPDATE tasks SET updated_at=? WHERE id=?',(stamp,package['child_task_id']))
         mid='msg_'+uuid.uuid4().hex[:12]
@@ -4639,8 +4617,8 @@ def respond_task_delegation(did:str,b:dict,authorization:str=Header(None)):
                 event(c,'task.delegation.expired',a['id'],row['task_id'],{'delegation_id':did})
             return JSONResponse(status_code=410,content={'detail':'Delegation offer has expired','status':'EXPIRED'})
         if decision=='ACCEPT':
-            c.execute('INSERT OR IGNORE INTO assignments(task_id,member_id) VALUES(?,?)',(row['task_id'],a['id']))
-            c.execute('INSERT OR IGNORE INTO project_members(project_id,member_id,role,joined_at) VALUES(?,?,?,?)',(row['project_id'],a['id'],'member',now()))
+            c.execute('INSERT INTO assignments(task_id,member_id) VALUES(?,?)',(row['task_id'],a['id']))
+            c.execute('INSERT INTO project_members(project_id,member_id,role,joined_at) VALUES(?,?,?,?)',(row['project_id'],a['id'],'member',now()))
             status='ACCEPTED'
         else: status='REJECTED'
         stamp=now()
