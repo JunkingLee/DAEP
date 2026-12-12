@@ -1900,6 +1900,23 @@ def remove_project_member(pid:str,member_id:str,authorization:str=Header(None)):
             (pid,member_id)).fetchone()
         if not target:
             raise HTTPException(404,'Target is not a project member')
+        workflow_row=c.execute('SELECT config FROM project_workflows WHERE project_id=?',(pid,)).fetchone()
+        if workflow_row:
+            try:
+                workflow_cfg=json.loads(workflow_row['config'] or '{}')
+            except (TypeError,ValueError):
+                workflow_cfg={}
+            for stage in workflow_cfg.get('stages',[]):
+                if not isinstance(stage,dict):
+                    continue
+                if stage.get('approval_member_id')==member_id:
+                    raise HTTPException(409,detail={'message':'Cannot remove a project member who is directly configured as a Workflow approver','member_id':member_id,'stage_key':stage.get('key')})
+                if stage.get('approval_role') and stage.get('approval_role')!='none':
+                    role=stage.get('approval_role')
+                    if target['role']==role:
+                        remaining=c.execute('SELECT COUNT(*) AS n FROM project_members WHERE project_id=? AND role=? AND member_id<>?',(pid,role,member_id)).fetchone()['n']
+                        if remaining==0:
+                            raise HTTPException(409,detail={'message':'Cannot remove the last project member for a Workflow approval role','member_id':member_id,'stage_key':stage.get('key'),'approval_role':role})
         if target['role'] in ('owner','manager') and not is_admin(a):
             own=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',
                 (pid,a['id'])).fetchone()
