@@ -551,3 +551,74 @@ def test_human_step_execution_completes_step_and_uses_runtime_continuation():
         ).fetchone()
         assert current["step_key"] == "NEXT_"+suffix
         assert current["status"] == "READY"
+
+
+
+def test_execution_center_returns_unified_runtime_read_model():
+    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    suffix = uuid.uuid4().hex[:10]
+    client = TestClient(main.app)
+    project = client.post("/api/v1/projects", headers=headers,
+                          json={"name": f"Execution center {suffix}"})
+    assert project.status_code == 200, project.text
+    project_id = project.json()["id"]
+    requirement = client.post("/api/v1/requirements", headers=headers, json={
+        "project_id": project_id, "title": f"Execution center requirement {suffix}",
+        "description": "Unified runtime read model",
+        "acceptance_criteria": ["read model exposes runtime facts"],
+    })
+    assert requirement.status_code == 200, requirement.text
+    task = client.post("/api/v1/tasks", headers=headers, json={
+        "requirement_id": requirement.json()["id"],
+        "title": f"Execution center task {suffix}",
+        "description": "Execution Center should not require frontend stitching",
+    })
+    assert task.status_code == 200, task.text
+    task_id = task.json()["id"]
+
+    with main.conn() as db:
+        run = db.execute(
+            "SELECT id,tenant_id,current_stage_key FROM workflow_runs "
+            "WHERE project_id=? AND task_id=? AND status='ACTIVE'",
+            (project_id, task_id),
+        ).fetchone()
+        step = db.execute(
+            "SELECT id,step_key FROM workflow_step_instances "
+            "WHERE tenant_id=? AND workflow_run_id=? ORDER BY updated_at,id LIMIT 1",
+            (run["tenant_id"], run["id"]),
+        ).fetchone()
+        assert step is not None
+        artifact_id = "wfaart_center_" + suffix
+        execution_id = "wfaexec_center_" + suffix
+        db.execute(
+            """INSERT INTO workflow_agent_executions
+               (id,tenant_id,project_id,task_id,workflow_run_id,step_instance_id,stage_key,
+                profile_key,initiated_by_member_id,idempotency_key,status,timeout_seconds,
+                max_retries,retry_delay_seconds,result_json,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (execution_id,run["tenant_id"],project_id,task_id,run["id"],step["id"],
+             step["step_key"],"default","admin","center:"+suffix,"PLANNED",300,1,1,"{}",
+             "2026-12-12T00:00:00+00:00","2026-12-12T00:00:00+00:00"),
+        )
+        db.execute(
+            """INSERT INTO workflow_agent_execution_artifacts
+               (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,
+                title,uri,commit_sha,metadata_json,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (artifact_id,run["tenant_id"],execution_id,project_id,task_id,
+             "deliverable","report","Center artifact","https://example.com/"+suffix,
+             None,"{}","2026-12-12T00:01:00+00:00"),
+        )
+
+    response = client.get(
+        f"/api/v1/projects/{project_id}/workflow-runs/{run['id']}/execution-center",
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["workflow_run"]["id"] == run["id"]
+    assert body["steps"][0]["id"] == step["id"]
+    assert body["agent_executions"][0]["id"] == execution_id
+    assert body["artifacts"][0]["id"] == artifact_id
+    assert body["meta"]["source_of_truth"].startswith("runtime tables")
+    assert {item["kind"] for item in body["timeline"]} >= {"STEP","AGENT_EXECUTION","ARTIFACT"}
