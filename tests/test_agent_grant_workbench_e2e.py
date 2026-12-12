@@ -1,6 +1,6 @@
 """Real-browser regression for cross-functional Execution Grant views.
 
-This test uses an isolated SQLite-backed server and separate human sessions:
+This test uses an isolated PostgreSQL-backed server and separate human sessions:
 Agent Owner (BA), Task Assignee / Grant Issuer (developer), and the Agent token.
 """
 from __future__ import annotations
