@@ -102,7 +102,7 @@ class WorkflowStageIn(BaseModel):
     name:str=Field(min_length=1,max_length=120)
     key:str=Field(min_length=1,max_length=80)
     order:int=Field(ge=1,le=100)
-    approval_role:str=Field(default='none',pattern='^(none|owner|manager|reviewer)
+    approval_role:str=Field(default='none',pattern='^(none|owner|manager|reviewer)$')
     node_config:dict=Field(default_factory=dict)
 class WorkflowConfigIn(BaseModel):
     stages:list[WorkflowStageIn]=Field(min_length=1,max_length=30)
