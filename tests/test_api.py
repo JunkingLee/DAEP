@@ -3550,7 +3550,7 @@ def test_rc41_project_member_removal_cleans_assignments_and_preserves_owner_guar
 
     # Seed all project-scoped collaboration records owned by this member.
     db=main_module.conn()
-        tenant_id=db.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()['tenant_id']
+    tenant_id=db.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()['tenant_id']
     requirement_id=db.execute('SELECT requirement_id FROM tasks WHERE id=?',(task_id,)).fetchone()['requirement_id']
     child_id='tsk_member_exit_'+os.urandom(4).hex()
     agent_id='agt_member_exit_'+os.urandom(4).hex()
