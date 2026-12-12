@@ -100,12 +100,11 @@ def test_database_configuration_no_longer_defaults_to_sqlite():
     assert "DAEP_DB_PATH" not in compose
 
 
-def test_application_runtime_requires_postgresql_and_keeps_sqlite_test_only():
+def test_application_runtime_requires_postgresql_without_fallback():
     main = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
     conftest = (ROOT / "tests" / "conftest.py").read_text(encoding="utf-8")
     assert "PostgreSQL is required: set DATABASE_URL" in main
-    assert "DAEP_TEST_ALLOW_SQLITE" in main
-    assert "DAEP_TEST_ALLOW_SQLITE" in conftest
+    assert "DATABASE_URL must point to PostgreSQL" in conftest
 
  
 def test_single_web_entrypoint_and_no_v2_ui_prefix():
