@@ -100,7 +100,7 @@ def evaluate_workflow_orchestration(
         }
 
     node_config = current.get("node_config") or {}
-    node_type = str(node_config.get("node_type") or ("SYSTEM" if current_key == "DONE" else "MANUAL")).upper()
+    node_type = str(node_config.get("node_type") or "MANUAL").upper()
     if node_type not in _SUPPORTED_NODE_TYPES:
         return {
             "decision": "CONFIGURATION_ERROR",
