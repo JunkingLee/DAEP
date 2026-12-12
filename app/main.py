@@ -5591,7 +5591,8 @@ def web_app_spa(path: str):
     if inside_dist and os.path.isfile(requested):
         return FileResponse(requested)
     return FileResponse(index)
-class WorkflowConfigIn(BaseModel):    stages:list[WorkflowStageIn]=Field(min_length=1,max_length=30)
+class WorkflowConfigIn(BaseModel):
+    stages:list[WorkflowStageIn]=Field(min_length=1,max_length=30)
     enabled:bool=True
 class WorkflowTemplateCreateIn(BaseModel):
     name:str=Field(min_length=1,max_length=120)
