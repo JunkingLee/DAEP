@@ -325,7 +325,7 @@ def init():
             if stmt.startswith('CREATE TABLE IF NOT EXISTS agent_task_grants') or stmt.startswith('CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_task_grants_') or stmt.startswith('CREATE INDEX IF NOT EXISTS idx_agent_task_grants_'):
                 continue
             c.execute(stmt)
-                c.execute("INSERT INTO tenants(id,name,status,created_at) VALUES('tenant-default','Default Tenant','ACTIVE',?) ON CONFLICT (id) DO NOTHING",(now(),))
+            c.execute("INSERT INTO tenants(id,name,status,created_at) VALUES('tenant-default','Default Tenant','ACTIVE',?) ON CONFLICT (id) DO NOTHING",(now(),))
         # Versioned, additive schema ledger. Existing RC databases are baselined without destructive changes.
         c.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)")
         c.execute("INSERT INTO schema_migrations(version,applied_at) VALUES('0005-rc5-baseline',?) ON CONFLICT (version) DO NOTHING",(now(),))
