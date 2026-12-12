@@ -797,14 +797,6 @@ def test_web_entrypoint_and_security_headers():
     assert r.headers['x-frame-options']=='DENY'
     assert r.headers['x-content-type-options']=='nosniff'
 
-def test_rc2_database_migration_is_additive():
-    """RC2 schema changes are now governed exclusively by Alembic migrations."""
-    migration_dir=ROOT / "alembic" / "versions"
-    migrations="\n".join(p.read_text(encoding="utf-8") for p in migration_dir.glob("*.py"))
-    assert "messages" in migrations
-    assert "members" in migrations
-    assert "alembic" in str(migration_dir)
-
 def test_transactional_outbox_claim_and_lease_ownership():
     _,mid,_,tid=setup_project_task()
     sent=client.post('/api/v1/messages',headers=ADMIN,json={'recipient_member_id':mid,'task_id':tid,'title':'Dispatch','content':'hello'})
@@ -834,8 +826,7 @@ def test_outbox_failure_schedules_retry():
 
 
 def test_rc26_stage9_expired_outbox_lease_reclaims_and_rejects_stale_worker():
-    import sqlite3
-    _,member_id,member_token,task_id=setup_project_task()
+        _,member_id,member_token,task_id=setup_project_task()
     sent=client.post('/api/v1/messages',headers=ADMIN,json={
         'recipient_member_id':member_id,'task_id':task_id,
         'title':'Lease recovery','content':'Recover after worker interruption'})
@@ -3247,32 +3238,6 @@ def test_rc35_lifecycle_migration_contract_is_additive_and_postgres_scoped():
     assert "if bind.dialect.name != 'postgresql':" in migration
 
 
-def test_rc35_sqlite_upgrade_adds_active_project_status():
-    import app.main as module
-    old_db=module.DB
-    target=os.path.join(tempfile.gettempdir(),'rc35-legacy-projects.db')
-    try: os.remove(target)
-    except FileNotFoundError: pass
-    db=sqlite3.connect(target)
-    db.execute("CREATE TABLE tenants(id TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'ACTIVE',created_at TEXT NOT NULL)")
-    db.execute("CREATE TABLE members(id TEXT PRIMARY KEY,name TEXT NOT NULL,role TEXT NOT NULL,token TEXT UNIQUE NOT NULL,created_at TEXT NOT NULL,tenant_id TEXT NOT NULL DEFAULT 'tenant-default')")
-    db.execute("CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT NOT NULL,description TEXT,created_by TEXT,created_at TEXT NOT NULL,tenant_id TEXT NOT NULL DEFAULT 'tenant-default')")
-    db.execute("INSERT INTO tenants VALUES('tenant-default','Default','ACTIVE','2026-01-01')")
-    db.execute("INSERT INTO members VALUES('m1','Legacy','admin','legacy-token','2026-01-01','tenant-default')")
-    db.execute("INSERT INTO projects(id,name,description,created_by,created_at,tenant_id) VALUES('legacy-p','Legacy','','m1','2026-01-01','tenant-default')")
-    db.commit(); db.close()
-    module.DB=target
-    try:
-        module.init()
-        db=sqlite3.connect(target)
-        cols={r[1] for r in db.execute('PRAGMA table_info(projects)').fetchall()}
-        status=db.execute("SELECT status FROM projects WHERE id='legacy-p'").fetchone()[0]
-        db.close()
-        assert 'status' in cols and status=='ACTIVE'
-    finally:
-        module.DB=old_db
-
-
 def test_agent_lifecycle_unbind_rebind_and_audit_attribution_rc9():
     from app.agent_identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
@@ -3455,7 +3420,7 @@ def test_agent_assignment_active_uniqueness_and_state_machine():
     assert competing.json()['detail']['message']=='Task already has an active Agent assignment'
 
     with main_module.conn() as c:
-        indexes=c.execute("SELECT name FROM sqlite_master WHERE type='index' AND name='uq_agent_task_assignments_active'").fetchall()
+        indexes=c.execute("SELECT indexname AS name FROM pg_indexes WHERE schemaname='public' AND indexname='uq_agent_task_assignments_active'").fetchall()
     assert indexes
 
 
@@ -3590,8 +3555,7 @@ def test_rc41_project_member_removal_cleans_assignments_and_preserves_owner_guar
 
     # Seed all project-scoped collaboration records owned by this member.
     db=main_module.conn()
-    db.row_factory=sqlite3.Row
-    tenant_id=db.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()['tenant_id']
+        tenant_id=db.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()['tenant_id']
     requirement_id=db.execute('SELECT requirement_id FROM tasks WHERE id=?',(task_id,)).fetchone()['requirement_id']
     child_id='tsk_member_exit_'+os.urandom(4).hex()
     agent_id='agt_member_exit_'+os.urandom(4).hex()
@@ -4910,7 +4874,7 @@ def test_agent_task_execution_policy_controls_team_grant_cardinality():
         grants=c.execute("SELECT COUNT(*) AS n FROM agent_task_grants "
             "WHERE task_id=? AND status IN ('AUTHORIZED','ACCEPTED')",(task_id,)).fetchone()
     assert policy_row['responsible_member_id']==member_id
-    assert policy_row['allow_multiple_agents']==1 and policy_row['max_agents'] is None
+    assert policy_row['allow_multiple_agents'] is True and policy_row['max_agents'] is None
     assert policy_row['policy_version']==3
     assert grants['n']==3
 
