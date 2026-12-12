@@ -490,3 +490,22 @@ Rework remains distinct from branch selection:
 - Workflow Run restart remains Run-level lineage.
 
 The Execution Center now exposes configured multi-branch candidates and performs selection through the Runtime API.
+
+### Loop / Rework Lineage Read Model
+
+The Execution Center now exposes loop history without flattening it into the current Step:
+
+- `rework_links` identifies the parent Step Instance and the newly created rework Step Instance.
+- `rework_chains` provides presentation-oriented lineage pairs; Step Instance rows remain authoritative.
+- `branch_selections` exposes explicit branch choices recorded by Runtime.
+- historical Step / Artifact / Review records remain immutable.
+- repeated rework creates additional Step Instances, so `A -> B -> A(rework) -> B` remains visible as history rather than becoming one overwritten `A` row.
+
+The UI uses these fields to show a dedicated **Workflow Loop / Rework** section and a **Branch / Loop decision trail**. This is a visualization of runtime facts, not a second workflow graph.
+
+The runtime boundary therefore remains:
+
+`Workflow Definition -> Run Snapshot -> Step Instance -> Execution / Human Step -> Artifact / Review -> Gate / Branch Decision -> Next Step / Rework`
+
+No fixed SDLC loop is introduced. Any loop exists only because the user-configured Workflow path or Gate decision points back to a configured Step.
+
