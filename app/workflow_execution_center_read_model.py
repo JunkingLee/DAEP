@@ -299,11 +299,18 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
             None, {"execution_id": row["execution_id"], "actor_member_id": row["actor_member_id"],
                    "payload": row["payload"]},
         ))
+    interventions = [{
+        "execution_id": row["id"],
+        "status": row.get("intervention_status"),
+        "acknowledged_at": row.get("intervention_acknowledged_at"),
+        "resolved_at": row.get("intervention_resolved_at"),
+        "resolution_note": row.get("intervention_resolution_note"),
+    } for row in agent_executions if row.get("intervention_status")]
     for row in interventions:
         timeline.append(_timeline_item(
-            "INTERVENTION", row["id"], row.get("created_at") or row.get("updated_at"),
-            f"Execution Intervention {row.get('action') or row['id']}",
-            row.get("status"), None, {"execution_id": row.get("execution_id")},
+            "INTERVENTION", row["execution_id"], row.get("acknowledged_at") or row.get("resolved_at"),
+            f"Execution Intervention {row["execution_id"]}", row.get("status"), None,
+            {"execution_id": row["execution_id"], "resolution_note": row.get("resolution_note")},
         ))
 
     timeline.sort(key=lambda x: (x["at"] or "", x["kind"], x["id"]))
@@ -330,17 +337,7 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
         "gates": gates,
         "gate_decisions": decisions,
         "execution_events": execution_events,
-        "interventions": [
-            {
-                "execution_id": row["id"],
-                "status": row.get("intervention_status"),
-                "acknowledged_at": row.get("intervention_acknowledged_at"),
-                "resolved_at": row.get("intervention_resolved_at"),
-                "resolution_note": row.get("intervention_resolution_note"),
-            }
-            for row in agent_executions
-            if row.get("intervention_status") and row.get("intervention_status") != "OPEN"
-        ],
+        "interventions": interventions,
         "timeline": timeline,
         "meta": {
             "model": "workflow-runtime-read-model-v1",
