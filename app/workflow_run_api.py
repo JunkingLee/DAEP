@@ -702,8 +702,16 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 snapshot = json.loads(run["workflow_snapshot_json"] or "[]")
             except (TypeError, ValueError):
                 snapshot = []
+            active_step = c.execute(
+                """SELECT id,step_key,status,attempt_no,rework_of_step_instance_id
+                   FROM workflow_step_instances
+                   WHERE tenant_id=? AND workflow_run_id=? AND step_key=?
+                     AND status IN ('PENDING','READY','RUNNING','REJECTED')
+                   ORDER BY updated_at DESC,id DESC LIMIT 1""",
+                (tenant_id, run_id, run["current_stage_key"]),
+            ).fetchone()
             execution_rows = c.execute(
-                """SELECT id,stage_key,profile_key,status,worker_outcome,attempt_count,max_retries,available_at,superseded_by_execution_id
+                """SELECT id,step_instance_id,stage_key,profile_key,status,worker_outcome,attempt_count,max_retries,available_at,superseded_by_execution_id
                    FROM workflow_agent_executions
                    WHERE tenant_id=? AND project_id=? AND task_id=? AND workflow_run_id=?
                      AND superseded_by_execution_id IS NULL
@@ -727,6 +735,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             decision = evaluate_workflow_orchestration(
                 workflow_snapshot=snapshot,
                 current_stage_key=run["current_stage_key"],
+                active_step_instance=dict(active_step) if active_step else None,
                 executions=executions,
             )
             if run["status"] != "ACTIVE":
@@ -771,8 +780,16 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 })
             require_valid_snapshot(run["workflow_snapshot_json"], run["workflow_snapshot_sha256"])
             snapshot = json.loads(run["workflow_snapshot_json"] or "[]")
+            active_step = c.execute(
+                """SELECT id,step_key,status,attempt_no,rework_of_step_instance_id
+                   FROM workflow_step_instances
+                   WHERE tenant_id=? AND workflow_run_id=? AND step_key=?
+                     AND status IN ('PENDING','READY','RUNNING','REJECTED')
+                   ORDER BY updated_at DESC,id DESC LIMIT 1""",
+                (tenant_id, run_id, run["current_stage_key"]),
+            ).fetchone()
             rows = c.execute(
-                """SELECT id,stage_key,profile_key,status,worker_outcome,attempt_count,max_retries,available_at,superseded_by_execution_id
+                """SELECT id,step_instance_id,stage_key,profile_key,status,worker_outcome,attempt_count,max_retries,available_at,superseded_by_execution_id
                    FROM workflow_agent_executions
                    WHERE tenant_id=? AND project_id=? AND task_id=? AND workflow_run_id=?
                      AND superseded_by_execution_id IS NULL ORDER BY created_at,id""",
@@ -792,6 +809,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             decision = evaluate_workflow_orchestration(
                 workflow_snapshot=snapshot,
                 current_stage_key=run["current_stage_key"],
+                active_step_instance=dict(active_step) if active_step else None,
                 executions=executions,
             )
             human_manual_action = (
