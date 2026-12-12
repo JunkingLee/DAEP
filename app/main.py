@@ -4928,7 +4928,7 @@ def review_artifact_version(version_id:str,b:dict,authorization:str=Header(None)
         if not pid: raise HTTPException(404,'Task not found')
         if is_admin(a):
             authorization_source='PLATFORM_ADMIN'
-        elif _agent_owner_review_authority(c,a['id'],version['task_id'],version.get('agent_id')):
+        elif _agent_owner_review_authority(c,a['id'],version['task_id'],version['agent_id']):
             authorization_source='AGENT_OWNER'
         else:
             role=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,a['id'])).fetchone()
