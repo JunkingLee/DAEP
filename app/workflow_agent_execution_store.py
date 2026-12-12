@@ -162,15 +162,19 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
     """Atomically lease available PLANNED executions; never dispatch an Agent."""
     # Lease expiry is not proof that the external Runtime has stopped.
     # Quarantine expired leases and require explicit human confirmation.
-    expired_rows = c.execute(
-        """SELECT id,tenant_id,worker_id,attempt_count,max_retries
+    expired_sql = """SELECT id,tenant_id,worker_id,attempt_count,max_retries
            FROM workflow_agent_executions
            WHERE status='PLANNED' AND worker_outcome IS NULL
              AND lease_expires_at IS NOT NULL
-             AND lease_expires_at<=? AND lease_recovery_state='NONE'
-             AND (? IS NULL OR (tenant_id=? AND worker_id=?))""",
-        (timestamp, tenant_id, tenant_id, worker_id),
-    ).fetchall()
+             AND lease_expires_at<=? AND lease_recovery_state='NONE'"""
+    expired_args = [timestamp]
+    if tenant_id is not None:
+        expired_sql += " AND tenant_id=? AND worker_id=?"
+        expired_args.extend([tenant_id, worker_id])
+    else:
+        expired_sql += " AND worker_id=?"
+        expired_args.append(worker_id)
+    expired_rows = c.execute(expired_sql, tuple(expired_args)).fetchall()
     for item in expired_rows:
         changed = c.execute(
             """UPDATE workflow_agent_executions
