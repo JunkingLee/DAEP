@@ -22,25 +22,9 @@ def test_postgres_runtime_and_api_crud():
     assert main.DATABASE_URL.startswith(("postgresql://", "postgres://"))
     assert main.PRIVILEGED_DATABASE_URL.startswith(("postgresql://", "postgres://"))
 
-    from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
-    from app.workflow_run_store import ensure_workflow_run_schema
-
-    # Exercise the migration-only guards without running DDL in the shared CI
-    # database. The live table check below verifies Alembic created the schema.
-    class PostgreSQLConnectionMarker:
-        c = object()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-    def pg_connection_factory():
-        return PostgreSQLConnectionMarker()
-
-    ensure_workflow_agent_execution_schema(pg_connection_factory)
-    ensure_workflow_run_schema(pg_connection_factory)
+    # The migration job has already upgraded the shared PostgreSQL schema.
+    # Runtime coverage below verifies that the application uses those durable
+    # tables directly; schema creation is owned by bootstrap + Alembic.
     token = main.ADMIN_TOKEN
     headers = {"Authorization": f"Bearer {token}"}
     suffix = uuid.uuid4().hex[:10]
