@@ -55,7 +55,12 @@ cp .env.example .env
 
 ## 4. 数据库运行边界
 
-DAEP 运行环境统一要求 PostgreSQL。应用不会在 `DATABASE_URL` 缺失或配置错误时自动创建/回退到 SQLite 数据库。当前测试套件仍有一批历史用例直接使用 SQLite；它们通过仅供测试进程设置的 `DAEP_TEST_ALLOW_SQLITE=1` 临时兼容开关运行。该开关不应写入 `.env`、容器配置或任何部署环境，待 PostgreSQL 测试迁移完成后会连同 SQLite 代码一起删除。
+DAEP 的唯一应用数据库运行时为 PostgreSQL 17。应用启动、API、Worker、Workflow 执行、迁移、RLS、备份恢复和本地验证均以 PostgreSQL 为准。
+
+- `DATABASE_URL` 必须指向 PostgreSQL；配置缺失或错误时直接失败，不允许自动切换数据库实现。
+- 数据库结构由 Alembic 管理，应用运行时不得自行维护第二套数据库方言或兼容层。
+- 本地开发、CI 和生产环境必须保持相同的数据库语义；本地验证优先使用 Compose 提供的 PostgreSQL 17。
+- 测试如需数据库，必须使用 PostgreSQL 测试实例，并验证事务、锁、RLS、JSON、唯一约束等生产语义。
 
 ## 5. 检查并启动
 
