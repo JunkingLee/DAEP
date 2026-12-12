@@ -125,11 +125,9 @@ def validate_workflow_node_config(stage_key: str, payload: dict[str, Any] | None
         raise ValueError("invalid workflow stage key")
     data = dict(payload or {})
     if "node_type" not in data:
-        data["node_type"] = "SYSTEM" if key == "DONE" else "MANUAL"
-    if key == "DONE" and data["node_type"] != "SYSTEM":
-        raise ValueError("DONE is a protected terminal system node")
-    if key == "REVIEW" and data["node_type"] not in ("MANUAL", "SYSTEM"):
-        raise ValueError("REVIEW must remain a manual governance node")
+        data["node_type"] = "MANUAL"
+    # Stage keys are user-defined identifiers. Runtime semantics must come from
+    # the Workflow Definition, not from historical names such as DONE/REVIEW.
     return WorkflowNodeConfig.model_validate(data).model_dump(mode="json")
 
 
