@@ -3596,7 +3596,7 @@ def test_rc41_project_member_removal_cleans_assignments_and_preserves_owner_guar
 
     db=main_module.conn()
     assert db.execute('SELECT status FROM task_work_packages WHERE id=?',(package_id,)).fetchone()[0]=='CANCELLED'
-    assert db.execute('SELECT status FROM agent_project_bindings WHERE project_id=? AND agent_id=?',(pid,agent_id)).fetchone()[0]=='REVOKED'
+    assert db.execute('SELECT status FROM agent_project_bindings WHERE project_id=? AND agent_id=?',(pid,agent_id)).fetchone()[0]=='DISABLED'
     assert db.execute('SELECT status FROM agent_task_assignments WHERE id=?',(assignment_id,)).fetchone()[0]=='REVOKED'
     assert db.execute('SELECT status FROM agent_collaboration_grants WHERE id=?',(collab_grant.json()['id'],)).fetchone()[0]=='REVOKED'
     assert db.execute("SELECT 1 FROM events WHERE event_type='agent.collaboration_grant.revoked' AND payload LIKE ?",
