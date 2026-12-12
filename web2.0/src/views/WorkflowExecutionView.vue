@@ -1921,7 +1921,7 @@ onMounted(async()=>{
                       </div>
                       <div v-if="step.status==='COMPLETED' && Array.isArray(step.definition.next_keys) && step.definition.next_keys.length>1" class="flex flex-wrap gap-1">
                         <span class="text-[10px] text-light-on-surface-variant self-center">选择分支：</span>
-                        <button v-if="canReviewInterventions" v-for="target in step.definition.next_keys" :key="'branch-'+step.id+'-'+target" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="selectRuntimeBranch(step,target)">{{target}}</button>
+                        <template v-for="target in step.definition.next_keys" :key="'branch-'+step.id+'-'+target"><button v-if="canReviewInterventions" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="selectRuntimeBranch(step,target)">{{target}}</button></template>
                       </div>
                       <button v-if="step.status==='READY' && (step.definition.node_type==='MANUAL'||step.definition.node_type==='HUMAN') && Array.isArray(step.definition.actor_member_ids) && step.definition.actor_member_ids.includes(appState.me?.id)" class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="startRuntimeHumanStep(step)">开始 Human Step</button>
                     </div>
