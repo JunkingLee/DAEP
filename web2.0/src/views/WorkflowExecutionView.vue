@@ -116,6 +116,10 @@ interface ExecutionCenterModel {
   agent_reviews:Array<{id:string;artifact_id:string;decision:string;reviewer_member_id:string;reviewer_name?:string|null;comment:string;created_at:string}>;
   gates:Array<{id:string;step_instance_id:string|null;gate_key:string;status:string;opened_at:string;resolved_at:string|null}>;
   gate_decisions:Array<{id:string;gate_instance_id:string;decision:string;decided_by_member_id:string;decided_by_name?:string|null;comment:string;created_at:string}>;
+  interventions:Array<{id:string;step_instance_id:string;status:string;reason:string;created_by_member_id:string;created_by_name?:string|null;resolution_note?:string|null;resolved_by_member_id?:string|null;resolved_by_name?:string|null;created_at:string;resolved_at?:string|null}>;
+  branch_selections:Array<{id:string;selected_next_key:string;actor_member_id:string|null;created_at:string|null;sequence_no?:number;comment:string}>;
+  rework_links:Array<{from_step_instance_id:string;to_step_instance_id:string;from_step_key:string;to_step_key:string;kind:string;attempt_no:number}>;
+  rework_chains:Array<string[]>;
   timeline:Array<{kind:string;id:string;at:string|null;title:string;status:string|null;step_instance_id:string|null;payload:Record<string,any>}>;
 }
 interface RunDetail extends RunItem {
@@ -1867,6 +1871,43 @@ onMounted(async()=>{
                 <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">Step 实例</p><p class="text-xs font-semibold">{{executionCenter.steps.length}}</p></div>
                 <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">Agent 执行</p><p class="text-xs font-semibold">{{executionCenter.agent_executions.length}}</p></div>
                 <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">Gate</p><p class="text-xs font-semibold">{{executionCenter.gates.length}}</p></div>
+              </div>
+              <div class="rounded-md border border-light-outline-variant p-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p class="text-[11px] font-semibold">Workflow Loop / Rework 运行链</p>
+                    <p class="mt-1 text-[10px] text-light-on-surface-variant">每次返工创建新的 Step Instance；历史 Step、Artifact、Review 不被覆盖。</p>
+                  </div>
+                  <span class="text-[10px] text-light-on-surface-variant">{{executionCenter.rework_links.length}} 条返工边 · {{executionCenter.rework_chains.length}} 条链路</span>
+                </div>
+                <div v-if="executionCenter.rework_links.length" class="mt-3 space-y-2">
+                  <div v-for="link in executionCenter.rework_links" :key="'rework-link-'+link.to_step_instance_id" class="flex flex-wrap items-center gap-2 rounded-md bg-light-surface-container-low p-2 text-[10px]">
+                    <span class="rounded bg-light-surface px-2 py-1">{{link.from_step_key}} · {{link.from_step_instance_id}}</span>
+                    <span class="font-semibold text-light-primary">↩ 返工</span>
+                    <span class="rounded bg-light-primary/10 px-2 py-1 text-light-primary">{{link.to_step_key}} · {{link.to_step_instance_id}}</span>
+                    <span class="text-light-on-surface-variant">第 {{link.attempt_no}} 次实例</span>
+                  </div>
+                </div>
+                <p v-else class="mt-2 text-[10px] text-light-on-surface-variant">当前 Run 尚未产生 Rework Step Instance。</p>
+              </div>
+              <div class="rounded-md border border-light-outline-variant p-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p class="text-[11px] font-semibold">Branch / Loop 决策轨迹</p>
+                    <p class="mt-1 text-[10px] text-light-on-surface-variant">只展示 Runtime 已实际选择的配置路径，不根据节点名称推断业务阶段。</p>
+                  </div>
+                  <span class="text-[10px] text-light-on-surface-variant">{{executionCenter.branch_selections.length}} 次显式分支选择</span>
+                </div>
+                <div v-if="executionCenter.branch_selections.length" class="mt-3 space-y-2">
+                  <div v-for="item in executionCenter.branch_selections" :key="'branch-selection-'+item.id" class="rounded-md bg-light-surface-container-low p-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="text-[11px] font-medium">→ {{item.selected_next_key}}</span>
+                      <span class="text-[10px] text-light-on-surface-variant">{{item.created_at?formatTime(item.created_at):'—'}} · {{item.actor_member_id||'系统'}}</span>
+                    </div>
+                    <p class="mt-1 break-words text-[10px] text-light-on-surface-variant">{{item.comment}}</p>
+                  </div>
+                </div>
+                <p v-else class="mt-2 text-[10px] text-light-on-surface-variant">当前 Run 尚未记录显式分支选择。</p>
               </div>
               <div class="rounded-md bg-light-surface-container-low p-3">
                 <div class="flex items-center justify-between mb-2"><p class="text-[11px] font-semibold">Step / Actor / Artifact / Gate</p><span class="text-[10px] text-light-on-surface-variant">运行时操作</span></div>
