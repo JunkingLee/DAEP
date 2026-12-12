@@ -180,8 +180,6 @@ def bind_agent_to_task_project(agent_id, task_id, headers=ADMIN):
 
 
 def test_task_review_cannot_bypass_current_workflow_agent_artifact_acceptance():
-    from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
-    ensure_workflow_agent_execution_schema(main_module.conn)
     pid, developer_id, developer_token, tid = setup_project_task()
     reviewer = client.post('/api/v1/members', headers=ADMIN, json={'name':'Agent Artifact Reviewer'}).json()
     added = client.post(f'/api/v1/projects/{pid}/members', headers=ADMIN, json={
@@ -232,14 +230,10 @@ def test_task_review_cannot_bypass_current_workflow_agent_artifact_acceptance():
 
 
 def test_orchestrated_agent_stage_exit_requires_success_and_human_approved_artifacts():
-    from app.workflow_agent_execution_store import ensure_workflow_agent_execution_schema
-    from app.workflow_run_store import ensure_workflow_run_schema
     from fastapi import HTTPException
     import pytest
 
     pid, developer_id, _, tid = setup_project_task()
-    ensure_workflow_run_schema(main_module.conn)
-    ensure_workflow_agent_execution_schema(main_module.conn)
     snapshot = [
         {'key':'OPEN','name':'Agent 执行','order':1,'approval_role':'none',
          'next_keys':['REVIEW'],'node_config':{'node_type':'AGENT'}},
