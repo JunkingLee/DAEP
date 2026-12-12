@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
-from app.workflow_runtime_service import transition_step_instance
+from app.workflow_runtime_service import advance_completed_step, transition_step_instance
 
 _TERMINAL = frozenset({"DRY_RUN", "FAILED", "CANCELLED"})
 
@@ -438,7 +438,7 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
                         timestamp,
                     )
     execution_row = c.execute(
-        "SELECT id,worker_outcome,step_instance_id FROM workflow_agent_executions WHERE tenant_id=? AND id=?",
+        "SELECT id,workflow_run_id,worker_outcome,step_instance_id FROM workflow_agent_executions WHERE tenant_id=? AND id=?",
         (tenant_id, execution_id),
     ).fetchone()
     if execution_row and execution_row["step_instance_id"]:
@@ -456,6 +456,10 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
                     transition_step_instance(
                         c, tenant_id=tenant_id, step_instance_id=step["id"],
                         to_status="COMPLETED", timestamp=timestamp,
+                    )
+                    advance_completed_step(
+                        c, tenant_id=tenant_id, workflow_run_id=execution_row["workflow_run_id"],
+                        step_instance_id=step["id"], timestamp=timestamp,
                     )
             elif retry_execution is None:
                 transition_step_instance(
