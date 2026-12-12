@@ -52,6 +52,31 @@ const filteredExceptions = computed(() => {
   );
 });
 
+const myOwnedAgentIds = computed(() => {
+  const memberId = appState.me?.id;
+  if (!memberId) return new Set<string>();
+  return new Set(appState.myAgents
+    .filter((agent) => agent.owner_member_id === memberId)
+    .map((agent) => String(agent.id)));
+});
+
+function reviewAgentIds(task: Record<string, unknown>): string[] {
+  const raw = task.agent_ids;
+  if (Array.isArray(raw)) return raw.map(String);
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+const canQuickReviewTask = (task: Record<string, unknown>) =>
+  isReviewer.value || reviewAgentIds(task).some((id) => myOwnedAgentIds.value.has(id));
+
 const filteredReviews = computed(() => {
   const list = appState.coordinationData.pending_reviews;
   if (!qText.value) return list;
@@ -461,7 +486,7 @@ function formatPayload(payload: unknown): string {
                   更新于 {{ formatTime(String(t.updated_at || '')) }}
                 </p>
               </div>
-              <div v-if="isReviewer && !isProjectClosed" class="flex items-center gap-1.5 shrink-0">
+              <div v-if="canQuickReviewTask(t) && !isProjectClosed" class="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   :disabled="busyId === String(t.task_id)"
