@@ -1141,6 +1141,35 @@ async function openRun(run:RunItem){
   }catch(e){showToast(e instanceof Error?e.message:'加载执行轨迹失败','error');}
   finally{loadingExecutions.value=false;}
 }
+async function reviewRuntimeArtifact(artifact:any, decision:'APPROVED'|'REJECTED'){
+  if(!projectId.value||!selected.value||!artifact?.id)return;
+  const revision=executionCenter.value?.artifact_revisions.find(item=>item.artifact_id===artifact.id);
+  if(!revision){showToast('该 Artifact 尚无 Runtime Revision，暂不能在执行中心审核。','error');return;}
+  const comment=decision==='REJECTED'?window.prompt('请输入驳回原因','')||'':'';
+  if(decision==='REJECTED'&&!comment.trim())return;
+  try{await api('/api/v1/projects/'+projectId.value+'/workflow-runs/'+selected.value.id+'/artifacts/review',{method:'POST',body:JSON.stringify({artifact_id:artifact.id,artifact_revision_id:revision.id,decision,comment,idempotency_key:'web2-review-'+artifact.id+'-'+revision.id+'-'+decision+'-'+Date.now()})});
+    showToast(decision==='APPROVED'?'Artifact 已审核通过':'Artifact 已驳回','success'); await openRun(runs.value.find(item=>item.id===selected.value?.id)||selected.value as any);
+  }catch(e){showToast(e instanceof Error?e.message:'Artifact 审核失败','error');}
+}
+async function decideRuntimeGate(gate:any, decision:'APPROVED'|'REJECTED'){
+  if(!projectId.value||!selected.value)return;
+  const comment=decision==='REJECTED'?window.prompt('请输入 Gate 驳回原因','')||'':''; if(decision==='REJECTED'&&!comment.trim())return;
+  try{await api('/api/v1/projects/'+projectId.value+'/workflow-runs/'+selected.value.id+'/gates/'+gate.id+'/decision',{method:'POST',body:JSON.stringify({decision,comment,idempotency_key:'web2-gate-'+gate.id+'-'+decision+'-'+Date.now()})});
+    showToast(decision==='APPROVED'?'Gate 已批准':'Gate 已驳回并进入配置的返工路径','success'); await openRun(runs.value.find(item=>item.id===selected.value?.id)||selected.value as any);
+  }catch(e){showToast(e instanceof Error?e.message:'Gate 决策失败','error');}
+}
+async function startRuntimeHumanStep(step:any){
+  if(!projectId.value||!selected.value)return;
+  try{await api('/api/v1/projects/'+projectId.value+'/workflow-runs/'+selected.value.id+'/steps/'+step.id+'/human-execution',{method:'POST',body:JSON.stringify({actor_member_id:appState.me?.id||'',idempotency_key:'web2-human-'+step.id})});
+    showToast('Human Step 已开始','success'); await openRun(runs.value.find(item=>item.id===selected.value?.id)||selected.value as any);
+  }catch(e){showToast(e instanceof Error?e.message:'Human Step 启动失败','error');}
+}
+async function completeRuntimeHumanStep(execution:any){
+  if(!projectId.value||!selected.value)return;
+  try{await api('/api/v1/projects/'+projectId.value+'/workflow-runs/'+selected.value.id+'/human-executions/'+execution.id+'/complete',{method:'POST'});
+    showToast('Human Step 已完成','success'); await openRun(runs.value.find(item=>item.id===selected.value?.id)||selected.value as any);
+  }catch(e){showToast(e instanceof Error?e.message:'Human Step 完成失败','error');}
+}
 async function loadMoreRunAuditEvents(){
   if(!selected.value||loadingMoreRunAudit.value||!selectedRunAuditMeta.value.has_more)return;
   const runId=selected.value.id;
@@ -1821,6 +1850,47 @@ onMounted(async()=>{
                 <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">Step 实例</p><p class="text-xs font-semibold">{{executionCenter.steps.length}}</p></div>
                 <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">Agent 执行</p><p class="text-xs font-semibold">{{executionCenter.agent_executions.length}}</p></div>
                 <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">Gate</p><p class="text-xs font-semibold">{{executionCenter.gates.length}}</p></div>
+              </div>
+              <div class="rounded-md bg-light-surface-container-low p-3">
+                <div class="flex items-center justify-between mb-2"><p class="text-[11px] font-semibold">Step / Actor / Artifact / Gate</p><span class="text-[10px] text-light-on-surface-variant">运行时操作</span></div>
+                <div class="space-y-2">
+                  <div v-for="step in executionCenter.steps" :key="'step-detail-'+step.id" class="rounded border border-light-outline-variant p-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div><p class="text-[11px] font-semibold">{{step.definition.name||step.step_key}}</p><p class="text-[10px] text-light-on-surface-variant">{{step.status}} · attempt {{step.attempt_no}}</p></div>
+                      <button v-if="step.status==='READY' && (step.definition.node_type==='MANUAL'||step.definition.node_type==='HUMAN')" class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="startRuntimeHumanStep(step)">开始 Human Step</button>
+                    </div>
+                    <div v-for="human in executionCenter.human_executions.filter(item=>item.step_instance_id===step.id)" :key="human.id" class="mt-2 flex items-center justify-between gap-2 text-[10px]">
+                      <span>Human · {{human.actor_name||human.actor_member_id}} · {{human.status}}</span>
+                      <button v-if="human.status==='RUNNING' && human.actor_member_id===appState.me?.id" class="h-7 px-2 rounded border border-light-outline-variant" @click="completeRuntimeHumanStep(human)">完成 Human Step</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="rounded-md bg-light-surface-container-low p-3">
+                <p class="text-[11px] font-semibold mb-2">Agent Artifact Review</p>
+                <div v-if="executionCenter.artifacts.length" class="space-y-2">
+                  <div v-for="artifact in executionCenter.artifacts" :key="'artifact-action-'+artifact.id" class="rounded border border-light-outline-variant p-2 flex flex-wrap items-center justify-between gap-2">
+                    <div class="min-w-0"><p class="text-[11px] font-medium truncate">{{artifact.title}}</p><p class="text-[10px] text-light-on-surface-variant">{{artifact.review_status||'PENDING'}} · {{artifact.artifact_type}}</p></div>
+                    <div v-if="!artifact.review_status || artifact.review_status==='PENDING'" class="flex gap-1">
+                      <button class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="reviewRuntimeArtifact(artifact,'APPROVED')">通过</button>
+                      <button class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="reviewRuntimeArtifact(artifact,'REJECTED')">驳回</button>
+                    </div>
+                  </div>
+                </div>
+                <p v-else class="text-[10px] text-light-on-surface-variant">暂无 Artifact。</p>
+              </div>
+              <div class="rounded-md bg-light-surface-container-low p-3">
+                <p class="text-[11px] font-semibold mb-2">Gate Decision</p>
+                <div v-if="executionCenter.gates.length" class="space-y-2">
+                  <div v-for="gate in executionCenter.gates" :key="'gate-action-'+gate.id" class="rounded border border-light-outline-variant p-2 flex flex-wrap items-center justify-between gap-2">
+                    <div><p class="text-[11px] font-medium">{{gate.gate_key}}</p><p class="text-[10px] text-light-on-surface-variant">{{gate.status}}</p></div>
+                    <div v-if="gate.status==='WAITING'" class="flex gap-1">
+                      <button class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="decideRuntimeGate(gate,'APPROVED')">批准</button>
+                      <button class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="decideRuntimeGate(gate,'REJECTED')">驳回返工</button>
+                    </div>
+                  </div>
+                </div>
+                <p v-else class="text-[10px] text-light-on-surface-variant">暂无 Gate。</p>
               </div>
               <div class="rounded-md bg-light-surface-container-low p-3">
                 <p class="text-[11px] font-semibold mb-2">Runtime 时间线</p>
