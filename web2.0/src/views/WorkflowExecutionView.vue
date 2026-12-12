@@ -1170,6 +1170,12 @@ async function completeRuntimeHumanStep(execution:any){
     showToast('Human Step 已完成','success'); await openRun(runs.value.find(item=>item.id===selected.value?.id)||selected.value as any);
   }catch(e){showToast(e instanceof Error?e.message:'Human Step 完成失败','error');}
 }
+async function selectRuntimeBranch(step:any,target:string){
+  if(!projectId.value||!selected.value)return;
+  try{await api('/api/v1/projects/'+projectId.value+'/workflow-runs/'+selected.value.id+'/steps/'+step.id+'/branch-selection',{method:'POST',body:JSON.stringify({selected_next_key:target,comment:'Web2.0 Execution Center branch selection',idempotency_key:'web2-branch-'+step.id+'-'+target})});
+    showToast('已选择分支 '+target,'success'); await openRun(runs.value.find(item=>item.id===selected.value?.id)||selected.value as any);
+  }catch(e){showToast(e instanceof Error?e.message:'分支选择失败','error');}
+}
 async function loadMoreRunAuditEvents(){
   if(!selected.value||loadingMoreRunAudit.value||!selectedRunAuditMeta.value.has_more)return;
   const runId=selected.value.id;
@@ -1857,6 +1863,10 @@ onMounted(async()=>{
                   <div v-for="step in executionCenter.steps" :key="'step-detail-'+step.id" class="rounded border border-light-outline-variant p-2">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <div><p class="text-[11px] font-semibold">{{step.definition.name||step.step_key}}</p><p class="text-[10px] text-light-on-surface-variant">{{step.status}} · attempt {{step.attempt_no}}</p></div>
+                      <div v-if="step.status==='COMPLETED' && Array.isArray(step.definition.next_keys) && step.definition.next_keys.length>1" class="flex flex-wrap gap-1">
+                        <span class="text-[10px] text-light-on-surface-variant self-center">选择分支：</span>
+                        <button v-for="target in step.definition.next_keys" :key="'branch-'+step.id+'-'+target" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="selectRuntimeBranch(step,target)">{{target}}</button>
+                      </div>
                       <button v-if="step.status==='READY' && (step.definition.node_type==='MANUAL'||step.definition.node_type==='HUMAN')" class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="startRuntimeHumanStep(step)">开始 Human Step</button>
                     </div>
                     <div v-for="human in executionCenter.human_executions.filter(item=>item.step_instance_id===step.id)" :key="human.id" class="mt-2 flex items-center justify-between gap-2 text-[10px]">
