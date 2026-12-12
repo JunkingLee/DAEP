@@ -275,7 +275,7 @@ def _activate_next_step(c, *, tenant_id: str, workflow_run_id: str, source_step:
            ORDER BY updated_at DESC,id DESC LIMIT 1""",
         (tenant_id, workflow_run_id, target_key),
     ).fetchone()
-    if existing and str(existing["id"]) != str(source_step["id"]):
+    if existing and not rework and str(existing["id"]) != str(source_step["id"]):
         return dict(existing)
     created = create_step_instance(
         c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, step_key=target_key,
@@ -340,7 +340,8 @@ def advance_completed_step(c, *, tenant_id: str, workflow_run_id: str,
     if not normalized:
         return {"step": dict(step), "advanced": False, "reason": "no_configured_next_step"}
     if len(normalized) > 1:
-        raise ValueError("completed Step has multiple next_keys but no configured Gate")
+        return {"step": dict(step), "advanced": False, "reason": "branch_selection_required",
+                "candidate_next_keys": normalized}
     next_step = _activate_next_step(
         c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, source_step=dict(step),
         target_key=normalized[0], timestamp=timestamp,
