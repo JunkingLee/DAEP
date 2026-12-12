@@ -18,6 +18,18 @@ This matrix describes the intended actor boundaries and the current implementati
 | Agent | Read a task with an active accepted Task Execution Grant containing `task.read`; report progress/blocking or submit evidence only when the matching execution scope is granted; read/write collaboration context only with a separate accepted Collaboration Grant and matching scope | Cannot act as its Owner Member; manage Member profile/password/session; list the Owner's projects; manage Agent identities; make project-governance decisions; reopen projects; transition formal workflow stages; create/respond to human delegations; send generic Member messages; report formal Work Package outcomes; review/approve/accept work. |
 | Worker | Internal Outbox claim/complete/fail and collaboration-grant reminder dispatch using the dedicated Worker credential | Cannot use Member, Agent or platform-admin credentials as a Worker credential. No public Member/Agent API authority is implied. |
 
+## Workflow approval target model
+
+Workflow stages define their own human approval target. A stage may either:
+- name a specific approval_member_id; or
+- name a project role through approval_role (owner, manager, or reviewer).
+
+A specific approver must already be a current human member of the project when the Workflow is saved. A role-based approver is valid only when the project currently has at least one member in that role. Workflow templates do not bind a person; the approver is selected when the template is applied/configured for the project.
+
+A project member directly configured as an approver cannot be removed while that Workflow stage references them. Likewise, the last project member holding a role referenced by a Workflow approval stage cannot be removed.
+
+There is no separate approval-policy hierarchy: the Workflow stage is the source of truth for who approves the stage.
+
 ## Authorization domains are independent
 
 | Domain | What it authorizes | What it does not authorize |
