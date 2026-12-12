@@ -10,6 +10,8 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
+from app.workflow_runtime_service import transition_step_instance
+
 _TERMINAL = frozenset({"DRY_RUN", "FAILED", "CANCELLED"})
 
 
@@ -247,6 +249,16 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
                       "workflow.agent_execution.lease_claimed",
                       {"attempt_count": row["attempt_count"], "lease_expires_at": lease_expires_at},
                       timestamp)
+        if row["step_instance_id"]:
+            step = c.execute(
+                "SELECT id,status FROM workflow_step_instances WHERE tenant_id=? AND id=? FOR UPDATE",
+                (row["tenant_id"], row["step_instance_id"]),
+            ).fetchone()
+            if step and step["status"] == "READY":
+                transition_step_instance(
+                    c, tenant_id=row["tenant_id"], step_instance_id=step["id"],
+                    to_status="RUNNING", timestamp=timestamp,
+                )
         claimed.append(dict(row))
     return claimed
 
@@ -425,6 +437,32 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
                          "max_retries":source["max_retries"]},
                         timestamp,
                     )
+    execution_row = c.execute(
+        "SELECT id,worker_outcome,step_instance_id FROM workflow_agent_executions WHERE tenant_id=? AND id=?",
+        (tenant_id, execution_id),
+    ).fetchone()
+    if execution_row and execution_row["step_instance_id"]:
+        step = c.execute(
+            "SELECT id,status FROM workflow_step_instances WHERE tenant_id=? AND id=? FOR UPDATE",
+            (tenant_id, execution_row["step_instance_id"]),
+        ).fetchone()
+        if step and step["status"] == "RUNNING":
+            if outcome == "SUCCEEDED":
+                artifact_count = c.execute(
+                    "SELECT COUNT(*) AS n FROM workflow_agent_execution_artifacts WHERE tenant_id=? AND execution_id=?",
+                    (tenant_id, execution_id),
+                ).fetchone()
+                if int(artifact_count["n"] or 0) == 0:
+                    transition_step_instance(
+                        c, tenant_id=tenant_id, step_instance_id=step["id"],
+                        to_status="COMPLETED", timestamp=timestamp,
+                    )
+            elif retry_execution is None:
+                transition_step_instance(
+                    c, tenant_id=tenant_id, step_instance_id=step["id"],
+                    to_status="FAILED", timestamp=timestamp,
+                )
+
     row = c.execute(
         """SELECT id,tenant_id,status,worker_outcome,worker_result_json,
                   worker_finished_at,worker_id,attempt_count,updated_at
