@@ -11034,9 +11034,6 @@ def web_app_spa(path: str):
     if inside_dist and os.path.isfile(requested):
         return FileResponse(requested)
     return FileResponse(index)
-)
-    next_keys:list[str]=Field(default_factory=list,max_length=30)
-    node_config:dict=Field(default_factory=dict)
 class WorkflowConfigIn(BaseModel):
     stages:list[WorkflowStageIn]=Field(min_length=1,max_length=30)
     enabled:bool=True
