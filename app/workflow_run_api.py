@@ -4,7 +4,7 @@ import json
 from app.workflow_run_store import workflow_snapshot_digest
 from fastapi import Header, HTTPException
 from pydantic import BaseModel, Field
-from app.workflow_runtime_service import create_human_execution, complete_human_execution, decide_gate, record_agent_artifact_review, select_next_branch
+from app.workflow_runtime_service import create_human_execution, complete_human_execution, decide_gate, record_agent_artifact_review, select_next_branch, pause_step_instance, resume_step_instance
 from app.workflow_execution_center_read_model import build_workflow_execution_center
 
 
@@ -22,6 +22,14 @@ class AgentArtifactReviewIn(BaseModel):
     artifact_revision_id: str = Field(min_length=1, max_length=128)
     decision: str = Field(pattern=r"^(APPROVED|REJECTED)$")
     comment: str = Field(default="", max_length=4000)
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+class WorkflowStepPauseIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=4000)
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+class WorkflowStepResumeIn(BaseModel):
+    resolution_note: str = Field(default="", max_length=4000)
     idempotency_key: str = Field(min_length=1, max_length=200)
 
 class WorkflowGateDecisionIn(BaseModel):
@@ -146,6 +154,32 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             except (LookupError, ValueError) as exc:
                 raise HTTPException(409, str(exc)) from exc
             return {"human_execution": result}
+
+    @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/steps/{step_instance_id}/pause")
+    def pause_workflow_step(project_id: str, run_id: str, step_instance_id: str,
+                            body: WorkflowStepPauseIn, authorization: str = Header(None)):
+        with conn() as c:
+            current, tenant_id = project_context(c, project_id, authorization)
+            try:
+                result = pause_step_instance(c, tenant_id=tenant_id, workflow_run_id=run_id,
+                    step_instance_id=step_instance_id, member_id=current["id"],
+                    reason=body.reason.strip(), idempotency_key=body.idempotency_key, timestamp=now())
+            except (LookupError, ValueError) as exc:
+                raise HTTPException(409, str(exc)) from exc
+            return {"intervention": result}
+
+    @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/steps/{step_instance_id}/resume")
+    def resume_workflow_step(project_id: str, run_id: str, step_instance_id: str,
+                             body: WorkflowStepResumeIn, authorization: str = Header(None)):
+        with conn() as c:
+            current, tenant_id = project_context(c, project_id, authorization)
+            try:
+                result = resume_step_instance(c, tenant_id=tenant_id, workflow_run_id=run_id,
+                    step_instance_id=step_instance_id, member_id=current["id"],
+                    resolution_note=body.resolution_note.strip(), idempotency_key=body.idempotency_key, timestamp=now())
+            except (LookupError, ValueError) as exc:
+                raise HTTPException(409, str(exc)) from exc
+            return {"intervention": result}
 
     @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/steps/{step_instance_id}/branch-selection")
     def select_workflow_branch(project_id: str, run_id: str, step_instance_id: str,
