@@ -345,3 +345,20 @@ Phase 0 已完成，当前继续进入 **Phase 1：Runtime Domain Model / Phase 
 - 新旧 API 如何逐步收敛。
 
 完成字段矩阵后，再生成第一组 1.1.0 Alembic Migration。
+
+
+## Phase 2 implementation status
+
+Phase 2 now binds the existing Agent Execution infrastructure to the Runtime Step Instance model without creating a second execution table.
+
+Implemented:
+- `workflow_agent_executions.step_instance_id` with a PostgreSQL FK to `workflow_step_instances`.
+- New Agent Executions automatically resolve the active Step Instance for the same Workflow Run and stage.
+- Explicit Step Instance binding is supported when the execution plan carries `step_instance_id`.
+- Execution retry lineage preserves the same Step Instance; retry does not create a new Workflow Step.
+- Execution API projections expose `step_instance_id`.
+- Agent artifact review approval can complete the bound Agent Step only after the Worker reports success and all formal execution artifacts are approved.
+- Agent artifact rejection marks the current Step Instance `REJECTED`; Workflow rework is responsible for creating the next Step Instance and preserving history.
+- PostgreSQL regression coverage verifies Execution -> Step Instance -> Artifact Revision -> Agent Review -> Step completion.
+
+This is the first concrete Runtime chain for the 1.1.0 Web 2.0 Execution Center. The UI should consume Step Instance identity rather than infer execution state from `current_stage_key`.
