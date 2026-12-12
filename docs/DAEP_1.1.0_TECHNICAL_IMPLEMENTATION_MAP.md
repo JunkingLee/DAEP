@@ -509,3 +509,22 @@ The runtime boundary therefore remains:
 
 No fixed SDLC loop is introduced. Any loop exists only because the user-configured Workflow path or Gate decision points back to a configured Step.
 
+### Runtime State / Run Completion Boundary
+
+Runtime completion is driven by the configured Workflow path, not by a fixed SDLC stage name:
+
+- `Step Instance` owns Step lifecycle: READY / RUNNING / PAUSED / COMPLETED / REJECTED / FAILED / CANCELLED.
+- Agent retry remains execution-level and does not create a new Step Instance.
+- Intervention changes the current Step between PAUSED and RUNNING without rewriting historical executions.
+- Gate state is independent: WAITING / APPROVED / REJECTED / CANCELLED.
+- A multi-branch Step remains blocked until an explicit configured branch is selected.
+- A completed Step with no configured `next_keys` is a terminal Workflow path and completes the Run.
+- A configured next Step activates the Run again according to that target's `run_status` projection; no business-stage name is interpreted.
+- Gate decisions without a configured target do not invent a next path; the Run remains governed by the configured runtime state.
+
+The important boundary is therefore:
+
+`Execution Retry != Step Rework != Intervention Pause/Resume != Workflow Run Restart`
+
+Each operation preserves its own history and lineage.
+
