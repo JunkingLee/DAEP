@@ -88,11 +88,13 @@ const newStage = reactive<{
   name: string;
   node_type: WorkflowNodeType;
   approval_role: string;
+  approval_member_id: string;
 }>({
   key: '',
   name: '',
   node_type: 'AGENT',
   approval_role: 'none',
+  approval_member_id: '',
 });
 
 const selectedStage = computed(() =>
@@ -167,6 +169,7 @@ watch(
           node_type: s.node_type || (s.key === 'DONE' ? 'SYSTEM' : 'MANUAL'),
           node_config: normalizedStageNodeConfig({ ...s, node_type: s.node_type || (s.key === 'DONE' ? 'SYSTEM' : 'MANUAL') }),
           owner_function: s.owner_function || '',
+          approval_member_id: s.approval_member_id || '',
           reject_target_key: s.reject_target_key ?? null,
           description: s.description || '',
           next_keys: [...(s.next_keys || [])],
@@ -214,6 +217,7 @@ function addStage() {
     order: wfStages.value.length + 1,
     node_type: newStage.node_type,
     approval_role: approvalRole,
+    approval_member_id: '',
     owner_function: '',
     sla_seconds: 86400,
     next_keys: ['REVIEW'],
@@ -260,6 +264,7 @@ function onDropNewNode(nodeType: WorkflowNodeType, pos: { x: number; y: number }
     order: wfStages.value.length + 1,
     node_type: nodeType,
     approval_role: nodeType === 'MANUAL' ? 'none' : 'none',
+    approval_member_id: '',
     owner_function: nodeType === 'SCRIPT' ? 'developer' : nodeType === 'AGENT' ? 'developer' : nodeType === 'CONDITION' ? 'architect' : '',
     sla_seconds: 86400,
     next_keys: ['REVIEW'],
@@ -381,6 +386,11 @@ function stageSlaHours(stage: WorkflowStage): string {
 function setStageSlaHours(stage: WorkflowStage, val: string) {
   const n = Number(val);
   stage.sla_seconds = val.trim() === '' || !Number.isFinite(n) || n <= 0 ? null : Math.round(n * 3600);
+}
+
+function setStageApprovalMember(stage: WorkflowStage, memberId: string) {
+  stage.approval_member_id = memberId;
+  if (memberId) stage.approval_role = 'none';
 }
 
 async function saveWorkflow() {
@@ -951,15 +961,39 @@ async function removeProjectMember(mid: string) {
 
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label class="block text-[12px] font-medium mb-1">审批角色要求</label>
+                <label class="block text-[12px] font-medium mb-1">审批方式</label>
                 <select
-                  v-model="selectedStage.approval_role"
+                  :value="selectedStage.approval_member_id ? 'member' : selectedStage.approval_role"
                   class="w-full h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
+                  @change="(event) => {
+                    const value = (event.target as HTMLSelectElement).value;
+                    if (value === 'member') {
+                      selectedStage.approval_role = 'none';
+                    } else {
+                      selectedStage.approval_member_id = '';
+                      selectedStage.approval_role = value;
+                    }
+                  }"
                 >
                   <option value="none">无需人工审批</option>
-                  <option value="reviewer">Reviewer 审批</option>
-                  <option value="manager">Manager 审批</option>
-                  <option value="owner">Owner 审批</option>
+                  <option value="member">指定项目成员</option>
+                  <option value="reviewer">Reviewer 角色</option>
+                  <option value="manager">Manager 角色</option>
+                  <option value="owner">Owner 角色</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-[12px] font-medium mb-1">指定审批人</label>
+                <select
+                  :value="selectedStage.approval_member_id || ''"
+                  :disabled="!selectedStage.approval_member_id && selectedStage.approval_role !== 'none'"
+                  class="w-full h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
+                  @change="setStageApprovalMember(selectedStage, ($event.target as HTMLSelectElement).value)"
+                >
+                  <option value="">请选择项目成员</option>
+                  <option v-for="member in appState.projectMembers" :key="member.id" :value="member.id">
+                    {{ member.name }}（{{ member.username }}）
+                  </option>
                 </select>
               </div>
               <div>
