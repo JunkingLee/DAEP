@@ -1,0 +1,37 @@
+name: DAEP compile debug
+on:
+  push:
+    branches: ["develop/1.1.0"]
+permissions:
+  contents: read
+jobs:
+  compile-debug:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -r requirements.txt
+      - name: Compile with diagnostics
+        run: |
+          python - <<'PY'
+          import ast, pathlib
+          errors=[]
+          for root in ("app","daep_mcp","daep_agent_bridge","daep_worker"):
+              for p in pathlib.Path(root).rglob("*.py"):
+                  try:
+                      ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
+                  except SyntaxError as e:
+                      errors.append(f"{p}:{e.lineno}:{e.offset}: {e.msg}\n{e.text or ''}")
+          pathlib.Path("/tmp/compile-errors.txt").write_text("\n".join(errors), encoding="utf-8")
+          print("\n".join(errors))
+          raise SystemExit(1 if errors else 0)
+          PY
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compile-diagnostics
+          path: /tmp/compile-errors.txt
+          if-no-files-found: warn
