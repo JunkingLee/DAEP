@@ -10,6 +10,9 @@ depends_on = None
 
 
 def upgrade():
+    if op.get_bind().dialect.name != "postgresql":
+        return
+    op.execute("GRANT daep_schema_owner TO CURRENT_USER")
     op.create_table(
         "workflow_human_step_executions",
         sa.Column("id", sa.Text(), primary_key=True),
@@ -33,9 +36,16 @@ def upgrade():
                     ["tenant_id","workflow_run_id","step_instance_id","updated_at"])
     op.execute("ALTER TABLE workflow_human_step_executions ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE workflow_human_step_executions FORCE ROW LEVEL SECURITY")
-    op.execute("CREATE POLICY workflow_human_step_executions_tenant_visible ON workflow_human_step_executions USING (daep_tenant_visible(tenant_id))")
-    op.execute("GRANT SELECT,INSERT,UPDATE,DELETE ON workflow_human_step_executions TO daep_app")
+    op.execute("CREATE POLICY daep_workflow_human_step_executions_tenant ON public.workflow_human_step_executions USING (public.daep_tenant_visible(tenant_id)) WITH CHECK (public.daep_tenant_visible(tenant_id))")
+    op.execute("GRANT SELECT,INSERT,UPDATE ON public.workflow_human_step_executions TO daep_runtime")
+    op.execute("GRANT SELECT,INSERT,UPDATE,DELETE ON public.workflow_human_step_executions TO daep_privileged_login")
+    op.execute("REVOKE daep_schema_owner FROM CURRENT_USER")
 
 
 def downgrade():
+    if op.get_bind().dialect.name != "postgresql":
+        return
+    op.execute("GRANT daep_schema_owner TO CURRENT_USER")
+    op.execute("DROP POLICY IF EXISTS daep_workflow_human_step_executions_tenant ON public.workflow_human_step_executions")
     op.drop_table("workflow_human_step_executions")
+    op.execute("REVOKE daep_schema_owner FROM CURRENT_USER")
