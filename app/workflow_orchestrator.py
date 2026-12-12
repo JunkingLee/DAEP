@@ -83,6 +83,7 @@ def evaluate_workflow_orchestration(
     workflow_snapshot: list[dict[str, Any]],
     current_stage_key: str,
     executions: list[dict[str, Any]],
+    active_step_instance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return a safe next-action decision for one active Workflow Run."""
     stages = [item for item in workflow_snapshot if isinstance(item, dict)]
@@ -112,11 +113,25 @@ def evaluate_workflow_orchestration(
             "blockers": [],
         }
 
+    active_step_id = str((active_step_instance or {}).get("id") or "").strip()
     stage_executions = [
         item for item in executions
-        if str(item.get("stage_key") or "").upper() == current_key
+        if (
+            (active_step_id and str(item.get("step_instance_id") or "") == active_step_id)
+            or (not active_step_id and str(item.get("stage_key") or "").upper() == current_key)
+        )
         and not item.get("superseded_by_execution_id")
     ]
+    if active_step_id:
+        mismatched = [
+            item.get("id") for item in executions
+            if str(item.get("stage_key") or "").upper() == current_key
+            and item.get("step_instance_id")
+            and str(item.get("step_instance_id")) != active_step_id
+            and not item.get("superseded_by_execution_id")
+        ]
+    else:
+        mismatched = []
     blockers: list[dict[str, Any]] = []
     decision = "READY_TO_EVALUATE_EXIT"
     action = "EVALUATE_NEXT_STAGE"
@@ -290,6 +305,9 @@ def evaluate_workflow_orchestration(
         "decision": decision,
         "current_stage_key": current_key,
         "current_node_type": node_type,
+        "active_step_instance_id": active_step_id or None,
+        "active_step_status": (active_step_instance or {}).get("status") if active_step_instance else None,
+        "mismatched_execution_ids": mismatched,
         "next_stage_key": next_stage.get("key") if next_stage else None,
         "next_stage_name": next_stage.get("name") if next_stage else None,
         "next_node_type": (
