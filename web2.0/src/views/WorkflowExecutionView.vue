@@ -1916,14 +1916,14 @@ onMounted(async()=>{
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <div><p class="text-[11px] font-semibold">{{step.definition.name||step.step_key}}</p><p class="text-[10px] text-light-on-surface-variant">{{step.status}} · attempt {{step.attempt_no}}</p></div>
                       <div v-if="step.status==='READY'||step.status==='RUNNING'||step.status==='PAUSED'" class="flex flex-wrap gap-1">
-                        <button v-if="step.status!=='PAUSED'" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="interveneRuntimeStep(step,'pause')">暂停介入</button>
-                        <button v-else class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="interveneRuntimeStep(step,'resume')">恢复执行</button>
+                        <button v-if="canReviewInterventions && step.status!=='PAUSED'" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="interveneRuntimeStep(step,'pause')">暂停介入</button>
+                        <button v-else-if="canReviewInterventions" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="interveneRuntimeStep(step,'resume')">恢复执行</button>
                       </div>
                       <div v-if="step.status==='COMPLETED' && Array.isArray(step.definition.next_keys) && step.definition.next_keys.length>1" class="flex flex-wrap gap-1">
                         <span class="text-[10px] text-light-on-surface-variant self-center">选择分支：</span>
-                        <button v-for="target in step.definition.next_keys" :key="'branch-'+step.id+'-'+target" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="selectRuntimeBranch(step,target)">{{target}}</button>
+                        <button v-if="canReviewInterventions" v-for="target in step.definition.next_keys" :key="'branch-'+step.id+'-'+target" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="selectRuntimeBranch(step,target)">{{target}}</button>
                       </div>
-                      <button v-if="step.status==='READY' && (step.definition.node_type==='MANUAL'||step.definition.node_type==='HUMAN')" class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="startRuntimeHumanStep(step)">开始 Human Step</button>
+                      <button v-if="step.status==='READY' && (step.definition.node_type==='MANUAL'||step.definition.node_type==='HUMAN') && Array.isArray(step.definition.actor_member_ids) && step.definition.actor_member_ids.includes(appState.me?.id)" class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="startRuntimeHumanStep(step)">开始 Human Step</button>
                     </div>
                     <div v-for="human in executionCenter.human_executions.filter(item=>item.step_instance_id===step.id)" :key="human.id" class="mt-2 flex items-center justify-between gap-2 text-[10px]">
                       <span>Human · {{human.actor_name||human.actor_member_id}} · {{human.status}}</span>
@@ -1937,7 +1937,7 @@ onMounted(async()=>{
                 <div v-if="executionCenter.artifacts.length" class="space-y-2">
                   <div v-for="artifact in executionCenter.artifacts" :key="'artifact-action-'+artifact.id" class="rounded border border-light-outline-variant p-2 flex flex-wrap items-center justify-between gap-2">
                     <div class="min-w-0"><p class="text-[11px] font-medium truncate">{{artifact.title}}</p><p class="text-[10px] text-light-on-surface-variant">{{artifact.review_status||'PENDING'}} · {{artifact.artifact_type}}</p></div>
-                    <div v-if="!artifact.review_status || artifact.review_status==='PENDING'" class="flex gap-1">
+                    <div v-if="(isManager||isReviewer) && (!artifact.review_status || artifact.review_status==='PENDING')" class="flex gap-1">
                       <button class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="reviewRuntimeArtifact(artifact,'APPROVED')">通过</button>
                       <button class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="reviewRuntimeArtifact(artifact,'REJECTED')">驳回</button>
                     </div>
@@ -1950,7 +1950,7 @@ onMounted(async()=>{
                 <div v-if="executionCenter.gates.length" class="space-y-2">
                   <div v-for="gate in executionCenter.gates" :key="'gate-action-'+gate.id" class="rounded border border-light-outline-variant p-2 flex flex-wrap items-center justify-between gap-2">
                     <div><p class="text-[11px] font-medium">{{gate.gate_key}}</p><p class="text-[10px] text-light-on-surface-variant">{{gate.status}}</p></div>
-                    <div v-if="gate.status==='WAITING'" class="flex gap-1">
+                    <div v-if="(isManager||isReviewer) && gate.status==='WAITING'" class="flex gap-1">
                       <button class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="decideRuntimeGate(gate,'APPROVED')">批准</button>
                       <button class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="decideRuntimeGate(gate,'REJECTED')">驳回返工</button>
                     </div>
