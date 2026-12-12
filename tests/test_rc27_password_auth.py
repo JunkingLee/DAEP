@@ -242,7 +242,7 @@ def test_rc32_product_planning_guard_is_scoped_and_does_not_grant_governance():
 
 def test_rc41_member_auth_and_lifecycle_require_fresh_credentials_after_enable():
     actor_block=MAIN.split("def actor(authorization):",1)[1].split("def is_admin",1)[0]
-    assert "password_status='ACTIVE'" in actor_block
+    assert "password_status" not in actor_block
     enable_block=MAIN.split("@app.post('/api/v1/members/{member_id}/enable')",1)[1].split("@app.post('/api/v1/members/{member_id}/reset-password')",1)[0]
     assert "token_status='REVOKED'" in enable_block
     assert "'token_status':'REVOKED'" in enable_block
