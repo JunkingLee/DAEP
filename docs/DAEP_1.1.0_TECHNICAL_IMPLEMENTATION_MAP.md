@@ -362,3 +362,54 @@ Implemented:
 - PostgreSQL regression coverage verifies Execution -> Step Instance -> Artifact Revision -> Agent Review -> Step completion.
 
 This is the first concrete Runtime chain for the 1.1.0 Web 2.0 Execution Center. The UI should consume Step Instance identity rather than infer execution state from `current_stage_key`.
+
+
+## 12. Gate / Next Step / Rework Runtime 进展
+
+1.1.0 已开始把“Step 完成后如何继续”从事件推断收敛到 Runtime Service。
+
+当前运行语义：
+
+```text
+Step COMPLETED
+    |
+    +-- 无 Gate
+    |     |
+    |     +-- 单一 next_key -> 创建 READY Step Instance
+    |     |
+    |     +-- 多 next_keys -> 等待显式分支选择
+    |
+    +-- 配置 Gate
+          |
+          +-- 创建 Gate Instance
+          +-- 快照 approver
+          |
+          +-- APPROVED -> approved_next_key
+          |
+          +-- REJECTED -> rejected_next_key
+                              |
+                              +-- 新 Step Instance
+                                  rework_of_step_instance_id = 原 Step
+```
+
+Gate 路径属于 Workflow Node 的 `node_config.gate`，最小配置包含：
+
+- `enabled`
+- `key`
+- `approver_member_ids`
+- `approved_next_key`
+- `rejected_next_key`
+
+Runtime 在 Gate Instance 创建时校验配置的审批人必须是当前项目的人类成员，并保存审批人快照；后续项目成员变化不会改写已创建的 Gate Instance。
+
+Gate 决策仍保持：
+
+- WAITING -> APPROVED / REJECTED；
+- 决策幂等；
+- 并发下只有一个状态转换成功；
+- REJECTED 必须提供原因；
+- 驳回重新进入 Workflow 配置的 Step，不覆盖历史 Step Instance。
+
+Agent Execution / Agent Review 在 Step 完成后也会调用同一 Runtime continuation，因此 Execution Center 后续可以统一展示 Agent、Human、System Step 的真实推进链。
+
+当前尚未把“多分支自动选择”写成固定业务规则；多个 `next_keys` 会进入 `branch_selection_required`，后续由用户定义的 Condition / Gate 运行语义负责选择路径。
