@@ -26,6 +26,19 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: daep_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d daep_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
     strategy:
       fail-fast: false
       matrix:
@@ -42,9 +55,13 @@ jobs:
         run: python -m compileall -q app daep_mcp daep_agent_bridge daep_worker
       - name: Tests
         env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_test
+          DAEP_PRIVILEGED_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_test
           DAEP_ADMIN_TOKEN: "ci-admin-token-abcdefghijklmnopqrstuvwxyz-012345"
           DAEP_WORKER_TOKEN: "ci-worker-token-abcdefghijklmnopqrstuvwxyz-678901"
-        run: pytest -q
+        run: |
+          python -c "import app.main; app.main.bootstrap()"
+          pytest -q
 
   web2-build:
     runs-on: ubuntu-latest
@@ -326,6 +343,19 @@ jobs:
   browser-e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: daep_browser_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d daep_browser_e2e"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -350,5 +380,11 @@ jobs:
         run: python -m playwright install --with-deps chromium
       - name: Run isolated Agent management browser E2E
         env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_browser_e2e
+          DAEP_PRIVILEGED_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_browser_e2e
           DAEP_RUN_BROWSER_E2E: "1"
-        run: pytest -q tests/test_agent_management_e2e.py tests/test_task_collaboration_ui_e2e.py tests/test_agent_grant_workbench_e2e.py tests/test_requirement_data_e2e.py
+          DAEP_ADMIN_TOKEN: "browser-e2e-admin-token-abcdefghijklmnopqrstuvwxyz-012345"
+          DAEP_WORKER_TOKEN: "browser-e2e-worker-token-abcdefghijklmnopqrstuvwxyz-678901"
+        run: |
+          python -c "import app.main; app.main.bootstrap()"
+          pytest -q tests/test_agent_management_e2e.py tests/test_task_collaboration_ui_e2e.py tests/test_agent_grant_workbench_e2e.py tests/test_requirement_data_e2e.py
