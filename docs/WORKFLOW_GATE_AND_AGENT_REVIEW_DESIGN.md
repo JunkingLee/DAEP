@@ -1,324 +1,286 @@
 # DAEP Workflow Gate 与 Agent 产物审核设计
 
-**版本：** v1.0  
+**版本：** v1.1  
 **适用分支：** `release/1.0.0-rc9`  
 **状态：** 设计基线  
 **数据库：** PostgreSQL 17
 
 ## 1. 设计目标
 
-DAEP 需要同时解决两个不同问题：
+DAEP 的 Workflow 核心职责是提供通用的 Workflow 执行能力，而不是在代码中写死一套 SDLC。
 
-1. Agent 执行后，谁对 Agent 产物负责并进行人工审核；
-2. Workflow 在特定位置是否需要一个额外的人类决策关卡。
+用户通过 Workflow 定义自己的 SDLC，包括 Phase、Step、Agent / Human / System 执行方式、顺序、Gate、分支、回退、循环以及 Artifact 关系。
 
-为避免把 Requirement Owner、Task Assignee、Agent Owner 与审批人混为一谈，DAEP 将责任归属与 Gate 明确分离。
+> **用户定义 Workflow，DAEP 负责执行 Workflow。**
 
-核心原则：
+Workflow Engine 不得假定某个 Phase 必须存在，也不得假定 Phase 或 Step 必须按照固定顺序执行。
 
-> **Agent 执行 → Agent 产物 → 对应人类成员审核 → Gate 通过 → Workflow 继续。**
+平台只保留运行所必需的基础规则，例如 Agent 必须有明确的人类 Owner、Agent 不能审核自己的产物以及执行与决策必须可追溯；具体 SDLC 由用户配置。
 
 ## 2. 核心概念
 
 ### 2.1 Phase
 
-Phase 表示 SDLC 中的业务阶段，例如：
+Phase 是用户在 Workflow 中定义的业务阶段，例如需求分析、技术设计、研发、测试、发布。
 
-- 需求分析
-- 技术设计
-- 研发
-- 测试
-- 需求验收
-- 发布
-
-Phase 是业务组织概念，不直接等同于审批节点。
+这些只是常见示例，不是 DAEP 固定流程。
 
 ### 2.2 Step
 
-Step 是 Workflow 中实际执行的步骤，例如：
+Step 是 Workflow 中实际执行的步骤，可以由 Agent、人类成员、系统或 Agent + Human 协作完成。
 
-- Agent 分析需求
-- Agent 编写代码
-- Agent 执行测试
-- 人工确认
-- 系统构建
+例如需求分析 Agent、Code Review、测试验收、自动构建、发布准备，都只是用户配置出来的 Step。
 
 ### 2.3 Gate
 
-Gate 是阻止 Workflow 自动继续执行的决策节点。
+Gate 是 Workflow 中用于控制流程是否继续的决策点。
 
-DAEP 中 Gate 分为两类：
+Gate 不代表独立的 SDLC 阶段，也不应该脱离 Workflow 建立一套固定审批体系。
 
-- `AGENT_REVIEW`：Agent 产物的人类审核 Gate，强制；
-- `HUMAN_APPROVAL`：Workflow 按需配置的额外人工审批 Gate，可选。
+Gate 的位置、通过路径和驳回路径由 Workflow 配置决定。
 
-## 3. Agent 产物审核规则
+## 3. Agent 归属
 
-### 3.1 强制人类审核
+### 3.1 Agent 永远归属于具体个人
 
-凡 Agent 产生需要进入正式 Task / Workflow / Artifact 生命周期的交付物，都必须经过对应 Agent 人类责任成员审核。
+DAEP 中 Agent Owner 是具体的人类成员。
 
-流程：
+例如：
 
-```text
+~~~text
+张三
+ └── 需求分析 Agent
+
+李四
+ └── 设计 Agent
+
+王五
+ └── 编码 Agent
+~~~
+
+Agent 不以团队、Phase 或 Workflow 作为 Owner。
+
+> **Agent 的归属是稳定的人类责任关系；Agent 被用于哪个 Workflow / Phase / Step，由 Workflow 配置决定。**
+
+### 3.2 Agent 不绑定固定 SDLC 阶段
+
+同一个 Agent 可以被不同 Workflow 或不同 Step 使用。代码不得根据 Agent 名称、Owner 或类型推断其固定业务阶段。
+
+## 4. Agent Review
+
+当 Agent 产生进入正式 Workflow / Task / Artifact 生命周期的交付物时，需要有明确的人类责任成员进行 Agent Review。
+
+典型流程：
+
+~~~text
 Agent
   ↓
 Artifact
   ↓
-AGENT_REVIEW Gate
+Agent Review Gate
   ↓
-Agent 对应人类成员
-```
+Agent Owner 对应的人类成员
+~~~
 
-Agent 不得审核或批准自己的产物。
+Agent 不得审核自己的产物。
 
-### 3.2 审核通过
+审核通过后，当前 Step 完成并由 Workflow 按配置继续；审核驳回后，返回 Workflow 配置的修改 / 执行 Step，重新生成 Artifact 并再次 Review。
 
-审核通过后：
+具体回退到哪个 Step 不由代码写死。
 
-```text
-Agent Artifact
-  ↓
-AGENT_REVIEW
-  ↓
-APPROVED
-  ↓
-当前 Step 完成
-  ↓
-Workflow 继续
-```
+## 5. 人工 Step 与 Gate
 
-### 3.3 审核驳回
+人工审核不应该作为脱离业务流程的额外审批节点，而应该属于 Workflow 中明确配置的 Human Step。
 
-审核驳回必须保留原因，并允许 Workflow 返回执行/修改步骤：
+例如 Code Review：
 
-```text
-Agent Artifact
-  ↓
-AGENT_REVIEW
-  ↓
-REJECTED
-  ↓
-返回 Agent 执行/修改
-  ↓
-重新生成 Artifact
-  ↓
-再次 AGENT_REVIEW
-```
-
-每一次审核均保留独立审计记录，不覆盖历史记录。
-
-## 4. AGENT_REVIEW Gate 的审批人
-
-`AGENT_REVIEW` 的审批人不是 Workflow 任意配置的普通审批人，而是 Agent 对应的人类责任成员。
-
-因此：
-
-- Agent Owner 是 Agent 责任人；
-- Agent Owner 不能因为拥有 Agent 就自动获得所有 Workflow Gate 的审批权；
-- 但对于该 Agent 产生的正式交付物，Agent Owner 必须承担人类审核责任；
-- Agent 本身不能作为审批人。
-
-## 5. HUMAN_APPROVAL Gate
-
-某些企业流程需要在 Agent 产物审核之外增加独立的人类决策，例如：
-
-- 独立 Code Review；
-- 架构评审；
-- 生产发布批准；
-- 业务需求最终验收。
-
-此时 Workflow 可以配置 `HUMAN_APPROVAL` Gate。
-
-审批目标可以是：
-
-1. 当前项目中的指定人类成员；
-2. 当前项目中的项目角色。
-
-审批目标必须属于当前项目的人类成员范围。
-
-不建立额外的 Approval Policy / Approver Eligibility 权限体系。
-
-## 6. Agent Review 与 Human Approval 的区别
-
-| 类型 | 是否强制 | 审批人 | 解决的问题 |
-|---|---|---|---|
-| AGENT_REVIEW | 是 | Agent 对应人类成员 | Agent 的产物是否有人负责并审核 |
-| HUMAN_APPROVAL | 否 | Workflow 指定项目成员/角色 | 流程是否需要额外的人类决策 |
-
-因此：
-
-> **Agent 产物审核是固定规则；额外人工审批是 Workflow 的可选能力。**
-
-## 7. 研发阶段示例
-
-例如李四负责研发任务，李四的 Coding Agent 执行研发：
-
-```text
+~~~text
 研发 Phase
-  ↓
-李四的 Coding Agent
-  ├─ 分析代码
-  ├─ 修改代码
-  ├─ 执行测试
-  └─ 生成 MR / Artifact
+  │
+  ├── Coding Agent
+  │      ↓
+  │   Agent Artifact
+  │      ↓
+  │   Agent Review
+  │
+  └── Code Review Step
+         ↓
+      王五执行
+         ↓
+      Gate
+         ├── APPROVED → 下一 Step
+         └── REJECTED → Workflow 指定回退 Step
+~~~
+
+这里 Code Review 是一个 Human Step，王五是该 Step 的执行人，Gate 负责控制流程路径。
+
+测试验收、业务确认、发布批准等同样可以由用户配置为 Human Step。
+
+因此不再建立独立的 HUMAN_APPROVAL 业务类型来表达这些场景。
+
+## 6. Workflow 不写死 SDLC
+
+代码不得写入以下类型的固定业务规则：
+
+~~~text
+研发必须 Code Review
+测试必须 Test Accept
+发布必须 Release Approval
+Phase 必须按照固定顺序执行
+~~~
+
+正确模型是：
+
+~~~text
+Workflow Definition
         ↓
-AGENT_REVIEW Gate
+    Phase / Step
         ↓
-李四审核
-   ┌────┴────┐
-   ↓         ↓
-APPROVE    REJECT
-   ↓         ↓
-研发完成    Agent 修改
-   ↓         └──→ 重新审核
-测试阶段
-```
+ Agent / Human / System
+        ↓
+      Gate
+        ↓
+ Workflow Runtime
+        ↓
+ 按配置继续 / 回退 / 分支 / 循环
+~~~
 
-研发 Phase 不需要再额外设置一个“研发阶段审批人”。
+因此用户可以配置完整 SDLC，也可以配置精简流程，甚至配置完全不同的企业流程；Workflow Engine 都应该能够执行。
 
-只有当企业明确要求独立 Code Review 等额外治理时，才增加：
+## 7. 平台基础规则与 Workflow 规则
 
-```text
-Agent
-  ↓
-李四审核 Agent 产物
-  ↓
-Code Review HUMAN_APPROVAL
-  ↓
-王五审核
-  ↓
-测试
-```
+### 平台基础规则
 
-## 8. 完整 SDLC 示例
+- Agent 有明确的人类 Owner；
+- Agent 不得审核自己的产物；
+- Agent 正式产物具备明确的人类审核责任；
+- 审核与决策结果可审计；
+- 驳回后可以重新执行；
+- Runtime 能够正确执行用户定义的路径。
 
-```text
-需求分析
-  ↓
-技术设计
-  ↓
-研发
-  ↓
-李四的 Agent
-  ↓
-AGENT_REVIEW：李四
-  ↓
-测试
-  ↓
-Test Agent
-  ↓
-AGENT_REVIEW：赵六
-  ↓
-需求验收
-  ↓
-HUMAN_APPROVAL：张三
-  ↓
-发布
-  ↓
-HUMAN_APPROVAL：项目 Manager
-```
+### 用户 Workflow 规则
 
-这里：
+- 哪些 Phase 存在；
+- 哪些 Step 存在；
+- Step 顺序；
+- 哪些 Step 使用 Agent；
+- 哪些 Step 使用人；
+- 哪些位置设置 Gate；
+- Gate 通过后去哪里；
+- Gate 驳回后回哪里；
+- 是否存在 Code Review、测试验收、发布批准等 Human Step。
 
-- 张三可以是 Requirement Owner；
-- 李四可以是 Task Assignee 与 Agent Owner；
-- 赵六可以负责测试结果审核；
-- 王五可以在需要时承担独立 Code Review；
-- 这些身份不自动继承所有 Gate 的审批权。
+> **平台保证 Workflow 能运行，用户决定 Workflow 应该怎样运行。**
 
-## 9. 项目成员约束
+## 8. 项目成员约束
 
-HUMAN_APPROVAL 的指定成员必须是当前项目中的人类成员。
+Workflow 中配置的人类执行人 / 审核人应来自当前项目的人类成员。
 
-指定项目角色时，该角色必须由当前项目中的至少一名人类成员承担。
+不得把 Agent 本身作为 Human Step 的执行人或审核人。
 
-不得指定：
+如果某成员仍被 Workflow 配置使用，则应先处理相关 Workflow 配置，再从项目中移除该成员。
 
-- Agent；
-- 项目外成员；
-- 不存在的项目角色；
-- 系统身份作为人工审批人。
+不建立复杂的 Approval Policy / Approver Eligibility 继承体系。
 
-如果某成员仍被 Workflow 配置为审批人，则不允许直接将其从项目中移除；应先修改相关 Workflow Gate。
-
-如果某审批角色被移除后将导致 Workflow Gate 无可用人类审批成员，也必须先处理相关 Workflow 配置。
-
-## 10. 责任模型
-
-DAEP 保留以下责任关系：
+## 9. 责任模型
 
 | 对象 | 含义 |
 |---|---|
 | Requirement Owner | 需求责任 |
 | Task Assignee | 任务责任 |
 | Agent Owner | Agent 责任 |
-| AGENT_REVIEW | Agent 产物的人类审核 |
-| HUMAN_APPROVAL | Workflow 额外人工决策 |
+| Agent Review | Agent 产物的人类审核 |
+| Human Step | Workflow 配置的人类执行步骤 |
+| Gate | Workflow 路径控制 |
 
-原则：
+这些关系不应互相自动继承。
 
-> **责任不等于审批权，Agent 权限不等于审批权。**
+具体由 Workflow 配置决定谁执行某个 Human Step，以及某个 Gate 由谁作出决策。
 
-Workflow 不通过 Owner / Assignee 自动推导 HUMAN_APPROVAL 审批人。
+## 10. Gate 状态与审计
 
-## 11. Gate 状态
+Gate 可以支持：
 
-建议 Gate 支持：
+- WAITING
+- APPROVED
+- REJECTED
+- CANCELLED
 
-- `WAITING`
-- `APPROVED`
-- `REJECTED`
-- `CANCELLED`
-
-审核/审批记录至少保留：
+审核 / 决策记录至少保留：
 
 - workflow_run_id
 - step_id / gate_id
 - task_id
-- approver_member_id
-- gate_type
+- member_id
 - action
 - comment / reject_reason
 - created_at
 
 历史记录不可覆盖。
 
-## 12. 最终流程模型
+## 11. 完整 Workflow 示例
 
-```text
-Workflow
-  │
-  ├─ Step：Agent 执行
-  │       ↓
-  │   Artifact
-  │       ↓
-  │   AGENT_REVIEW
-  │       ↓
-  │   Agent 对应人类成员
-  │       │
-  │       ├─ APPROVED → 继续
-  │       └─ REJECTED → 返回修改
-  │
-  └─ 可选 HUMAN_APPROVAL
-          ↓
-      Workflow 指定项目成员/角色
-          │
-          ├─ APPROVED → 继续
-          └─ REJECTED → 返回指定步骤
-```
+以下只是用户可以配置的示例，不是 DAEP 的固定 SDLC：
 
-## 13. 最终设计原则
+~~~text
+需求分析 Phase
+  ↓
+需求分析 Agent（张三）
+  ↓
+需求分析 Artifact
+  ↓
+Agent Review（张三）
+  ↓
+技术设计 Phase
+  ↓
+设计 Agent（李四）
+  ↓
+技术设计 Artifact
+  ↓
+Agent Review（李四）
+  ↓
+研发 Phase
+  ↓
+编码 Agent（王五）
+  ↓
+Code / MR
+  ↓
+Agent Review（王五）
+  ↓
+Code Review Step（赵六）
+  ↓
+Gate
+  ├── APPROVED → 测试
+  └── REJECTED → Workflow 指定修改步骤
+  ↓
+测试 Agent（孙七）
+  ↓
+测试报告
+  ↓
+Agent Review（孙七）
+  ↓
+测试验收 Step（周八）
+  ↓
+Gate
+  ├── APPROVED → 下一配置步骤
+  └── REJECTED → Workflow 指定测试 / 修复步骤
+~~~
 
-1. Agent 只负责执行，不负责审核自己的产物。
-2. Agent 正式产物必须经过对应人类成员的 `AGENT_REVIEW`。
-3. `AGENT_REVIEW` 是 Agent 交付闭环的强制 Gate。
-4. Workflow 不需要为每个 Phase 强制设置额外审批人。
-5. `HUMAN_APPROVAL` 只在确有独立人工决策需求时配置。
-6. HUMAN_APPROVAL 的人或角色必须来自当前项目的人类成员。
-7. Requirement Owner、Task Assignee、Agent Owner 不自动获得所有 HUMAN_APPROVAL 权限。
-8. Gate 驳回必须保留原因，并支持回到指定执行步骤重新执行。
-9. 所有 Gate 决策必须保留不可覆盖的审计记录。
-10. 不建立额外的复杂审批资格继承体系。
+上图中的 Phase、Step、Agent、Human Step、Gate 以及它们之间的顺序，都属于 Workflow Definition。
 
-> **DAEP 的核心模型：Agent 负责执行，人负责审核；Workflow 决定在哪些位置设置额外的人类决策 Gate。**
+## 12. 最终设计原则
+
+1. **用户定义 SDLC，DAEP 负责执行。**
+2. **代码不得写死固定的 SDLC Phase、Step 或顺序。**
+3. **Agent 永远归属于具体个人。**
+4. **Agent 不固定绑定某个 Phase 或 Workflow。**
+5. **Agent 正式产物必须有明确的人类审核责任。**
+6. **Agent 不得审核自己的产物。**
+7. **Code Review、测试验收、业务确认、发布批准等属于用户配置的 Human Step，而不是脱离 Workflow 的独立审批体系。**
+8. **Gate 只负责控制 Workflow 是否继续、回退或进入其他路径。**
+9. **Gate 的具体位置、通过路径、驳回路径由 Workflow 配置决定。**
+10. **所有执行与决策保留可追溯审计记录。**
+11. **人类执行人 / 审核人必须属于当前项目的人类成员。**
+12. **不建立复杂的审批资格继承体系。**
+
+> **DAEP 的核心模型：用户定义 Workflow，Agent 负责执行，人负责承担对应的人类责任，Gate 负责控制流程路径，Workflow Engine 按配置运行。**
