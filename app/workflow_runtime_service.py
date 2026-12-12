@@ -120,19 +120,19 @@ def decide_gate(c, *, tenant_id: str, gate_instance_id: str, decision: str,
         raise ValueError("unsupported Gate decision")
     if decision == "REJECTED" and not (comment or "").strip():
         raise ValueError("rejected Gate decisions require a comment")
-    existing = c.execute(
-        """SELECT * FROM workflow_gate_decisions
-           WHERE tenant_id=? AND idempotency_key=?""",
-        (tenant_id, idempotency_key),
-    ).fetchone()
-    if existing:
-        return dict(existing)
     gate = c.execute(
         "SELECT * FROM workflow_gate_instances WHERE tenant_id=? AND id=? FOR UPDATE",
         (tenant_id, gate_instance_id),
     ).fetchone()
     if not gate:
         raise LookupError("gate instance not found")
+    existing = c.execute(
+        """SELECT * FROM workflow_gate_decisions
+           WHERE tenant_id=? AND idempotency_key=? AND gate_instance_id=?""",
+        (tenant_id, idempotency_key, gate_instance_id),
+    ).fetchone()
+    if existing:
+        return dict(existing)
     if gate["status"] != "WAITING":
         raise ValueError(f"gate is already resolved: {gate['status']}")
     approvers = json.loads(gate["approver_snapshot_json"] or "[]")
@@ -273,6 +273,14 @@ def _append_run_event(c, *, run: dict[str, Any], event_type: str, actor_member_i
 
 def _activate_next_step(c, *, tenant_id: str, workflow_run_id: str, source_step: dict[str, Any],
                         target_key: str, timestamp: str, rework: bool = False) -> dict[str, Any]:
+    existing = c.execute(
+        """SELECT * FROM workflow_run_events
+           WHERE tenant_id=? AND workflow_run_id=? AND event_type='BRANCH_SELECTED'
+             AND comment LIKE ? ORDER BY sequence_no DESC LIMIT 1""",
+        (tenant_id, workflow_run_id, "idempotency:"+idempotency_key+"%"),
+    ).fetchone()
+    if existing:
+        return {"idempotent": True, "event_id": existing["id"], "selected_next_key": selected_next_key}
     run = _workflow_run(c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, lock=True)
     nodes = _workflow_snapshot_nodes(run)
     target = nodes.get(str(target_key or "").strip().upper())
@@ -385,14 +393,6 @@ def select_next_branch(c, *, tenant_id: str, workflow_run_id: str,
     """Explicitly select one configured branch; never infer a branch automatically."""
     if not selected_next_key or not idempotency_key:
         raise ValueError("branch selection requires target and idempotency key")
-    existing = c.execute(
-        """SELECT * FROM workflow_run_events
-           WHERE tenant_id=? AND workflow_run_id=? AND event_type='BRANCH_SELECTED'
-             AND comment LIKE ? ORDER BY sequence_no DESC LIMIT 1""",
-        (tenant_id, workflow_run_id, "idempotency:"+idempotency_key+"%"),
-    ).fetchone()
-    if existing:
-        return {"idempotent": True, "event_id": existing["id"], "selected_next_key": selected_next_key}
     step = c.execute(
         "SELECT * FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? AND id=? FOR UPDATE",
         (tenant_id, workflow_run_id, step_instance_id),
