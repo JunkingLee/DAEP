@@ -2718,6 +2718,7 @@ def enforce_workflow_stage(c,pid,stage_key,actor_member_id,task_id=None,workflow
     if not stage: raise HTTPException(409,detail={'message':'Target workflow stage is not configured','stage_key':stage_key})
     for gate_key in [x['gate_key'] for x in c.execute('SELECT gate_key FROM project_gates WHERE project_id=?',(pid,)).fetchall()]:
         enforce_project_gate(c,pid,gate_key,actor_member_id,task_id,stage_key)
+# Legacy task-review API compatibility: REVIEW remains optional in user-defined Workflows; the 1.1 Runtime does not hardcode it.
 def enforce_task_review_request(c,tid,a):
     """Apply REVIEW-stage gates when progress is used to request human review."""
     pid=task_project(c,tid)
