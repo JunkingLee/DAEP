@@ -29,6 +29,7 @@ def upgrade():
         USING (public.daep_tenant_visible(tenant_id)) WITH CHECK (public.daep_tenant_visible(tenant_id))""")
     op.execute("GRANT SELECT,INSERT,UPDATE ON public.workflow_step_interventions TO daep_runtime")
     op.execute("GRANT SELECT,INSERT,UPDATE,DELETE ON public.workflow_step_interventions TO daep_privileged_login")
+    op.execute("ALTER TABLE public.workflow_step_interventions OWNER TO daep_schema_owner")
     op.execute("REVOKE daep_schema_owner FROM CURRENT_USER")
 
 def downgrade():
