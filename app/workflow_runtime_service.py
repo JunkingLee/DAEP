@@ -368,6 +368,103 @@ def _continue_after_gate(c, *, tenant_id: str, gate: dict[str, Any],
 
 
 
+
+def create_human_execution(c, *, tenant_id: str, workflow_run_id: str,
+                           step_instance_id: str, actor_member_id: str,
+                           timestamp: str, idempotency_key: str) -> dict[str, Any]:
+    """Record a human Step execution without creating a second execution store."""
+    if not actor_member_id:
+        raise ValueError("human execution requires a member")
+    step = c.execute(
+        """SELECT * FROM workflow_step_instances
+           WHERE tenant_id=? AND id=? AND workflow_run_id=? FOR UPDATE""",
+        (tenant_id, step_instance_id, workflow_run_id),
+    ).fetchone()
+    if not step:
+        raise LookupError("step instance not found")
+    if step["status"] not in {"READY", "RUNNING"}:
+        raise ValueError("human execution requires a READY or RUNNING Step Instance")
+    definition = _json_object(step["step_definition_snapshot_json"], "step definition snapshot is invalid")
+    actor_ids = definition.get("actor_member_ids") or definition.get("human_actor_member_ids") or []
+    if actor_ids and actor_member_id not in {str(x) for x in actor_ids}:
+        raise PermissionError("member is not configured as the Human Step actor")
+    if not actor_ids:
+        raise ValueError("Human Step requires configured actor_member_ids")
+    marks = ",".join("?" for _ in actor_ids)
+    member = c.execute(
+        f"""SELECT pm.member_id FROM project_members pm
+            WHERE pm.project_id=(SELECT project_id FROM workflow_runs WHERE tenant_id=? AND id=?)
+              AND pm.member_id=? AND pm.member_id IN ({marks})""",
+        (tenant_id, workflow_run_id, actor_member_id, *actor_ids),
+    ).fetchone()
+    if not member:
+        raise PermissionError("Human Step actor must be a project member")
+    existing = c.execute(
+        """SELECT * FROM workflow_human_step_executions
+           WHERE tenant_id=? AND step_instance_id=? AND idempotency_key=?""",
+        (tenant_id, step_instance_id, idempotency_key),
+    ).fetchone()
+    if existing:
+        return dict(existing)
+    if step["status"] == "READY":
+        transition_step_instance(c, tenant_id=tenant_id, step_instance_id=step_instance_id,
+                                 to_status="RUNNING", timestamp=timestamp)
+    execution_id = _id("wfhexec")
+    c.execute(
+        """INSERT INTO workflow_human_step_executions
+           (id,tenant_id,workflow_run_id,step_instance_id,actor_member_id,status,
+            idempotency_key,started_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?)""",
+        (execution_id, tenant_id, workflow_run_id, step_instance_id, actor_member_id,
+         "RUNNING", idempotency_key, timestamp, timestamp),
+    )
+    return dict(c.execute(
+        "SELECT * FROM workflow_human_step_executions WHERE tenant_id=? AND id=?",
+        (tenant_id, execution_id),
+    ).fetchone())
+
+
+def complete_human_execution(c, *, tenant_id: str, execution_id: str,
+                              actor_member_id: str, timestamp: str,
+                              outcome: str = "COMPLETED") -> dict[str, Any]:
+    row = c.execute(
+        "SELECT * FROM workflow_human_step_executions WHERE tenant_id=? AND id=? FOR UPDATE",
+        (tenant_id, execution_id),
+    ).fetchone()
+    if not row:
+        raise LookupError("human execution not found")
+    if str(row["actor_member_id"]) != str(actor_member_id):
+        raise PermissionError("only the configured Human Step actor can complete the execution")
+    if row["status"] != "RUNNING":
+        return dict(row)
+    if outcome not in {"COMPLETED", "FAILED", "CANCELLED"}:
+        raise ValueError("unsupported Human Step outcome")
+    c.execute(
+        """UPDATE workflow_human_step_executions
+           SET status=?,outcome=?,updated_at=?,completed_at=?
+           WHERE tenant_id=? AND id=?""",
+        (outcome, outcome, timestamp, timestamp, tenant_id, execution_id),
+    )
+    if outcome == "COMPLETED":
+        step = c.execute(
+            "SELECT step_instance_id FROM workflow_human_step_executions WHERE tenant_id=? AND id=?",
+            (tenant_id, execution_id),
+        ).fetchone()
+        transition_step_instance(c, tenant_id=tenant_id, step_instance_id=step["step_instance_id"],
+                                 to_status="COMPLETED", timestamp=timestamp)
+        run = c.execute(
+            "SELECT workflow_run_id FROM workflow_human_step_executions WHERE tenant_id=? AND id=?",
+            (tenant_id, execution_id),
+        ).fetchone()
+        advance_completed_step(
+            c, tenant_id=tenant_id, workflow_run_id=run["workflow_run_id"],
+            step_instance_id=step["step_instance_id"], timestamp=timestamp,
+        )
+    return dict(c.execute(
+        "SELECT * FROM workflow_human_step_executions WHERE tenant_id=? AND id=?",
+        (tenant_id, execution_id),
+    ).fetchone())
+
 def create_artifact_revision(c, *, tenant_id: str, artifact_id: str, execution_id: str,
                              step_instance_id: str | None, uri: str, commit_sha: str | None,
                              metadata: dict[str, Any], timestamp: str) -> dict[str, Any]:
