@@ -9,7 +9,7 @@ DAEP Workflow 是项目级任务流转配置。项目 Owner / Manager 或平台�
 - 阶段 Key：创建后保持稳定；建议使用大写字母、数字和下划线，例如 `IMPLEMENT`、`INTEGRATION_TEST`。
 - 阶段名称：面向团队成员显示的名称。
 - 排序：通过上移 / 下移调整展示顺序；排序值保存时由系统连续生成。
-- 审批角色：可选无需审批、审核人员、项目管理员或项目 Owner。离开该阶段时由后端校验角色。
+- 审批方式：可配置为无需人工审批、指定项目成员或项目角色（Reviewer / Manager / Owner）。指定成员必须是当前项目成员；指定角色必须在当前项目至少有一名成员。Workflow 模板不绑定具体审批人，项目应用模板后再选择。离开该阶段时按 Workflow 配置的审批目标执行。
 - SLA：可设置 5 分钟至 30 天的阶段时限；留空或设置为 0 表示不设时限。
 - 流转边：明确配置当前阶段可以进入的后继阶段，可建立分支或回退路径。
 
@@ -32,7 +32,7 @@ DAEP Workflow 是项目级任务流转配置。项目 Owner / Manager 或平台�
 
 Workflow Designer 使用可滚动的 SVG 连线画布呈现阶段拓扑：
 
-- 每个阶段以节点卡片展示 Key、名称、审批角色、SLA 和后继数量。
+- 每个阶段以节点卡片展示 Key、名称、审批目标、SLA 和后继数量。
 - 正向流转使用实线箭头；回退或循环流转使用虚线及独立颜色。
 - 连线直接依据每个阶段的 `next_keys` 生成，分支和回退不再只依赖文字描述。
 - 点击画布节点可直接打开对应阶段编辑器；阶段列表、编辑面板和画布使用同一份 Workflow 草稿。
@@ -48,7 +48,7 @@ Workflow Designer 使用可滚动的 SVG 连线画布呈现阶段拓扑：
 - `GET /api/v1/workflow-templates/{id}`、`PUT /api/v1/workflow-templates/{id}`、`DELETE /api/v1/workflow-templates/{id}`：读取、更新和软删除。更新必须提交 `expected_version`，避免覆盖并发修改。
 - `GET /api/v1/workflow-templates/{id}/export` 与 `POST /api/v1/workflow-templates/import`：使用带 `format`、`schema_version` 和 `template_version` 的 JSON 包导出/导入。导入后创建为当前用户的私有模板，不接受未知字段或脚本内容。
 
-模板数据仅包含阶段、审批角色、SLA 和显式流转边。服务端强制校验唯一 Stage Key、连续排序、合法流转目标、必需的 `REVIEW` / `DONE` 阶段及 `DONE` 终态；不允许模板携带或覆盖 Gate、Quality Policy 或可执行脚本。模板版本在每次更新时递增，导入格式当前为 schema version 1。删除采用软删除，审计事件记录创建、更新和删除操作。
+模板数据仅包含阶段、审批角色、SLA 和显式流转边；具体项目审批人不随模板绑定。服务端强制校验唯一 Stage Key、连续排序、合法流转目标、必需的 `REVIEW` / `DONE` 阶段及 `DONE` 终态；不允许模板携带或覆盖 Gate、Quality Policy 或可执行脚本。模板版本在每次更新时递增，导入格式当前为 schema version 1。删除采用软删除，审计事件记录创建、更新和删除操作。
 
 
 前端模板中心已接通上述服务端接口：可以保存当前 Workflow 为自定义模板、编辑本人拥有的模板、软删除、导出 JSON 和导入 JSON。模板列表会加载当前成员可见的自定义模板，并与六套内置模板一起搜索、分类和预览。应用自定义模板仍只更新当前 Workflow Designer 草稿，用户检查后再显式保存项目流程。
@@ -71,7 +71,7 @@ Workflow Designer 的阶段编辑器现在提供节点配置面板，可配置�
 - 查询必须同时指定租户 ID 与执行记录 ID；PostgreSQL 表启用并强制 RLS。
 - 仅保存经过白名单筛选的结果摘要和运行策略，不保存 Token、Prompt 或 Artifact 内容。
 
-当前已提供执行记录、执行事件、Worker 事件、Artifact 记录及对应的成员查询 API。执行中心还提供队列、Worker、审计、异常告警、租约恢复、质量分析和追溯接口。SQLite 启动建表与 PostgreSQL Alembic 迁移共同维护相关结构。执行记录与 Workflow Run 分离：前者描述一次 Agent 执行尝试，后者描述任务的阶段生命周期。
+当前已提供执行记录、执行事件、Worker 事件、Artifact 记录及对应的成员查询 API。执行中心还提供队列、Worker、审计、异常告警、租约恢复、质量分析和追溯接口。数据库结构统一由 PostgreSQL 17 + Alembic 迁移维护。执行记录与 Workflow Run 分离：前者描述一次 Agent 执行尝试，后者描述任务的阶段生命周期。
 
 ### Agent 节点受控执行与外部 Runtime 适配
 
@@ -130,7 +130,7 @@ DAEP Workflow is a project-scoped task transition graph. Project Owners / Manage
 - **Key:** immutable after creation; use stable uppercase identifiers such as `IMPLEMENT` or `INTEGRATION_TEST`.
 - **Name:** human-readable stage label.
 - **Order:** reorder stages with the move-up / move-down controls; contiguous order values are generated on save.
-- **Approval role:** none, reviewer, manager, or owner. The backend checks the required role when leaving a stage.
+- **Approval target:** none, a specific project member, or a project role (reviewer, manager, owner). A specific approver must be a current project member; a role target must have at least one current project member. Templates do not bind a specific person.
 - **SLA:** configure a duration from 5 minutes to 30 days. Empty or zero means no SLA.
 - **Transitions:** explicitly define outgoing edges, including branches and rework paths.
 
