@@ -3,6 +3,14 @@ from __future__ import annotations
 import json
 from app.workflow_run_store import workflow_snapshot_digest
 from fastapi import Header, HTTPException
+from pydantic import BaseModel, Field
+from app.workflow_runtime_service import decide_gate
+
+
+class WorkflowGateDecisionIn(BaseModel):
+    decision: str = Field(pattern=r"^(APPROVED|REJECTED|CANCELLED)$")
+    comment: str = Field(default="", max_length=4000)
+    idempotency_key: str = Field(min_length=1, max_length=200)
 
 
 def register_workflow_run_routes(app, conn, actor, require_project_access, now, advance_task=None, sync_work_package_parent=None):
@@ -75,6 +83,52 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             items = [dict(x) for x in rows]
             return {"project_id":project_id,"items":items,"total":total,"limit":limit,
                     "offset":offset,"has_more":offset+len(items)<total}
+
+
+    @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/gates/{gate_instance_id}/decision")
+    def decide_workflow_gate(project_id: str, run_id: str, gate_instance_id: str,
+                             body: WorkflowGateDecisionIn,
+                             authorization: str = Header(None)):
+        """Resolve a runtime Gate and continue only along its immutable Workflow snapshot path."""
+        with conn() as c:
+            current, tenant_id = project_context(c, project_id, authorization)
+            run = c.execute(
+                """SELECT id,project_id,task_id,status,current_stage_key,
+                          workflow_snapshot_json,workflow_snapshot_sha256
+                   FROM workflow_runs
+                   WHERE tenant_id=? AND project_id=? AND id=?""",
+                (tenant_id, project_id, run_id),
+            ).fetchone()
+            if not run:
+                raise HTTPException(404, "Workflow Run not found")
+            require_valid_snapshot(run["workflow_snapshot_json"], run["workflow_snapshot_sha256"])
+            gate = c.execute(
+                """SELECT * FROM workflow_gate_instances
+                   WHERE tenant_id=? AND workflow_run_id=? AND id=?""",
+                (tenant_id, run_id, gate_instance_id),
+            ).fetchone()
+            if not gate:
+                raise HTTPException(404, "Gate Instance not found")
+            try:
+                decision = decide_gate(
+                    c, tenant_id=tenant_id, gate_instance_id=gate_instance_id,
+                    decision=body.decision, decided_by_member_id=current["id"],
+                    comment=body.comment, idempotency_key=body.idempotency_key,
+                    timestamp=now(),
+                )
+            except PermissionError as exc:
+                raise HTTPException(403, str(exc)) from exc
+            except (LookupError, ValueError) as exc:
+                raise HTTPException(409, str(exc)) from exc
+            resolved = c.execute(
+                "SELECT * FROM workflow_gate_instances WHERE tenant_id=? AND id=?",
+                (tenant_id, gate_instance_id),
+            ).fetchone()
+            return {
+                "workflow_run_id": run_id,
+                "gate_instance": dict(resolved) if resolved else None,
+                "decision": decision,
+            }
 
     @app.get("/api/v1/projects/{project_id}/workflow-runs/summary")
     def workflow_run_summary(project_id: str, authorization: str = Header(None)):
@@ -1305,6 +1359,22 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             task_events=c.execute(f"""SELECT id,event_type,actor_member_id,task_id,payload,created_at
                 FROM events WHERE tenant_id=? AND task_id IN ({task_marks})
                 ORDER BY created_at,id""",(tenant_id,*task_ids_list)).fetchall()
+            step_instance_rows = c.execute(
+                """SELECT id,step_key,status,attempt_no,rework_of_step_instance_id,
+                          started_at,updated_at,completed_at
+                   FROM workflow_step_instances
+                   WHERE tenant_id=? AND workflow_run_id IN ({})
+                   ORDER BY updated_at,id""".format(run_marks),
+                (tenant_id,*run_ids),
+            ).fetchall()
+            gate_instance_rows = c.execute(
+                """SELECT id,workflow_run_id,step_instance_id,gate_key,status,
+                          approver_snapshot_json,definition_snapshot_json,opened_at,resolved_at
+                   FROM workflow_gate_instances
+                   WHERE tenant_id=? AND workflow_run_id IN ({})
+                   ORDER BY opened_at,id""".format(run_marks),
+                (tenant_id,*run_ids),
+            ).fetchall()
             run_events=c.execute(f"""SELECT id,workflow_run_id,event_type,from_stage_key,to_stage_key,
                     actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no
                 FROM workflow_run_events WHERE tenant_id=? AND project_id=?
@@ -1357,6 +1427,8 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 "tasks":[dict(item) for item in task_rows],
                 "lineage_runs":lineage_runs,
                 "work_packages":package_rows,
+                "step_instances":[dict(item) for item in step_instance_rows],
+                "gate_instances":[dict(item) for item in gate_instance_rows],
                 "executions":executions,
                 "artifacts":parsed_artifacts,
                 "workflow_events":parsed_run_events,
