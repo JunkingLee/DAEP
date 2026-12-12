@@ -366,3 +366,39 @@ def test_branch_rules_reject_targets_outside_configured_edges():
     )
     assert result["decision"] == "BRANCH_SELECTION_REQUIRED"
     assert result["blockers"][0]["reason"] == "BRANCH_TARGET_NOT_CONFIGURED"
+
+
+def test_orchestrator_scopes_acceptance_to_active_step_instance():
+    step = {"id": "step-current", "step_key": "IMPLEMENT", "status": "RUNNING"}
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=_snapshot(), current_stage_key="IMPLEMENT",
+        active_step_instance=step,
+        executions=[
+            {"id": "old", "step_instance_id": "step-old", "stage_key": "IMPLEMENT",
+             "worker_outcome": "FAILED", "artifacts":[]},
+            {"id": "current", "step_instance_id": "step-current", "stage_key": "IMPLEMENT",
+             "worker_outcome": "SUCCEEDED",
+             "artifacts":[{"id":"a-current","review_status":"APPROVED"}]},
+        ],
+    )
+    assert result["active_step_instance_id"] == "step-current"
+    assert result["stage_acceptance"]["execution_count"] == 1
+    assert result["stage_acceptance"]["executions"][0]["execution_id"] == "current"
+    assert result["decision"] == "READY_FOR_NEXT_STAGE"
+    assert result["mismatched_execution_ids"] == ["old"]
+
+
+def test_orchestrator_retry_remains_on_same_step_instance():
+    step = {"id": "step-current", "step_key": "IMPLEMENT", "status": "RUNNING"}
+    result = evaluate_workflow_orchestration(
+        workflow_snapshot=_snapshot(), current_stage_key="IMPLEMENT",
+        active_step_instance=step,
+        executions=[{
+            "id":"retry", "step_instance_id":"step-current", "stage_key":"IMPLEMENT",
+            "status":"PLANNED", "worker_outcome":None,
+            "attempt_count":1, "max_retries":2,
+            "available_at":"2099-01-01T00:00:00+00:00", "artifacts":[],
+        }],
+    )
+    assert result["decision"] == "WAITING_FOR_AGENT_RETRY"
+    assert result["active_step_instance_id"] == "step-current"
