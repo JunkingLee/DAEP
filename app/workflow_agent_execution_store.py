@@ -744,15 +744,24 @@ def create_or_get_orchestrated_execution(
             and 0 <= retry_delay_seconds <= 3600):
         raise ValueError("Agent execution policy is outside supported bounds")
     idempotency_key = f"orchestrator:{workflow_run_id}:{stage_key}"
+    active_step = c.execute(
+        """SELECT id FROM workflow_step_instances
+           WHERE tenant_id=? AND workflow_run_id=? AND step_key=?
+             AND status IN ('PENDING','READY','RUNNING')
+           ORDER BY CASE status WHEN 'RUNNING' THEN 0 WHEN 'READY' THEN 1 ELSE 2 END,
+                    updated_at DESC,id DESC LIMIT 1""",
+        (tenant_id, workflow_run_id, stage_key),
+    ).fetchone()
+    step_instance_id = active_step["id"] if active_step else None
     plan_id = "wfaexec_" + uuid.uuid4().hex
     cursor = c.execute(
         """INSERT INTO workflow_agent_executions
-           (id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
+           (id,tenant_id,project_id,task_id,workflow_run_id,step_instance_id,stage_key,profile_key,
             initiated_by_member_id,idempotency_key,status,timeout_seconds,max_retries,
             retry_delay_seconds,result_json,created_at,updated_at)
-           VALUES(?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?)
+           VALUES(?,?,?,?,?,?,?,?,?,?,'PLANNED',?,?,?,'{}',?,?)
            ON CONFLICT (tenant_id, idempotency_key) DO NOTHING""",
-        (plan_id,tenant_id,project_id,task_id,workflow_run_id,stage_key,profile_key,
+        (plan_id,tenant_id,project_id,task_id,workflow_run_id,step_instance_id,stage_key,profile_key,
          initiated_by_member_id,idempotency_key,timeout_seconds,max_retries,
          retry_delay_seconds,timestamp,timestamp),
     )
