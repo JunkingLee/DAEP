@@ -4058,10 +4058,14 @@ def review_task(tid:str,b:dict,authorization:str=Header(None)):
         begin_serialized_write(c)
         pid=task_project(c,tid)
         if not pid: raise HTTPException(404,'Task not found')
-        if is_admin(a): pass
+        if is_admin(a):
+            authorization_source='PLATFORM_ADMIN'
+        elif _agent_owner_review_authority(c,a['id'],tid):
+            authorization_source='AGENT_OWNER'
         else:
             row=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,a['id'])).fetchone()
             if not row or row['role'] not in ('owner','manager','reviewer'): raise HTTPException(403,'Reviewer role required')
+            authorization_source='PROJECT_ROLE'
         task_sql='SELECT status FROM tasks WHERE id=?'
         if DATABASE_URL.startswith(('postgresql://','postgres://')): task_sql += ' FOR UPDATE'
         task=c.execute(task_sql,(tid,)).fetchone()
@@ -4108,8 +4112,8 @@ def review_task(tid:str,b:dict,authorization:str=Header(None)):
         eid=event(c,'task.reviewed',a['id'],tid,{'decision':decision,'comment':b.get('comment',''),
             'artifact_version_id':latest_version['id'] if latest_version else None,
             'artifact_version_number':latest_version['version_number'] if latest_version else None,
-            'artifact_review_status':version_status})
-        return {'task_id':tid,'status':status,'event_id':eid,
+            'artifact_review_status':version_status,'authorization_source':authorization_source})
+        return {'task_id':tid,'status':status,'event_id':eid,'authorization_source':authorization_source,
             'artifact_version_id':latest_version['id'] if latest_version else None,
             'artifact_version_number':latest_version['version_number'] if latest_version else None,
             'artifact_review_status':version_status}
@@ -4878,6 +4882,28 @@ def task_artifact_versions(tid:str,authorization:str=Header(None)):
             result.append(item)
         return {'items': result, 'total': len(result)}
 
+def _agent_owner_review_authority(c, member_id, task_id, agent_id=None):
+    """Agent owners may review only work attributable to their own Agent identity."""
+    if agent_id:
+        row=c.execute(
+            "SELECT 1 FROM agents WHERE id=? AND owner_member_id=?",
+            (agent_id,member_id),
+        ).fetchone()
+        return bool(row)
+    row=c.execute("""SELECT 1 FROM agents ag
+        WHERE ag.owner_member_id=? AND (
+            EXISTS (
+                SELECT 1 FROM artifact_versions v
+                WHERE v.task_id=? AND v.agent_id=ag.id
+            ) OR EXISTS (
+                SELECT 1 FROM agent_task_assignments ata
+                WHERE ata.task_id=? AND ata.agent_id=ag.id
+                  AND ata.status IN ('ASSIGNED','ACCEPTED','COMPLETED')
+            )
+        ) LIMIT 1""",(member_id,task_id,task_id)).fetchone()
+    return bool(row)
+
+
 @app.post('/api/v1/artifact-versions/{version_id}/review')
 def review_artifact_version(version_id:str,b:dict,authorization:str=Header(None)):
     a=actor(authorization)
@@ -4900,11 +4926,15 @@ def review_artifact_version(version_id:str,b:dict,authorization:str=Header(None)
         if not version: raise HTTPException(404,'Artifact version not found')
         pid=task_project(c,version['task_id'])
         if not pid: raise HTTPException(404,'Task not found')
-        if is_admin(a): pass
+        if is_admin(a):
+            authorization_source='PLATFORM_ADMIN'
+        elif _agent_owner_review_authority(c,a['id'],version['task_id'],version.get('agent_id')):
+            authorization_source='AGENT_OWNER'
         else:
             role=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,a['id'])).fetchone()
             if not role or role['role'] not in ('owner','manager','reviewer'):
                 raise HTTPException(403,'Reviewer role required')
+            authorization_source='PROJECT_ROLE'
         if version['review_status']!='PENDING': raise HTTPException(409,'Artifact version has already been reviewed')
         latest=c.execute('SELECT MAX(version_number) AS n FROM artifact_versions WHERE task_id=?',(version['task_id'],)).fetchone()['n']
         if decision=='APPROVE' and int(version['version_number'])!=int(latest):
@@ -4922,10 +4952,11 @@ def review_artifact_version(version_id:str,b:dict,authorization:str=Header(None)
         eid=event(c,'artifact.version.reviewed',a['id'],version['task_id'],{
             'artifact_version_id':version_id,'artifact_id':version['artifact_id'],
             'version_number':version['version_number'],'work_package_id':version['work_package_id'],
-            'decision':decision,'comment':comment,'review_status':status})
+            'decision':decision,'comment':comment,'review_status':status,
+            'authorization_source':authorization_source})
         return {'artifact_version_id':version_id,'artifact_id':version['artifact_id'],
             'version_number':version['version_number'],'review_status':status,
-            'reviewed_at':reviewed_at,'event_id':eid}
+            'reviewed_at':reviewed_at,'event_id':eid,'authorization_source':authorization_source}
 @app.post('/internal/v1/outbox/claim')
 def claim_outbox(body:dict,authorization:str=Header(None)):
     require_worker(authorization)
