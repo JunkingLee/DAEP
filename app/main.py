@@ -4435,7 +4435,13 @@ def project_coordination_center(pid:str,authorization:str=Header(None)):
             AND NOT EXISTS (SELECT 1 FROM task_work_packages w WHERE w.child_task_id=t.id AND w.status='ACTIVE')
             ORDER BY t.updated_at""",(pid,)).fetchall()
         reviews=c.execute("""SELECT t.id AS task_id,t.title,t.progress,t.updated_at,
-            (SELECT COUNT(*) FROM artifacts ar WHERE ar.task_id=t.id) AS artifact_count
+            (SELECT COUNT(*) FROM artifacts ar WHERE ar.task_id=t.id) AS artifact_count,
+            (SELECT json_group_array(DISTINCT a.agent_id)
+             FROM agent_task_assignments a
+             WHERE a.task_id=t.id AND a.agent_id IS NOT NULL) AS agent_ids,
+            (SELECT json_group_array(DISTINCT ag.owner_member_id)
+             FROM agent_task_assignments a JOIN agents ag ON ag.id=a.agent_id
+             WHERE a.task_id=t.id AND ag.owner_member_id IS NOT NULL) AS agent_owner_member_ids
             FROM tasks t JOIN requirements r ON r.id=t.requirement_id
             WHERE r.project_id=? AND t.status='REVIEW' ORDER BY t.updated_at""",(pid,)).fetchall()
         delegations=c.execute("""SELECT d.id,d.task_id,d.status,d.requester_member_id,d.recipient_member_id,
