@@ -452,3 +452,19 @@ Timeline ordering is deterministic by at, then kind, then id. No business-stage 
 
 The read model reads the existing Workflow Runtime tables and the immutable Workflow Run snapshot. It does not introduce a duplicate event store, duplicate execution table, or generic artifact store.
 
+
+
+## Execution Center Runtime Actions
+
+The Web 2.0 Execution Center is now an operational surface, not only a read-only trace.
+
+Supported runtime actions:
+
+- Agent Artifact Review: APPROVED / REJECTED
+- Human Step: start / complete for the configured current member
+- Gate Decision: APPROVED / REJECTED
+- after each action the page reloads the unified Runtime Read Model
+
+All actions continue through the Runtime Service/API boundary. The Web UI does not mutate runtime tables directly and does not infer a next step.
+
+Agent Review remains a human responsibility. Gate rejection requires a reason and follows the configured rejected path. No fixed SDLC stage or default approver is introduced.
