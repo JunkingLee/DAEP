@@ -309,26 +309,6 @@ def advance_completed_step(c, *, tenant_id: str, workflow_run_id: str,
     ).fetchone()
     if not step:
         raise LookupError("step instance not found")
-    # Re-check idempotency after taking the Step lock so concurrent callers cannot
-    # both create a branch decision for the same Step Instance.
-    existing = c.execute(
-        """SELECT * FROM workflow_run_events
-           WHERE tenant_id=? AND workflow_run_id=? AND event_type='BRANCH_SELECTED'
-             AND comment LIKE ? ORDER BY sequence_no DESC LIMIT 1""",
-        (tenant_id, workflow_run_id, "idempotency:"+idempotency_key+"%"),
-    ).fetchone()
-    if existing:
-        return {"idempotent": True, "event_id": existing["id"], "selected_next_key": selected_next_key}
-    selected = c.execute(
-        """SELECT * FROM workflow_run_events
-           WHERE tenant_id=? AND workflow_run_id=? AND event_type='BRANCH_SELECTED'
-             AND stage_snapshot_json IS NOT NULL
-           ORDER BY sequence_no DESC,id DESC""",
-        (tenant_id, workflow_run_id),
-    ).fetchall()
-    for event in selected:
-        if event.get("from_stage_key") == step["step_key"]:
-            raise ValueError("a branch has already been selected for this Step Instance")
     if step["status"] != "COMPLETED":
         return {"step": dict(step), "advanced": False, "reason": "step_not_completed"}
     step_definition = _json_object(step["step_definition_snapshot_json"], "step definition snapshot is invalid")
@@ -393,6 +373,14 @@ def select_next_branch(c, *, tenant_id: str, workflow_run_id: str,
     ).fetchone()
     if not step:
         raise LookupError("step instance not found")
+    selected = c.execute(
+        """SELECT id,comment FROM workflow_run_events
+           WHERE tenant_id=? AND workflow_run_id=? AND event_type='BRANCH_SELECTED'
+             AND from_stage_key=? ORDER BY sequence_no DESC,id DESC LIMIT 1""",
+        (tenant_id, workflow_run_id, step["step_key"]),
+    ).fetchone()
+    if selected:
+        raise ValueError("a branch has already been selected for this Step Instance")
     if step["status"] != "COMPLETED":
         raise ValueError("branch selection requires a completed Step Instance")
     definition = _json_object(step["step_definition_snapshot_json"], "step definition snapshot is invalid")
