@@ -741,3 +741,47 @@ def test_execution_center_exposes_explicit_branch_and_rework_lineage():
             for step in model["steps"]
         )
 
+def test_terminal_completed_step_completes_workflow_run_without_inventing_next_step():
+    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    suffix = uuid.uuid4().hex[:10]
+    client = TestClient(main.app)
+    project = client.post("/api/v1/projects", headers=headers, json={"name": f"Terminal run {suffix}"})
+    assert project.status_code == 200, project.text
+    project_id = project.json()["id"]
+    requirement = client.post("/api/v1/requirements", headers=headers, json={
+        "project_id": project_id, "title": f"Terminal req {suffix}",
+        "description": "terminal runtime", "acceptance_criteria": ["run completion"],
+    })
+    task = client.post("/api/v1/tasks", headers=headers, json={
+        "requirement_id": requirement.json()["id"], "title": f"Terminal task {suffix}",
+        "description": "terminal runtime",
+    })
+    assert task.status_code == 200, task.text
+    with main.conn() as db:
+        run = db.execute(
+            "SELECT id,tenant_id FROM workflow_runs WHERE project_id=? AND task_id=? AND status='ACTIVE'",
+            (project_id, task.json()["id"]),
+        ).fetchone()
+        stages = [{
+            "key": "TERMINAL_" + suffix, "name": "Terminal",
+            "order": 1, "next_keys": [], "node_config": {"node_type": "SYSTEM"},
+        }]
+        step_id = _configure_runtime_snapshot(db, run["id"], run["tenant_id"], stages)
+        from app.workflow_runtime_service import transition_step_instance, advance_completed_step
+        transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,
+                                 to_status="RUNNING", timestamp="2026-12-12T07:00:00+00:00")
+        transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,
+                                 to_status="COMPLETED", timestamp="2026-12-12T07:01:00+00:00")
+        result = advance_completed_step(
+            db, tenant_id=run["tenant_id"], workflow_run_id=run["id"],
+            step_instance_id=step_id, timestamp="2026-12-12T07:01:00+00:00",
+        )
+        assert result["reason"] == "workflow_run_completed"
+        assert result["run"]["status"] == "COMPLETED"
+        stored = db.execute(
+            "SELECT status,completed_at FROM workflow_runs WHERE tenant_id=? AND id=?",
+            (run["tenant_id"], run["id"]),
+        ).fetchone()
+        assert stored["status"] == "COMPLETED"
+        assert stored["completed_at"] is not None
+
