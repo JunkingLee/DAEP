@@ -147,10 +147,222 @@ def decide_gate(c, *, tenant_id: str, gate_instance_id: str, decision: str,
            WHERE tenant_id=? AND id=? AND status='WAITING'""",
         (decision, timestamp, tenant_id, gate_instance_id),
     )
-    return dict(c.execute(
+    decision_row = dict(c.execute(
         "SELECT * FROM workflow_gate_decisions WHERE tenant_id=? AND id=?",
         (tenant_id, decision_id),
     ).fetchone())
+    _continue_after_gate(
+        c, tenant_id=tenant_id,
+        gate=dict(c.execute(
+            "SELECT * FROM workflow_gate_instances WHERE tenant_id=? AND id=?",
+            (tenant_id, gate_instance_id),
+        ).fetchone()),
+        decision=decision, timestamp=timestamp,
+    )
+    return decision_row
+
+
+def _json_object(value: Any, message: str) -> dict[str, Any]:
+    try:
+        parsed = json.loads(value or "{}") if isinstance(value, str) else (value or {})
+    except (TypeError, ValueError) as exc:
+        raise ValueError(message) from exc
+    if not isinstance(parsed, dict):
+        raise ValueError(message)
+    return parsed
+
+
+def _workflow_run(c, *, tenant_id: str, workflow_run_id: str, lock: bool = False) -> dict[str, Any]:
+    sql = "SELECT * FROM workflow_runs WHERE tenant_id=? AND id=?"
+    if lock:
+        sql += " FOR UPDATE"
+    row = c.execute(sql, (tenant_id, workflow_run_id)).fetchone()
+    if not row:
+        raise LookupError("workflow run not found")
+    return dict(row)
+
+
+def _workflow_snapshot_nodes(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    try:
+        raw = json.loads(run.get("workflow_snapshot_json") or "[]")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("workflow run snapshot is invalid") from exc
+    if not isinstance(raw, list):
+        raise ValueError("workflow run snapshot must be a list")
+    nodes: dict[str, dict[str, Any]] = {}
+    for node in raw:
+        if isinstance(node, dict):
+            key = str(node.get("key") or "").strip().upper()
+            if key:
+                nodes[key] = node
+    return nodes
+
+
+def _configured_gate(step_definition: dict[str, Any]) -> dict[str, Any] | None:
+    config = step_definition.get("node_config")
+    if not isinstance(config, dict):
+        return None
+    gate = config.get("gate")
+    if not isinstance(gate, dict) or not gate.get("enabled"):
+        return None
+    key = str(gate.get("key") or "").strip()
+    approvers = gate.get("approver_member_ids")
+    rejected = str(gate.get("rejected_next_key") or "").strip().upper()
+    approved = str(gate.get("approved_next_key") or "").strip().upper()
+    if not key or not isinstance(approvers, list) or not approvers or not rejected:
+        raise ValueError("configured Gate is incomplete")
+    return {
+        "enabled": True,
+        "key": key,
+        "approver_member_ids": [str(x).strip() for x in approvers if str(x).strip()],
+        "approved_next_key": approved or None,
+        "rejected_next_key": rejected,
+    }
+
+
+def _validate_gate_approvers(c, *, project_id: str, approver_member_ids: list[str]) -> list[dict[str, Any]]:
+    unique_ids = list(dict.fromkeys(approver_member_ids))
+    if not unique_ids:
+        raise ValueError("Gate requires at least one approver")
+    marks = ",".join("?" for _ in unique_ids)
+    rows = c.execute(
+        f"""SELECT pm.member_id,m.role
+            FROM project_members pm
+            JOIN members m ON m.id=pm.member_id
+            WHERE pm.project_id=? AND pm.member_id IN ({marks})""",
+        (project_id, *unique_ids),
+    ).fetchall()
+    found = {str(row["member_id"]): row for row in rows}
+    if set(unique_ids) != set(found):
+        missing = sorted(set(unique_ids) - set(found))
+        raise PermissionError(f"Gate approver is not a human project member: {missing}")
+    return [{"member_id": member_id, "role": found[member_id]["role"]} for member_id in unique_ids]
+
+
+def _append_run_event(c, *, run: dict[str, Any], event_type: str, actor_member_id: str | None,
+                      actor_type: str, comment: str, stage: dict[str, Any], timestamp: str) -> None:
+    row = c.execute(
+        "SELECT COALESCE(MAX(sequence_no),0) AS n FROM workflow_run_events WHERE tenant_id=? AND workflow_run_id=?",
+        (run["tenant_id"], run["id"]),
+    ).fetchone()
+    sequence = int(row["n"] or 0) + 1
+    c.execute(
+        """INSERT INTO workflow_run_events
+           (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
+            actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (f"wfre_{uuid.uuid4().hex[:16]}", run["tenant_id"], run["id"],
+         run["project_id"], run["task_id"], event_type,
+         run["current_stage_key"], stage["key"], actor_member_id, actor_type,
+         comment or "", json.dumps(stage, ensure_ascii=False), timestamp, sequence),
+    )
+
+
+def _activate_next_step(c, *, tenant_id: str, workflow_run_id: str, source_step: dict[str, Any],
+                        target_key: str, timestamp: str, rework: bool = False) -> dict[str, Any]:
+    run = _workflow_run(c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, lock=True)
+    nodes = _workflow_snapshot_nodes(run)
+    target = nodes.get(str(target_key or "").strip().upper())
+    if not target:
+        raise ValueError(f"configured Workflow target step not found: {target_key}")
+    target_key = str(target.get("key")).strip().upper()
+    existing = c.execute(
+        """SELECT * FROM workflow_step_instances
+           WHERE tenant_id=? AND workflow_run_id=? AND step_key=?
+             AND status IN ('PENDING','READY','RUNNING')
+           ORDER BY updated_at DESC,id DESC LIMIT 1""",
+        (tenant_id, workflow_run_id, target_key),
+    ).fetchone()
+    if existing and str(existing["id"]) != str(source_step["id"]):
+        return dict(existing)
+    created = create_step_instance(
+        c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, step_key=target_key,
+        step_definition=target, timestamp=timestamp, status="READY", attempt_no=1,
+        rework_of_step_instance_id=source_step["id"] if rework else None,
+    )
+    lifecycle = str(target.get("run_status") or "").upper()
+    status = lifecycle if lifecycle in {"ACTIVE", "COMPLETED", "CANCELLED"} else "ACTIVE"
+    completed_at = timestamp if status in {"COMPLETED", "CANCELLED"} else None
+    c.execute(
+        """UPDATE workflow_runs SET current_stage_key=?,status=?,updated_at=?,completed_at=?
+           WHERE tenant_id=? AND id=?""",
+        (target_key, status, timestamp, completed_at, tenant_id, workflow_run_id),
+    )
+    _append_run_event(
+        c, run=run, event_type="STEP_ACTIVATED", actor_member_id=None, actor_type="SYSTEM",
+        comment="Workflow Runtime activated configured next Step", stage=target, timestamp=timestamp,
+    )
+    return created
+
+
+def advance_completed_step(c, *, tenant_id: str, workflow_run_id: str,
+                           step_instance_id: str, timestamp: str) -> dict[str, Any]:
+    """Continue a completed Step using only the immutable Workflow Run snapshot."""
+    step = c.execute(
+        "SELECT * FROM workflow_step_instances WHERE tenant_id=? AND id=? FOR UPDATE",
+        (tenant_id, step_instance_id),
+    ).fetchone()
+    if not step:
+        raise LookupError("step instance not found")
+    if step["status"] != "COMPLETED":
+        return {"step": dict(step), "advanced": False, "reason": "step_not_completed"}
+    step_definition = _json_object(step["step_definition_snapshot_json"], "step definition snapshot is invalid")
+    run = _workflow_run(c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, lock=True)
+    gate = _configured_gate(step_definition)
+    if gate:
+        approvers = _validate_gate_approvers(
+            c, project_id=str(run["project_id"]), approver_member_ids=gate["approver_member_ids"]
+        )
+        existing = c.execute(
+            """SELECT * FROM workflow_gate_instances
+               WHERE tenant_id=? AND workflow_run_id=? AND step_instance_id=? AND gate_key=?
+               ORDER BY opened_at DESC,id DESC LIMIT 1""",
+            (tenant_id, workflow_run_id, step_instance_id, gate["key"]),
+        ).fetchone()
+        if existing:
+            return {"step": dict(step), "advanced": False, "gate": dict(existing)}
+        gate_instance = create_gate_instance(
+            c, tenant_id=tenant_id, workflow_run_id=workflow_run_id,
+            step_instance_id=step_instance_id, gate_key=gate["key"],
+            approver_snapshot=approvers, definition_snapshot={
+                **gate, "source_step_key": step["step_key"]
+            }, timestamp=timestamp,
+        )
+        _append_run_event(
+            c, run=run, event_type="GATE_WAITING", actor_member_id=None, actor_type="SYSTEM",
+            comment="Workflow Runtime opened configured Gate", stage=step_definition, timestamp=timestamp,
+        )
+        return {"step": dict(step), "advanced": True, "gate": gate_instance}
+    next_keys = step_definition.get("next_keys")
+    normalized = [str(x).strip().upper() for x in next_keys or [] if str(x).strip()] if isinstance(next_keys, list) else []
+    if not normalized:
+        return {"step": dict(step), "advanced": False, "reason": "no_configured_next_step"}
+    if len(normalized) > 1:
+        raise ValueError("completed Step has multiple next_keys but no configured Gate")
+    next_step = _activate_next_step(
+        c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, source_step=dict(step),
+        target_key=normalized[0], timestamp=timestamp,
+    )
+    return {"step": dict(step), "advanced": True, "step_instance": next_step}
+
+
+def _continue_after_gate(c, *, tenant_id: str, gate: dict[str, Any],
+                         decision: str, timestamp: str) -> dict[str, Any]:
+    definition = _json_object(gate["definition_snapshot_json"], "Gate definition snapshot is invalid")
+    run = _workflow_run(c, tenant_id=tenant_id, workflow_run_id=gate["workflow_run_id"], lock=True)
+    step_row = c.execute(
+        "SELECT * FROM workflow_step_instances WHERE tenant_id=? AND id=? FOR UPDATE",
+        (tenant_id, gate["step_instance_id"]),
+    ).fetchone() if gate.get("step_instance_id") else None
+    source = dict(step_row) if step_row else {"id": gate["step_instance_id"], "step_key": run["current_stage_key"]}
+    target = definition.get("approved_next_key") if decision == "APPROVED" else definition.get("rejected_next_key")
+    if target:
+        return _activate_next_step(
+            c, tenant_id=tenant_id, workflow_run_id=run["id"], source_step=source,
+            target_key=str(target), timestamp=timestamp, rework=decision == "REJECTED",
+        )
+    return {"run": run, "advanced": False, "reason": "no_configured_gate_target"}
+
 
 
 def create_artifact_revision(c, *, tenant_id: str, artifact_id: str, execution_id: str,
@@ -225,7 +437,7 @@ def record_agent_artifact_review(c, *, tenant_id: str, artifact_revision_id: str
     # is human-approved. Rejection closes this Step Instance as REJECTED; a later
     # Workflow rework creates a new Step Instance and preserves this history.
     execution = c.execute(
-        """SELECT e.id,e.worker_outcome,e.step_instance_id
+        """SELECT e.id,e.workflow_run_id,e.worker_outcome,e.step_instance_id
            FROM workflow_agent_execution_artifacts a
            JOIN workflow_agent_executions e
              ON e.id=a.execution_id AND e.tenant_id=a.tenant_id
@@ -258,5 +470,9 @@ def record_agent_artifact_review(c, *, tenant_id: str, artifact_revision_id: str
                     transition_step_instance(
                         c, tenant_id=tenant_id, step_instance_id=step["id"],
                         to_status="COMPLETED", timestamp=timestamp,
+                    )
+                    advance_completed_step(
+                        c, tenant_id=tenant_id, workflow_run_id=execution["workflow_run_id"],
+                        step_instance_id=step["id"], timestamp=timestamp,
                     )
     return review
