@@ -390,6 +390,7 @@ jobs:
           DAEP_RUN_BROWSER_E2E: "1"
           DAEP_ADMIN_TOKEN: "browser-e2e-admin-token-abcdefghijklmnopqrstuvwxyz-012345"
           DAEP_WORKER_TOKEN: "browser-e2e-worker-token-abcdefghijklmnopqrstuvwxyz-678901"
+          PGPASSWORD: postgres
         run: |
           psql "host=127.0.0.1 port=5432 user=postgres dbname=daep_browser_e2e" -v ON_ERROR_STOP=1 -c "CREATE ROLE daep_bootstrap NOLOGIN"
           psql "host=127.0.0.1 port=5432 user=postgres dbname=daep_browser_e2e" -v ON_ERROR_STOP=1 -c "CREATE ROLE daep_runtime NOLOGIN"
