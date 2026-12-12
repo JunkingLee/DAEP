@@ -293,7 +293,7 @@ def _activate_next_step(c, *, tenant_id: str, workflow_run_id: str, source_step:
         step_definition=target, timestamp=timestamp, status="READY", attempt_no=1,
         rework_of_step_instance_id=source_step["id"] if rework else None,
     )
-    lifecycle = str(target.get("run_status") or "").upper()
+    lifecycle = str(target.get("run_status") or ((target.get("node_config") or {}).get("run_status") if isinstance(target.get("node_config"), dict) else "") or "").upper()
     status = lifecycle if lifecycle in {"ACTIVE", "COMPLETED", "CANCELLED"} else "ACTIVE"
     completed_at = timestamp if status in {"COMPLETED", "CANCELLED"} else None
     c.execute(
