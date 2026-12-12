@@ -418,6 +418,60 @@ def _continue_after_gate(c, *, tenant_id: str, gate: dict[str, Any],
 
 
 
+
+def pause_step_instance(c, *, tenant_id: str, workflow_run_id: str, step_instance_id: str,
+                        member_id: str, reason: str, idempotency_key: str, timestamp: str) -> dict[str, Any]:
+    if not reason.strip() or not idempotency_key:
+        raise ValueError("pause requires reason and idempotency key")
+    step = c.execute("SELECT * FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? AND id=? FOR UPDATE",
+                      (tenant_id, workflow_run_id, step_instance_id)).fetchone()
+    if not step:
+        raise LookupError("step instance not found")
+    if step["status"] not in {"READY", "RUNNING"}:
+        raise ValueError("only READY or RUNNING Step Instances can be paused")
+    existing = c.execute("SELECT * FROM workflow_step_interventions WHERE tenant_id=? AND idempotency_key=?",
+                         (tenant_id, idempotency_key)).fetchone()
+    if existing:
+        return dict(existing)
+    intervention_id = _id("wfint")
+    c.execute("""INSERT INTO workflow_step_interventions
+        (id,tenant_id,workflow_run_id,step_instance_id,status,reason,created_by_member_id,created_at,idempotency_key)
+        VALUES(?,?,?,?,?,?,?,?,?)""",
+        (intervention_id,tenant_id,workflow_run_id,step_instance_id,"OPEN",reason.strip(),member_id,timestamp,idempotency_key))
+    transition_step_instance(c, tenant_id=tenant_id, step_instance_id=step_instance_id,
+                             to_status="PAUSED", timestamp=timestamp)
+    return dict(c.execute("SELECT * FROM workflow_step_interventions WHERE tenant_id=? AND id=?",
+                          (tenant_id, intervention_id)).fetchone())
+
+def resume_step_instance(c, *, tenant_id: str, workflow_run_id: str, step_instance_id: str,
+                         member_id: str, resolution_note: str, idempotency_key: str,
+                         timestamp: str) -> dict[str, Any]:
+    if not idempotency_key:
+        raise ValueError("resume requires idempotency key")
+    step = c.execute("SELECT * FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? AND id=? FOR UPDATE",
+                      (tenant_id, workflow_run_id, step_instance_id)).fetchone()
+    if not step:
+        raise LookupError("step instance not found")
+    if step["status"] != "PAUSED":
+        raise ValueError("only PAUSED Step Instances can be resumed")
+    intervention = c.execute("""SELECT * FROM workflow_step_interventions
+        WHERE tenant_id=? AND step_instance_id=? AND status='OPEN'
+        ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE""",
+        (tenant_id, step_instance_id)).fetchone()
+    if not intervention:
+        raise LookupError("open intervention not found")
+    existing = c.execute("SELECT * FROM workflow_step_interventions WHERE tenant_id=? AND idempotency_key=?",
+                         (tenant_id, idempotency_key)).fetchone()
+    if existing:
+        return dict(existing)
+    c.execute("""UPDATE workflow_step_interventions SET status='RESOLVED',resolution_note=?,
+        resolved_by_member_id=?,resolved_at=? WHERE tenant_id=? AND id=?""",
+        (resolution_note.strip(),member_id,timestamp,tenant_id,intervention["id"]))
+    transition_step_instance(c, tenant_id=tenant_id, step_instance_id=step_instance_id,
+                             to_status="RUNNING", timestamp=timestamp)
+    return dict(c.execute("SELECT * FROM workflow_step_interventions WHERE tenant_id=? AND id=?",
+                          (tenant_id, intervention["id"])).fetchone())
+
 def create_human_execution(c, *, tenant_id: str, workflow_run_id: str,
                            step_instance_id: str, actor_member_id: str,
                            timestamp: str, idempotency_key: str) -> dict[str, Any]:
