@@ -913,6 +913,15 @@ def test_agent_owner_can_review_own_artifacts_and_task_as_project_member():
             "UPDATE tasks SET status='REVIEW',progress=100 WHERE id=?",
             (task_id,),
         )
+        project = db.execute("SELECT tenant_id FROM projects WHERE id=?", (project_id,)).fetchone()
+        db.execute(
+            """UPDATE workflow_runs SET status='ACTIVE',current_stage_key='REVIEW',
+               workflow_snapshot_json=? WHERE tenant_id=? AND project_id=? AND task_id=?""",
+            (
+                json.dumps([{"key": "READY"}, {"key": "REVIEW"}]),
+                project["tenant_id"], project_id, task_id,
+            ),
+        )
     task_review = client.post(
         f"/api/v1/tasks/{task_id}/review",
         headers=owner_headers,
