@@ -73,3 +73,36 @@ def test_task_creation_and_workflow_rework_history_persist_in_postgres():
     assert history[-1]["event_type"] == "STAGE_TRANSITIONED"
     assert history[-1]["from_stage_key"] == first_stage
     assert history[-1]["to_stage_key"] == next_stage
+
+
+
+def test_runtime_step_and_gate_instances_are_authoritative_runtime_state():
+    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    suffix = uuid.uuid4().hex[:10]
+    client = TestClient(main.app)
+    project = client.post("/api/v1/projects", headers=headers, json={"name": f"Runtime domain {suffix}"})
+    assert project.status_code == 200, project.text
+    project_id = project.json()["id"]
+    requirement = client.post("/api/v1/requirements", headers=headers, json={
+        "project_id": project_id, "title": f"Runtime requirement {suffix}",
+        "description": "Runtime domain test", "acceptance_criteria": ["step state"],
+    })
+    assert requirement.status_code == 200, requirement.text
+    task = client.post("/api/v1/tasks", headers=headers, json={
+        "requirement_id": requirement.json()["id"], "title": f"Runtime task {suffix}",
+        "description": "Runtime domain test",
+    })
+    assert task.status_code == 200, task.text
+    task_id = task.json()["id"]
+    with main.conn() as db:
+        run = db.execute("SELECT id,tenant_id,current_stage_key FROM workflow_runs WHERE task_id=? AND status='ACTIVE'", (task_id,)).fetchone()
+        assert run is not None
+        steps = db.execute("SELECT step_key,status FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? ORDER BY updated_at,id", (run["tenant_id"], run["id"])).fetchall()
+        assert len(steps) == 1
+        assert steps[0]["step_key"] == run["current_stage_key"]
+        assert steps[0]["status"] == "READY"
+        db.execute("UPDATE workflow_step_instances SET status='COMPLETED',completed_at=?,updated_at=? WHERE tenant_id=? AND workflow_run_id=?", ("2026-12-12T00:00:00+00:00","2026-12-12T00:00:00+00:00",run["tenant_id"],run["id"]))
+        db.execute("INSERT INTO workflow_gate_instances (id,tenant_id,workflow_run_id,step_instance_id,gate_key,status,approver_snapshot_json,definition_snapshot_json,opened_at) VALUES (?,?,?,?,?,?,?,?,?)", ("gate_test_"+suffix,run["tenant_id"],run["id"],steps[0]["id"] if "id" in steps[0] else db.execute("SELECT id FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? LIMIT 1",(run["tenant_id"],run["id"])).fetchone()["id"],"human-check","WAITING",'[{"member_id":"admin"}]','{"required":true}',"2026-12-12T00:00:00+00:00"))
+        gate = db.execute("SELECT status,gate_key FROM workflow_gate_instances WHERE tenant_id=? AND id=?", (run["tenant_id"],"gate_test_"+suffix)).fetchone()
+        assert gate["status"] == "WAITING"
+        assert gate["gate_key"] == "human-check"
