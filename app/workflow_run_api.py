@@ -4,12 +4,19 @@ import json
 from app.workflow_run_store import workflow_snapshot_digest
 from fastapi import Header, HTTPException
 from pydantic import BaseModel, Field
-from app.workflow_runtime_service import create_human_execution, complete_human_execution, decide_gate
+from app.workflow_runtime_service import create_human_execution, complete_human_execution, decide_gate, record_agent_artifact_review
 from app.workflow_execution_center_read_model import build_workflow_execution_center
 
 
 class HumanStepExecutionIn(BaseModel):
     actor_member_id: str = Field(min_length=1, max_length=128)
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+class AgentArtifactReviewIn(BaseModel):
+    artifact_id: str = Field(min_length=1, max_length=128)
+    artifact_revision_id: str = Field(min_length=1, max_length=128)
+    decision: str = Field(pattern=r"^(APPROVED|REJECTED)$")
+    comment: str = Field(default="", max_length=4000)
     idempotency_key: str = Field(min_length=1, max_length=200)
 
 class WorkflowGateDecisionIn(BaseModel):
@@ -134,6 +141,40 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             except (LookupError, ValueError) as exc:
                 raise HTTPException(409, str(exc)) from exc
             return {"human_execution": result}
+
+    @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/artifacts/review")
+    def review_workflow_artifact(project_id: str, run_id: str,
+                                 body: AgentArtifactReviewIn,
+                                 authorization: str = Header(None)):
+        """Record a human Agent Review and let the Runtime continue if the review completes the Agent Step."""
+        with conn() as c:
+            current, tenant_id = project_context(c, project_id, authorization)
+            run = c.execute(
+                "SELECT id FROM workflow_runs WHERE tenant_id=? AND project_id=? AND id=?",
+                (tenant_id, project_id, run_id),
+            ).fetchone()
+            if not run:
+                raise HTTPException(404, "Workflow Run not found")
+            artifact = c.execute(
+                """SELECT a.id,e.workflow_run_id,e.step_instance_id
+                   FROM workflow_agent_execution_artifacts a
+                   JOIN workflow_agent_executions e ON e.id=a.execution_id
+                   WHERE a.tenant_id=? AND a.id=? AND e.workflow_run_id=?""",
+                (tenant_id, body.artifact_id, run_id),
+            ).fetchone()
+            if not artifact:
+                raise HTTPException(404, "Artifact not found in Workflow Run")
+            try:
+                result = record_agent_artifact_review(
+                    c, tenant_id=tenant_id, artifact_revision_id=body.artifact_revision_id,
+                    artifact_id=body.artifact_id, reviewer_member_id=current["id"],
+                    decision=body.decision, comment=body.comment.strip(),
+                    idempotency_key=body.idempotency_key, timestamp=now(),
+                )
+            except (LookupError, ValueError) as exc:
+                raise HTTPException(409, str(exc)) from exc
+            return {"review": result}
+
 
     @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/gates/{gate_instance_id}/decision")
     def decide_workflow_gate(project_id: str, run_id: str, gate_instance_id: str,
