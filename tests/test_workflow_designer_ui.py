@@ -63,3 +63,21 @@ def test_workflow_execution_view_distinguishes_node_types_and_retry_lineage():
         assert marker in EXECUTION
     assert "retry_of_execution_id" in EXECUTION
     assert "驳回" in EXECUTION and "返工" in EXECUTION
+
+
+def test_workflow_stage_approval_target_is_project_scoped_human():
+    for marker in (
+        "approval_member_id",
+        "Workflow approver must be a current human member of the project",
+        "Workflow approval role must have at least one current human member in the project",
+        "Workflow templates cannot bind an approval person",
+        "requires the configured approver",
+    ):
+        assert marker in MAIN
+    assert "指定项目成员" in GOVERNANCE
+    assert "appState.projectMembers" in GOVERNANCE
+
+
+def test_workflow_approval_membership_is_preserved_on_project_member_removal():
+    assert "Cannot remove a project member who is directly configured as a Workflow approver" in MAIN
+    assert "Cannot remove the last project member for a Workflow approval role" in MAIN
