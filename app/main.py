@@ -190,6 +190,10 @@ class _PGConn:
     def execute(self,sql,args=()):
         if sql.strip().upper() == 'PRAGMA FOREIGN_KEYS=ON':
             return _PGCursor(_PGNoopCursor())
+        if stripped := sql.strip().upper():
+            if stripped == "SELECT NAME FROM SQLITE_MASTER WHERE TYPE='TABLE'":
+                sql="SELECT tablename AS name FROM pg_tables WHERE schemaname='public'"
+                return _PGCursor(self.c.execute(sql))
         if sql.strip().upper() == 'BEGIN IMMEDIATE':
             sql='BEGIN'
         stripped=sql.strip()
