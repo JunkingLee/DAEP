@@ -2695,7 +2695,8 @@ def enforce_project_gate(c,pid,gate_key,actor_member_id,task_id=None,target_stag
             pending=c.execute("SELECT id FROM tasks WHERE requirement_id=? AND status!='DONE' AND id!=?",(row['requirement_id'],task_id)).fetchall()
             if pending: raise HTTPException(409,detail={'message':f'Gate {gate_key} requires all other requirement tasks to be DONE before this task closes','gate_key':gate_key,'pending_task_ids':[x['id'] for x in pending]})
 def enforce_workflow_exit(c,pid,current_stage,actor_member_id,workflow_stages=None):
-    if is_admin({'id': actor_member_id}):
+    platform_admin=c.execute("SELECT 1 FROM members WHERE id=? AND role='admin' AND tenant_id='tenant-default'",(actor_member_id,)).fetchone()
+    if platform_admin:
         return
     stages=workflow_stages if workflow_stages is not None else project_workflow_config(c,pid).get('stages',[])
     stage=next((x for x in stages if x.get('key')==current_stage),None)
