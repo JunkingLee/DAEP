@@ -37,6 +37,42 @@ def _timeline_item(kind: str, item_id: str, at: str | None, title: str,
     }
 
 
+def _build_rework_lineage(steps: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[list[str]]]:
+    """Build explicit Step Instance lineage without collapsing historical loops."""
+    by_id = {str(item["id"]): item for item in steps}
+    links: list[dict[str, Any]] = []
+    children: dict[str, list[str]] = {}
+    for item in steps:
+        parent_id = item.get("rework_of_step_instance_id")
+        if not parent_id or str(parent_id) not in by_id:
+            continue
+        parent_id = str(parent_id)
+        child_id = str(item["id"])
+        links.append({
+            "from_step_instance_id": parent_id,
+            "to_step_instance_id": child_id,
+            "from_step_key": by_id[parent_id]["step_key"],
+            "to_step_key": item["step_key"],
+            "kind": "REWORK",
+            "attempt_no": item.get("attempt_no"),
+        })
+        children.setdefault(parent_id, []).append(child_id)
+
+    # A chain is only a presentation aid. The Step Instance rows remain authoritative.
+    chains: list[list[str]] = []
+    roots = [sid for sid in by_id if not by_id[sid].get("rework_of_step_instance_id")]
+    for root in roots:
+        frontier = [root]
+        while frontier:
+            current = frontier.pop(0)
+            descendants = children.get(current, [])
+            if descendants:
+                for child in descendants:
+                    chains.append([current, child])
+                    frontier.append(child)
+    return links, chains
+
+
 def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
                                     workflow_run_id: str) -> dict[str, Any]:
     """Build the authoritative read model for one Workflow Run."""
@@ -84,6 +120,7 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
                 "of_step_instance_id": row["rework_of_step_instance_id"],
             },
         })
+    rework_links, rework_chains = _build_rework_lineage(steps)
 
     agent_executions = []
     human_executions = []
@@ -213,6 +250,22 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
            ORDER BY sequence_no,id""",
         (tenant_id, project_id, workflow_run_id),
     ).fetchall()
+
+    branch_selections = []
+    for row in run_events:
+        if row["event_type"] == "BRANCH_SELECTED":
+            comment = row.get("comment") or ""
+            selected_key = None
+            if "branch:" in comment:
+                selected_key = comment.split("branch:", 1)[1].split()[0].strip().upper() or None
+            branch_selections.append({
+                "id": row["id"],
+                "selected_next_key": selected_key or row.get("to_stage_key"),
+                "actor_member_id": row.get("actor_member_id"),
+                "created_at": row.get("created_at"),
+                "sequence_no": row.get("sequence_no"),
+                "comment": comment,
+            })
 
     timeline = []
     for row in run_events:
@@ -345,6 +398,9 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
         "gate_decisions": decisions,
         "execution_events": execution_events,
         "interventions": interventions,
+        "branch_selections": branch_selections,
+        "rework_links": rework_links,
+        "rework_chains": rework_chains,
         "timeline": timeline,
         "meta": {
             "model": "workflow-runtime-read-model-v1",
