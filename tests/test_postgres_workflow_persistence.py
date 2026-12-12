@@ -1,6 +1,7 @@
 """PostgreSQL-backed Workflow Run persistence regression tests."""
 import os
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -106,3 +107,92 @@ def test_runtime_step_and_gate_instances_are_authoritative_runtime_state():
         gate = db.execute("SELECT status,gate_key FROM workflow_gate_instances WHERE tenant_id=? AND id=?", (run["tenant_id"],"gate_test_"+suffix)).fetchone()
         assert gate["status"] == "WAITING"
         assert gate["gate_key"] == "human-check"
+
+
+def test_agent_execution_binds_to_step_and_review_completes_agent_step():
+    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    suffix = uuid.uuid4().hex[:10]
+    client = TestClient(main.app)
+    project = client.post("/api/v1/projects", headers=headers,
+                          json={"name": f"Execution binding {suffix}"})
+    assert project.status_code == 200, project.text
+    project_id = project.json()["id"]
+    requirement = client.post("/api/v1/requirements", headers=headers, json={
+        "project_id": project_id, "title": f"Execution requirement {suffix}",
+        "description": "Step binding", "acceptance_criteria": ["execution is bound"],
+    })
+    assert requirement.status_code == 200, requirement.text
+    task = client.post("/api/v1/tasks", headers=headers, json={
+        "requirement_id": requirement.json()["id"],
+        "title": f"Execution task {suffix}",
+        "description": "Agent execution binds to the runtime Step Instance",
+    })
+    assert task.status_code == 200, task.text
+    task_id = task.json()["id"]
+
+    with main.conn() as db:
+        run = db.execute(
+            "SELECT id,tenant_id,current_stage_key FROM workflow_runs "
+            "WHERE project_id=? AND task_id=? AND status='ACTIVE'",
+            (project_id, task_id),
+        ).fetchone()
+        step = db.execute(
+            "SELECT id,status,step_key FROM workflow_step_instances "
+            "WHERE tenant_id=? AND workflow_run_id=? ORDER BY updated_at,id LIMIT 1",
+            (run["tenant_id"], run["id"]),
+        ).fetchone()
+        assert step["status"] == "READY"
+
+        plan = SimpleNamespace(
+            tenant_id=run["tenant_id"], project_id=project_id, task_id=task_id,
+            workflow_run_id=run["id"], stage_key=step["step_key"],
+            profile_key="default", initiated_by_member_id="admin",
+            idempotency_key=f"binding:{suffix}", timeout_seconds=300,
+            max_retries=1, retry_delay_seconds=0,
+        )
+        from app.workflow_agent_execution_store import create_or_get_execution
+        execution, created = create_or_get_execution(
+            db, plan, "2026-12-12T00:00:00+00:00"
+        )
+        assert created is True
+        assert execution["step_instance_id"] == step["id"]
+
+        db.execute(
+            "UPDATE workflow_step_instances SET status='RUNNING',started_at=?,updated_at=? "
+            "WHERE tenant_id=? AND id=?",
+            ("2026-12-12T00:01:00+00:00", "2026-12-12T00:01:00+00:00",
+             run["tenant_id"], step["id"]),
+        )
+        db.execute(
+            "UPDATE workflow_agent_executions SET worker_outcome='SUCCEEDED',updated_at=? "
+            "WHERE tenant_id=? AND id=?",
+            ("2026-12-12T00:02:00+00:00", run["tenant_id"], execution["id"]),
+        )
+        artifact_id = "wfaart_" + suffix
+        db.execute(
+            """INSERT INTO workflow_agent_execution_artifacts
+               (id,tenant_id,execution_id,project_id,task_id,artifact_key,artifact_type,
+                title,uri,commit_sha,metadata_json,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (artifact_id, run["tenant_id"], execution["id"], project_id, task_id,
+             "deliverable", "report", "Agent deliverable",
+             "https://example.com/artifacts/" + suffix, None, "{}", "2026-12-12T00:02:00+00:00"),
+        )
+        from app.workflow_runtime_service import create_artifact_revision, record_agent_artifact_review
+        revision = create_artifact_revision(
+            db, tenant_id=run["tenant_id"], artifact_id=artifact_id,
+            execution_id=execution["id"], step_instance_id=step["id"],
+            uri="https://example.com/artifacts/" + suffix,
+            commit_sha=None, metadata={}, timestamp="2026-12-12T00:02:00+00:00",
+        )
+        record_agent_artifact_review(
+            db, tenant_id=run["tenant_id"], artifact_revision_id=revision["id"],
+            artifact_id=artifact_id, reviewer_member_id="admin",
+            decision="APPROVED", comment="accepted",
+            idempotency_key=f"review:{suffix}", timestamp="2026-12-12T00:03:00+00:00",
+        )
+        final_step = db.execute(
+            "SELECT status FROM workflow_step_instances WHERE tenant_id=? AND id=?",
+            (run["tenant_id"], step["id"]),
+        ).fetchone()
+        assert final_step["status"] == "COMPLETED"
