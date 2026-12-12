@@ -4,8 +4,12 @@ import json
 from app.workflow_run_store import workflow_snapshot_digest
 from fastapi import Header, HTTPException
 from pydantic import BaseModel, Field
-from app.workflow_runtime_service import decide_gate
+from app.workflow_runtime_service import create_human_execution, complete_human_execution, decide_gate
 
+
+class HumanStepExecutionIn(BaseModel):
+    actor_member_id: str = Field(min_length=1, max_length=128)
+    idempotency_key: str = Field(min_length=1, max_length=200)
 
 class WorkflowGateDecisionIn(BaseModel):
     decision: str = Field(pattern=r"^(APPROVED|REJECTED|CANCELLED)$")
@@ -84,6 +88,36 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             return {"project_id":project_id,"items":items,"total":total,"limit":limit,
                     "offset":offset,"has_more":offset+len(items)<total}
 
+
+
+    @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/steps/{step_instance_id}/human-execution")
+    def start_human_execution(project_id: str, run_id: str, step_instance_id: str,
+                              body: HumanStepExecutionIn, authorization: str = Header(None)):
+        with conn() as c:
+            current, tenant_id = project_context(c, project_id, authorization)
+            try:
+                result = create_human_execution(c, tenant_id=tenant_id, workflow_run_id=run_id,
+                    step_instance_id=step_instance_id, actor_member_id=current["id"],
+                    timestamp=now(), idempotency_key=body.idempotency_key)
+            except PermissionError as exc:
+                raise HTTPException(403, str(exc)) from exc
+            except (LookupError, ValueError) as exc:
+                raise HTTPException(409, str(exc)) from exc
+            return {"human_execution": result}
+
+    @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/human-executions/{execution_id}/complete")
+    def finish_human_execution(project_id: str, run_id: str, execution_id: str,
+                               authorization: str = Header(None)):
+        with conn() as c:
+            current, tenant_id = project_context(c, project_id, authorization)
+            try:
+                result = complete_human_execution(c, tenant_id=tenant_id, execution_id=execution_id,
+                    actor_member_id=current["id"], timestamp=now())
+            except PermissionError as exc:
+                raise HTTPException(403, str(exc)) from exc
+            except (LookupError, ValueError) as exc:
+                raise HTTPException(409, str(exc)) from exc
+            return {"human_execution": result}
 
     @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/gates/{gate_instance_id}/decision")
     def decide_workflow_gate(project_id: str, run_id: str, gate_instance_id: str,
