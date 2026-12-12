@@ -4434,16 +4434,22 @@ def project_coordination_center(pid:str,authorization:str=Header(None)):
             WHERE r.project_id=? AND t.status!='DONE' AND a.task_id IS NULL
             AND NOT EXISTS (SELECT 1 FROM task_work_packages w WHERE w.child_task_id=t.id AND w.status='ACTIVE')
             ORDER BY t.updated_at""",(pid,)).fetchall()
+        # Keep this query portable across PostgreSQL and SQLite. The previous
+        # implementation used SQLite-only json_group_array(), which caused the
+        # production PostgreSQL coordination endpoint to return 500.
         reviews=c.execute("""SELECT t.id AS task_id,t.title,t.progress,t.updated_at,
-            (SELECT COUNT(*) FROM artifacts ar WHERE ar.task_id=t.id) AS artifact_count,
-            (SELECT json_group_array(DISTINCT a.agent_id)
-             FROM agent_task_assignments a
-             WHERE a.task_id=t.id AND a.agent_id IS NOT NULL) AS agent_ids,
-            (SELECT json_group_array(DISTINCT ag.owner_member_id)
-             FROM agent_task_assignments a JOIN agents ag ON ag.id=a.agent_id
-             WHERE a.task_id=t.id AND ag.owner_member_id IS NOT NULL) AS agent_owner_member_ids
+            (SELECT COUNT(*) FROM artifacts ar WHERE ar.task_id=t.id) AS artifact_count
             FROM tasks t JOIN requirements r ON r.id=t.requirement_id
             WHERE r.project_id=? AND t.status='REVIEW' ORDER BY t.updated_at""",(pid,)).fetchall()
+        review_items=[]
+        for row in reviews:
+            review_item=dict(row)
+            assignments=c.execute("""SELECT DISTINCT a.agent_id,ag.owner_member_id
+                FROM agent_task_assignments a JOIN agents ag ON ag.id=a.agent_id
+                WHERE a.task_id=? AND a.agent_id IS NOT NULL""",(row['task_id'],)).fetchall()
+            review_item['agent_ids']=[str(x['agent_id']) for x in assignments if x['agent_id']]
+            review_item['agent_owner_member_ids']=[str(x['owner_member_id']) for x in assignments if x['owner_member_id']]
+            review_items.append(review_item)
         delegations=c.execute("""SELECT d.id,d.task_id,d.status,d.requester_member_id,d.recipient_member_id,
             d.agent_name,d.reason,d.created_at,d.expires_at,t.title AS task_title,
             rq.name AS requester_name,rc.name AS recipient_name
@@ -4451,7 +4457,7 @@ def project_coordination_center(pid:str,authorization:str=Header(None)):
             JOIN members rq ON rq.id=d.requester_member_id JOIN members rc ON rc.id=d.recipient_member_id
             WHERE d.project_id=? AND d.status='PENDING' ORDER BY d.created_at""",(pid,)).fetchall()
         return {'project_id':pid,'exception_work_packages':[dict(x) for x in package_items],
-            'unclaimed_tasks':[dict(x) for x in unclaimed],'pending_reviews':[dict(x) for x in reviews],
+            'unclaimed_tasks':[dict(x) for x in unclaimed],'pending_reviews':review_items,
             'pending_delegations':[dict(x) for x in delegations],
             'counts':{'exception_work_packages':len(package_items),'unclaimed_tasks':len(unclaimed),
                 'pending_reviews':len(reviews),'pending_delegations':len(delegations)}}
