@@ -1,3 +1,4 @@
+import json
 import sqlite3
 
 from tests.test_api import client, setup_project_task, ADMIN
