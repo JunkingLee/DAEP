@@ -1,9 +1,9 @@
 name: DAEP CI
-# Keep CI validation attached to the current release-candidate source.
+# Keep release-candidate validation intact and run CI on the active 1.1 development line.
 
 on:
   push:
-    branches: ["main", "release/**"]
+    branches: ["main", "release/**", "develop/1.1.0"]
   pull_request:
 
 permissions:
