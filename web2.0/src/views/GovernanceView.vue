@@ -10,7 +10,8 @@ import {
   workflowNodeTypeMeta,
 } from '../api';
 import StatusTag from '../components/StatusTag.vue';
-import WorkflowCanvasEditor from '../components/WorkflowCanvasEditor.vue';
+import 指定项目成员
+WorkflowCanvasEditor from '../components/WorkflowCanvasEditor.vue';
 import {
   api,
   appState,
