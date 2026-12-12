@@ -70,6 +70,14 @@ class ConditionRule(StrictModel):
         return value
 
 
+class WorkflowGateConfig(StrictModel):
+    enabled: bool = False
+    key: str | None = Field(default=None, min_length=1, max_length=80)
+    approver_member_ids: list[str] = Field(default_factory=list, max_length=20)
+    approved_next_key: str | None = Field(default=None, min_length=1, max_length=80)
+    rejected_next_key: str | None = Field(default=None, min_length=1, max_length=80)
+
+
 class WorkflowNodeConfig(StrictModel):
     config_version: Literal[1] = 1
     node_type: Literal["MANUAL", "AGENT", "SCRIPT", "CONDITION", "SUBWORKFLOW", "SYSTEM"] = "MANUAL"
@@ -87,6 +95,7 @@ class WorkflowNodeConfig(StrictModel):
     timeout_seconds: int = Field(default=3600, ge=30, le=86400)
     max_retries: int = Field(default=0, ge=0, le=5)
     retry_delay_seconds: int = Field(default=30, ge=1, le=3600)
+    gate: WorkflowGateConfig | None = None
 
     @field_validator("agent_profile_key", "script_registry_key")
     @classmethod
@@ -113,6 +122,13 @@ class WorkflowNodeConfig(StrictModel):
             raise ValueError("CONDITION nodes require at least one declarative rule")
         if self.node_type == "SUBWORKFLOW" and not self.subworkflow_template_id:
             raise ValueError("SUBWORKFLOW nodes require a template reference")
+        if self.gate is not None and self.gate.enabled:
+            if not self.gate.key:
+                raise ValueError("enabled gates require an explicit gate key")
+            if not self.gate.approver_member_ids:
+                raise ValueError("enabled gates require at least one configured approver member")
+            if not self.gate.rejected_next_key:
+                raise ValueError("enabled gates require a configured rejected_next_key")
         if self.node_type in ("MANUAL", "SYSTEM") and self.max_retries:
             raise ValueError("MANUAL and SYSTEM nodes cannot configure automatic retries")
         return self
