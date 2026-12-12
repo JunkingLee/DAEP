@@ -139,6 +139,14 @@ def decide_gate(c, *, tenant_id: str, gate_instance_id: str, decision: str,
     allowed_ids = {str(item.get("member_id")) for item in approvers if isinstance(item, dict)}
     if decided_by_member_id not in allowed_ids:
         raise PermissionError("member is not an authorized Gate approver")
+    run = _workflow_run(c, tenant_id=tenant_id, workflow_run_id=gate["workflow_run_id"])
+    member = c.execute(
+        """SELECT 1 FROM project_members
+           WHERE project_id=? AND member_id=?""",
+        (run["project_id"], decided_by_member_id),
+    ).fetchone()
+    if not member:
+        raise PermissionError("Gate approver must remain a current project member")
     decision_id = _id("wfgdec")
     c.execute(
         """INSERT INTO workflow_gate_decisions
@@ -394,8 +402,9 @@ def select_next_branch(c, *, tenant_id: str, workflow_run_id: str,
     selected = c.execute(
         """SELECT id,comment FROM workflow_run_events
            WHERE tenant_id=? AND workflow_run_id=? AND event_type='BRANCH_SELECTED'
-             AND from_stage_key=? ORDER BY sequence_no DESC,id DESC LIMIT 1""",
-        (tenant_id, workflow_run_id, step["step_key"]),
+             AND from_stage_key=? AND comment LIKE ?
+           ORDER BY sequence_no DESC,id DESC LIMIT 1""",
+        (tenant_id, workflow_run_id, step["step_key"], "%step:"+step_instance_id+"%"),
     ).fetchone()
     if selected:
         raise ValueError("a branch has already been selected for this Step Instance")
@@ -415,7 +424,8 @@ def select_next_branch(c, *, tenant_id: str, workflow_run_id: str,
         raise ValueError("selected branch target is not in the Workflow Run snapshot")
     _append_run_event(
         c, run=run, event_type="BRANCH_SELECTED", actor_member_id=decided_by_member_id,
-        actor_type="MEMBER", comment="idempotency:"+idempotency_key+" branch:"+target+" "+(comment or ""),
+        actor_type="MEMBER",
+        comment="idempotency:"+idempotency_key+" step:"+step_instance_id+" branch:"+target+" "+(comment or ""),
         stage=nodes[target], timestamp=timestamp,
     )
     next_step = _activate_next_step(
