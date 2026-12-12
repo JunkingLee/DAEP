@@ -325,3 +325,172 @@ def test_same_stage_transition_does_not_create_duplicate_step_or_force_terminal_
         ).fetchone()
         assert final["status"] == "COMPLETED"
         assert final["current_stage_key"] == "NEXT_" + suffix
+
+
+def _configure_runtime_snapshot(db, run_id, tenant_id, stages):
+    import json
+    payload = json.dumps(stages, ensure_ascii=False)
+    db.execute(
+        "UPDATE workflow_runs SET workflow_snapshot_json=?,current_stage_key=? WHERE tenant_id=? AND id=?",
+        (payload, stages[0]["key"], tenant_id, run_id),
+    )
+    step = db.execute(
+        "SELECT id FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? "
+        "ORDER BY updated_at,id LIMIT 1", (tenant_id, run_id)
+    ).fetchone()
+    db.execute(
+        "UPDATE workflow_step_instances SET step_key=?,step_definition_snapshot_json=? "
+        "WHERE tenant_id=? AND id=?",
+        (stages[0]["key"], json.dumps(stages[0], ensure_ascii=False), tenant_id, step["id"]),
+    )
+    return step["id"]
+
+
+def test_completed_step_automatically_activates_configured_next_step():
+    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    suffix = uuid.uuid4().hex[:10]
+    client = TestClient(main.app)
+    project = client.post("/api/v1/projects", headers=headers, json={"name": f"Auto next {suffix}"})
+    project_id = project.json()["id"]
+    requirement = client.post("/api/v1/requirements", headers=headers, json={
+        "project_id": project_id, "title": f"Auto next req {suffix}",
+        "description": "auto next", "acceptance_criteria": ["next"],
+    })
+    task = client.post("/api/v1/tasks", headers=headers, json={
+        "requirement_id": requirement.json()["id"], "title": f"Auto next task {suffix}",
+        "description": "auto next",
+    })
+    assert task.status_code == 200, task.text
+    with main.conn() as db:
+        run = db.execute(
+            "SELECT id,tenant_id FROM workflow_runs WHERE project_id=? AND task_id=? AND status='ACTIVE'",
+            (project_id, task.json()["id"]),
+        ).fetchone()
+        stages = [
+            {"key":"A_"+suffix, "name":"A", "order":1, "next_keys":["B_"+suffix],
+             "node_config":{"node_type":"SYSTEM"}},
+            {"key":"B_"+suffix, "name":"B", "order":2, "next_keys":[],
+             "node_config":{"node_type":"MANUAL"}},
+        ]
+        step_id = _configure_runtime_snapshot(db, run["id"], run["tenant_id"], stages)
+        from app.workflow_runtime_service import transition_step_instance, advance_completed_step
+        transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,
+                                 to_status="RUNNING", timestamp="2026-12-12T03:00:00+00:00")
+        transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,
+                                 to_status="COMPLETED", timestamp="2026-12-12T03:01:00+00:00")
+        result = advance_completed_step(db, tenant_id=run["tenant_id"], workflow_run_id=run["id"],
+                                        step_instance_id=step_id, timestamp="2026-12-12T03:01:00+00:00")
+        assert result["advanced"] is True
+        next_step = db.execute(
+            "SELECT step_key,status FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? AND step_key=?",
+            (run["tenant_id"], run["id"], "B_"+suffix),
+        ).fetchone()
+        assert next_step["status"] == "READY"
+
+
+def test_completed_step_opens_gate_and_approval_activates_configured_path():
+    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    suffix = uuid.uuid4().hex[:10]
+    client = TestClient(main.app)
+    project = client.post("/api/v1/projects", headers=headers, json={"name": f"Gate next {suffix}"})
+    project_id = project.json()["id"]
+    requirement = client.post("/api/v1/requirements", headers=headers, json={
+        "project_id": project_id, "title": f"Gate req {suffix}",
+        "description": "gate runtime", "acceptance_criteria": ["gate"],
+    })
+    task = client.post("/api/v1/tasks", headers=headers, json={
+        "requirement_id": requirement.json()["id"], "title": f"Gate task {suffix}",
+        "description": "gate runtime",
+    })
+    assert task.status_code == 200, task.text
+    with main.conn() as db:
+        run = db.execute(
+            "SELECT id,tenant_id FROM workflow_runs WHERE project_id=? AND task_id=? AND status='ACTIVE'",
+            (project_id, task.json()["id"]),
+        ).fetchone()
+        stages = [
+            {"key":"REVIEW_STEP_"+suffix, "name":"Review", "order":1, "next_keys":[],
+             "node_config":{"node_type":"MANUAL","gate":{
+                 "enabled":True,"key":"GATE_"+suffix,"approver_member_ids":["admin"],
+                 "approved_next_key":"PASS_"+suffix,"rejected_next_key":"REWORK_"+suffix}}},
+            {"key":"PASS_"+suffix, "name":"Pass", "order":2, "next_keys":[],
+             "node_config":{"node_type":"SYSTEM"}},
+            {"key":"REWORK_"+suffix, "name":"Rework", "order":3, "next_keys":[],
+             "node_config":{"node_type":"MANUAL"}},
+        ]
+        step_id = _configure_runtime_snapshot(db, run["id"], run["tenant_id"], stages)
+        from app.workflow_runtime_service import transition_step_instance, advance_completed_step, decide_gate
+        transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,
+                                 to_status="RUNNING", timestamp="2026-12-12T04:00:00+00:00")
+        transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,
+                                 to_status="COMPLETED", timestamp="2026-12-12T04:01:00+00:00")
+        opened = advance_completed_step(db, tenant_id=run["tenant_id"], workflow_run_id=run["id"],
+                                        step_instance_id=step_id, timestamp="2026-12-12T04:01:00+00:00")
+        gate = opened["gate"]
+        assert gate["status"] == "WAITING"
+        assert __import__("json").loads(gate["approver_snapshot_json"])[0]["member_id"] == "admin"
+        approved = decide_gate(db, tenant_id=run["tenant_id"], gate_instance_id=gate["id"],
+                               decision="APPROVED", decided_by_member_id="admin", comment="ok",
+                               idempotency_key=f"gate:{suffix}:approve", timestamp="2026-12-12T04:02:00+00:00")
+        assert approved["decision"] == "APPROVED"
+        next_step = db.execute(
+            "SELECT step_key,status FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? AND step_key=?",
+            (run["tenant_id"], run["id"], "PASS_"+suffix),
+        ).fetchone()
+        assert next_step["status"] == "READY"
+
+
+def test_rejected_gate_creates_configured_rework_step_and_preserves_history():
+    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    suffix = uuid.uuid4().hex[:10]
+    client = TestClient(main.app)
+    project = client.post("/api/v1/projects", headers=headers, json={"name": f"Gate rework {suffix}"})
+    project_id = project.json()["id"]
+    requirement = client.post("/api/v1/requirements", headers=headers, json={
+        "project_id": project_id, "title": f"Gate rework req {suffix}",
+        "description": "gate rework", "acceptance_criteria": ["rework"],
+    })
+    task = client.post("/api/v1/tasks", headers=headers, json={
+        "requirement_id": requirement.json()["id"], "title": f"Gate rework task {suffix}",
+        "description": "gate rework",
+    })
+    assert task.status_code == 200, task.text
+    with main.conn() as db:
+        run = db.execute(
+            "SELECT id,tenant_id FROM workflow_runs WHERE project_id=? AND task_id=? AND status='ACTIVE'",
+            (project_id, task.json()["id"]),
+        ).fetchone()
+        stages = [
+            {"key":"REVIEW_"+suffix, "name":"Review", "order":1, "next_keys":[],
+             "node_config":{"node_type":"MANUAL","gate":{
+                 "enabled":True,"key":"GATE_"+suffix,"approver_member_ids":["admin"],
+                 "approved_next_key":"PASS_"+suffix,"rejected_next_key":"REWORK_"+suffix}}},
+            {"key":"PASS_"+suffix, "name":"Pass", "order":2, "next_keys":[],
+             "node_config":{"node_type":"SYSTEM"}},
+            {"key":"REWORK_"+suffix, "name":"Rework", "order":3, "next_keys":[],
+             "node_config":{"node_type":"MANUAL"}},
+        ]
+        step_id = _configure_runtime_snapshot(db, run["id"], run["tenant_id"], stages)
+        from app.workflow_runtime_service import transition_step_instance, advance_completed_step, decide_gate
+        transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,
+                                 to_status="RUNNING", timestamp="2026-12-12T05:00:00+00:00")
+        transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,
+                                 to_status="COMPLETED", timestamp="2026-12-12T05:01:00+00:00")
+        gate = advance_completed_step(db, tenant_id=run["tenant_id"], workflow_run_id=run["id"],
+                                      step_instance_id=step_id, timestamp="2026-12-12T05:01:00+00:00")["gate"]
+        decision = decide_gate(db, tenant_id=run["tenant_id"], gate_instance_id=gate["id"],
+                               decision="REJECTED", decided_by_member_id="admin", comment="需要返工",
+                               idempotency_key=f"gate:{suffix}:reject", timestamp="2026-12-12T05:02:00+00:00")
+        assert decision["decision"] == "REJECTED"
+        rework = db.execute(
+            "SELECT id,status,rework_of_step_instance_id FROM workflow_step_instances "
+            "WHERE tenant_id=? AND workflow_run_id=? AND step_key=?",
+            (run["tenant_id"], run["id"], "REWORK_"+suffix),
+        ).fetchone()
+        assert rework["status"] == "READY"
+        assert rework["rework_of_step_instance_id"] == step_id
+        gate_row = db.execute(
+            "SELECT status FROM workflow_gate_instances WHERE tenant_id=? AND id=?",
+            (run["tenant_id"], gate["id"]),
+        ).fetchone()
+        assert gate_row["status"] == "REJECTED"
