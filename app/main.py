@@ -4060,7 +4060,7 @@ def review_task(tid:str,b:dict,authorization:str=Header(None)):
         if not pid: raise HTTPException(404,'Task not found')
         if is_admin(a):
             authorization_source='PLATFORM_ADMIN'
-        elif _agent_owner_review_authority(c,a['id'],tid):
+        elif _agent_owner_review_authority(c,a['id'],tid,task_level=True):
             authorization_source='AGENT_OWNER'
         else:
             row=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,a['id'])).fetchone()
@@ -4882,8 +4882,10 @@ def task_artifact_versions(tid:str,authorization:str=Header(None)):
             result.append(item)
         return {'items': result, 'total': len(result)}
 
-def _agent_owner_review_authority(c, member_id, task_id, agent_id=None):
+def _agent_owner_review_authority(c, member_id, task_id, agent_id=None, task_level=False):
     """Agent owners may review only work attributable to their own Agent identity."""
+    if not task_level and not agent_id:
+        return False
     if agent_id:
         row=c.execute(
             "SELECT 1 FROM agents WHERE id=? AND owner_member_id=?",
