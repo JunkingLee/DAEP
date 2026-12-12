@@ -300,6 +300,18 @@ def _activate_next_step(c, *, tenant_id: str, workflow_run_id: str, source_step:
     return created
 
 
+def _complete_run(c, *, tenant_id: str, workflow_run_id: str, timestamp: str) -> dict[str, Any]:
+    """Complete a Run only when the configured runtime path has no next Step."""
+    run = _workflow_run(c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, lock=True)
+    if run["status"] == "ACTIVE":
+        c.execute(
+            """UPDATE workflow_runs SET status='COMPLETED',updated_at=?,completed_at=?
+               WHERE tenant_id=? AND id=? AND status='ACTIVE'""",
+            (timestamp, timestamp, tenant_id, workflow_run_id),
+        )
+    return _workflow_run(c, tenant_id=tenant_id, workflow_run_id=workflow_run_id)
+
+
 def advance_completed_step(c, *, tenant_id: str, workflow_run_id: str,
                            step_instance_id: str, timestamp: str) -> dict[str, Any]:
     """Continue a completed Step using only the immutable Workflow Run snapshot."""
@@ -341,7 +353,13 @@ def advance_completed_step(c, *, tenant_id: str, workflow_run_id: str,
     next_keys = step_definition.get("next_keys")
     normalized = [str(x).strip().upper() for x in next_keys or [] if str(x).strip()] if isinstance(next_keys, list) else []
     if not normalized:
-        return {"step": dict(step), "advanced": False, "reason": "no_configured_next_step"}
+        completed_run = _complete_run(
+            c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, timestamp=timestamp,
+        )
+        return {
+            "step": dict(step), "advanced": False,
+            "reason": "workflow_run_completed", "run": completed_run,
+        }
     if len(normalized) > 1:
         return {"step": dict(step), "advanced": False, "reason": "branch_selection_required",
                 "candidate_next_keys": normalized}
@@ -422,7 +440,11 @@ def _continue_after_gate(c, *, tenant_id: str, gate: dict[str, Any],
             c, tenant_id=tenant_id, workflow_run_id=run["id"], source_step=source,
             target_key=str(target), timestamp=timestamp, rework=decision == "REJECTED",
         )
-    return {"run": run, "advanced": False, "reason": "no_configured_gate_target"}
+    return {
+        "run": run,
+        "advanced": False,
+        "reason": "no_configured_gate_target",
+    }
 
 
 
