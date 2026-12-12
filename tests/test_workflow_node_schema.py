@@ -7,9 +7,10 @@ from app.workflow_node_schema import (
 )
 
 
-def test_legacy_stage_defaults_to_manual_and_done_to_system():
+def test_user_defined_stage_keys_do_not_imply_node_semantics():
     assert validate_workflow_node_config("IMPLEMENT", None)["node_type"] == "MANUAL"
-    assert validate_workflow_node_config("DONE", None)["node_type"] == "SYSTEM"
+    assert validate_workflow_node_config("DONE", None)["node_type"] == "MANUAL"
+    assert validate_workflow_node_config("REVIEW", {"node_type": "AGENT", "agent_profile_key": "review.agent"})["node_type"] == "AGENT"
 
 
 def test_agent_node_requires_registered_profile_reference():
@@ -44,11 +45,9 @@ def test_subworkflow_depth_is_bounded():
         WorkflowNodeConfig(node_type="SUBWORKFLOW", subworkflow_template_id="wft_123", subworkflow_max_depth=99)
 
 
-def test_system_nodes_are_protected():
-    with pytest.raises(ValueError, match="protected terminal"):
-        validate_workflow_node_config("DONE", {"node_type": "AGENT", "agent_profile_key": "agent.default"})
-    with pytest.raises(ValueError, match="manual governance"):
-        validate_workflow_node_config("REVIEW", {"node_type": "SCRIPT", "script_registry_key": "ops.run"})
+def test_stage_keys_do_not_create_fixed_sdlc_rules():
+    assert validate_workflow_node_config("DONE", {"node_type": "AGENT", "agent_profile_key": "agent.default"})["node_type"] == "AGENT"
+    assert validate_workflow_node_config("REVIEW", {"node_type": "SCRIPT", "script_registry_key": "ops.run"})["node_type"] == "SCRIPT"
 
 
 def test_artifact_declarations_are_typed_and_bounded():
