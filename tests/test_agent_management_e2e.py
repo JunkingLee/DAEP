@@ -3,8 +3,7 @@
 Run with:
     DAEP_RUN_BROWSER_E2E=1 pytest -q tests/test_agent_management_e2e.py
 
-The test starts an isolated SQLite-backed DAEP server and never touches a
-shared or production database.
+The test starts an isolated PostgreSQL-backed DAEP server using the CI test database.
 """
 from __future__ import annotations
 
@@ -32,8 +31,6 @@ ADMIN_PASSWORD = "browser-e2e-admin-password-2026"
 
 @pytest.fixture(scope="session")
 def daep_server(tmp_path_factory):
-    data_dir = tmp_path_factory.mktemp("daep-browser-e2e")
-    db_path = data_dir / "daep-e2e.sqlite3"
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -42,7 +39,8 @@ def daep_server(tmp_path_factory):
     env = os.environ.copy()
     env.update(
         {
-            "DAEP_DB_PATH": str(db_path),
+            "DATABASE_URL": os.environ["DATABASE_URL"],
+            "DAEP_PRIVILEGED_DATABASE_URL": os.environ.get("DAEP_PRIVILEGED_DATABASE_URL", os.environ["DATABASE_URL"]),
             "DAEP_ADMIN_TOKEN": "browser-e2e-admin-token-" + ("x" * 40),
             "DAEP_WORKER_TOKEN": "browser-e2e-worker-token-" + ("y" * 40),
             "DAEP_BOOTSTRAP_ADMIN_PASSWORD": ADMIN_PASSWORD,
