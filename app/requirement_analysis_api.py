@@ -23,45 +23,6 @@ class RequirementAnalysisReviewIn(BaseModel):
     comment: str = Field(default="", max_length=4000)
 
 
-def ensure_requirement_analysis_schema(conn_factory):
-    with conn_factory() as c:
-        c.execute("""CREATE TABLE IF NOT EXISTS requirement_analyses (
-            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, project_id TEXT NOT NULL,
-            title TEXT NOT NULL, description TEXT NOT NULL, acceptance_criteria_json TEXT NOT NULL,
-            business_context TEXT NOT NULL, scenarios_json TEXT NOT NULL, scope_json TEXT NOT NULL,
-            risks_json TEXT NOT NULL, source_reference TEXT NOT NULL,
-            author_type TEXT NOT NULL, author_member_id TEXT, author_agent_id TEXT,
-            status TEXT NOT NULL CHECK(status IN ('SUBMITTED','APPROVED','REJECTED','CHANGES_REQUESTED','CONVERTED')),
-            version INTEGER NOT NULL DEFAULT 1, root_analysis_id TEXT, supersedes_analysis_id TEXT,
-            created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-            UNIQUE(tenant_id,id)
-        )""")
-        columns = {r["name"] for r in c.execute("PRAGMA table_info(requirement_analyses)").fetchall()}
-        if "root_analysis_id" not in columns:
-            c.execute("ALTER TABLE requirement_analyses ADD COLUMN root_analysis_id TEXT")
-        if "supersedes_analysis_id" not in columns:
-            c.execute("ALTER TABLE requirement_analyses ADD COLUMN supersedes_analysis_id TEXT")
-        c.execute("UPDATE requirement_analyses SET root_analysis_id=id WHERE root_analysis_id IS NULL OR root_analysis_id=''")
-        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_requirement_analysis_revision ON requirement_analyses(tenant_id,root_analysis_id,version)")
-        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_requirement_analysis_successor ON requirement_analyses(tenant_id,supersedes_analysis_id) WHERE supersedes_analysis_id IS NOT NULL")
-        c.execute("""CREATE INDEX IF NOT EXISTS idx_requirement_analyses_project
-            ON requirement_analyses(tenant_id,project_id,status,created_at DESC)""")
-        c.execute("""CREATE TABLE IF NOT EXISTS requirement_analysis_reviews (
-            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, project_id TEXT NOT NULL,
-            analysis_id TEXT NOT NULL, analysis_version INTEGER NOT NULL,
-            reviewer_member_id TEXT NOT NULL, decision TEXT NOT NULL,
-            comment TEXT NOT NULL DEFAULT '', requirement_id TEXT,
-            created_at TEXT NOT NULL
-        )""")
-        c.execute("""CREATE TABLE IF NOT EXISTS requirement_analysis_links (
-            analysis_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, project_id TEXT NOT NULL,
-            requirement_id TEXT NOT NULL UNIQUE, analysis_version INTEGER NOT NULL,
-            review_id TEXT NOT NULL, created_at TEXT NOT NULL
-        )""")
-        c.execute("""CREATE INDEX IF NOT EXISTS idx_requirement_analysis_reviews
-            ON requirement_analysis_reviews(tenant_id,analysis_id,created_at)""")
-
-
 def register_requirement_analysis_routes(app, conn, actor, require_project_access, event, now):
     def project(c, pid, current):
         require_project_access(c, pid, current)
