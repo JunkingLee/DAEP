@@ -429,7 +429,7 @@ def select_next_branch(c, *, tenant_id: str, workflow_run_id: str,
         c, run=run, event_type="BRANCH_SELECTED", actor_member_id=decided_by_member_id,
         actor_type="MEMBER",
         comment="idempotency:"+idempotency_key+" step:"+step_instance_id+" branch:"+target+" "+(comment or ""),
-        stage=nodes[target], timestamp=timestamp,
+        stage=nodes[target.upper()], timestamp=timestamp,
     )
     next_step = _activate_next_step(
         c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, source_step=dict(step),
