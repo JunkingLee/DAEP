@@ -192,17 +192,22 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
                 timestamp,
             )
 
-    rows = c.execute(
-        """SELECT id,tenant_id,task_id FROM workflow_agent_executions
+    claim_sql = """SELECT id,tenant_id,task_id FROM workflow_agent_executions
            WHERE status='PLANNED' AND worker_outcome IS NULL AND attempt_count<=max_retries
              AND worker_id IS NULL AND lease_token IS NULL AND lease_expires_at IS NULL
              AND (available_at IS NULL OR available_at<=?)
              AND (lease_expires_at IS NULL OR lease_expires_at<=?)
-             AND dispatch_paused_at IS NULL
-             AND (? IS NULL OR tenant_id=?) AND (? IS NULL OR project_id=?)
-           ORDER BY dispatch_priority DESC,created_at,id LIMIT ?""",
-        (timestamp, timestamp, tenant_id, tenant_id, project_id, project_id, limit),
-    ).fetchall()
+             AND dispatch_paused_at IS NULL"""
+    claim_args = [timestamp, timestamp]
+    if tenant_id is not None:
+        claim_sql += " AND tenant_id=?"
+        claim_args.append(tenant_id)
+    if project_id is not None:
+        claim_sql += " AND project_id=?"
+        claim_args.append(project_id)
+    claim_sql += " ORDER BY dispatch_priority DESC,created_at,id LIMIT ?"
+    claim_args.append(limit)
+    rows = c.execute(claim_sql, tuple(claim_args)).fetchall()
     claimed = []
     for candidate in rows:
         if not hasattr(c, "in_transaction"):
