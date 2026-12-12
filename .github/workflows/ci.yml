@@ -387,4 +387,5 @@ jobs:
           DAEP_WORKER_TOKEN: "browser-e2e-worker-token-abcdefghijklmnopqrstuvwxyz-678901"
         run: |
           python -c "import app.main; app.main.bootstrap()"
+          alembic upgrade head
           pytest -q tests/test_agent_management_e2e.py tests/test_task_collaboration_ui_e2e.py tests/test_agent_grant_workbench_e2e.py tests/test_requirement_data_e2e.py
