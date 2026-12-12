@@ -80,6 +80,7 @@ def _public_execution(row: dict, artifacts: Optional[list] = None) -> dict:
         "project_id": row["project_id"],
         "task_id": row["task_id"],
         "workflow_run_id": row["workflow_run_id"],
+        "step_instance_id": row.get("step_instance_id"),
         "stage_key": row["stage_key"],
         "profile_key": row["profile_key"],
         "initiated_by_member_id": row["initiated_by_member_id"],
@@ -831,7 +832,7 @@ def register_workflow_agent_execution_routes(
         stamp = _stamp()
         with conn() as c:
             owner = c.execute(
-                """SELECT tenant_id,project_id,task_id,workflow_run_id
+                """SELECT tenant_id,project_id,task_id,workflow_run_id,step_instance_id
                    FROM workflow_agent_executions
                    WHERE id=? AND worker_id=? AND lease_token=? AND worker_outcome IS NULL""",
                 (execution_id, worker_id, lease_token),
@@ -1033,6 +1034,7 @@ def register_workflow_agent_execution_routes(
                 },
                 "execution": {
                     "id": execution_id, "workflow_run_id": row["workflow_run_id"],
+                    "step_instance_id": row.get("step_instance_id"),
                     "stage_key": row["stage_key"], "profile_key": row["profile_key"],
                     "retry_of_execution_id": row["retry_of_execution_id"],
                     "retry_feedback": retry_feedback,
@@ -1092,7 +1094,7 @@ def register_workflow_agent_execution_routes(
                 tuple(args),
             ).fetchone()["n"]
             rows = c.execute(
-                f"""SELECT id,tenant_id,project_id,task_id,workflow_run_id,stage_key,
+                f"""SELECT id,tenant_id,project_id,task_id,workflow_run_id,step_instance_id,stage_key,
                            profile_key,initiated_by_member_id,idempotency_key,status,
                            timeout_seconds,max_retries,retry_delay_seconds,result_json,worker_id,lease_expires_at,heartbeat_at,attempt_count,
                            worker_outcome,worker_result_json,worker_finished_at,
