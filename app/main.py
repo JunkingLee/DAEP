@@ -205,7 +205,7 @@ class _PGConn:
             args=(table,)
         elif stripped.upper().startswith('PRAGMA INDEX_LIST('):
             table=stripped[len('PRAGMA INDEX_LIST('):].split(')',1)[0].strip().strip("'\\\"")
-            sql="SELECT 0 AS seq, indexname AS name, CASE WHEN indisunique THEN 1 ELSE 0 END AS unique_flag, 'c' AS origin, 0 AS partial " \
+            sql="SELECT 0 AS seq, indexname AS name, CASE WHEN indisunique THEN 1 ELSE 0 END AS unique_flag, CASE WHEN indisunique THEN 1 ELSE 0 END AS unique, 'c' AS origin, 0 AS partial " \
                 "FROM pg_indexes i JOIN pg_class c ON c.relname=i.indexname JOIN pg_index x ON x.indexrelid=c.oid " \
                 "WHERE i.schemaname='public' AND i.tablename=%s ORDER BY i.indexname"
             args=(table,)
@@ -990,7 +990,7 @@ def update_agent_task_execution_policy(task_id:str,body:dict,authorization:str=H
         c.execute("""UPDATE agent_task_execution_policies
             SET allow_multiple_agents=?,max_agents=?,policy_version=policy_version+1,updated_at=?
             WHERE id=? AND task_id=? AND responsible_member_id=?""",
-            (1 if allow_multiple else 0,max_agents,stamp,policy['id'],task_id,a['id']))
+            (allow_multiple,max_agents,stamp,policy['id'],task_id,a['id']))
         updated=c.execute("""SELECT id,tenant_id,project_id,task_id,responsible_member_id,
             allow_multiple_agents,max_agents,collaboration_mode,policy_version,created_at,updated_at
             FROM agent_task_execution_policies WHERE id=?""",(policy['id'],)).fetchone()
@@ -1979,7 +1979,7 @@ def remove_project_member(pid:str,member_id:str,authorization:str=Header(None)):
             """,(stamp,stamp,pid,*owned_agent_ids)).rowcount
             revoked_agent_bindings=c.execute(f"""
                 UPDATE agent_project_bindings
-                SET status='REVOKED',updated_at=?
+                SET status='DISABLED',updated_at=?
                 WHERE project_id=? AND agent_id IN ({placeholders}) AND status='ACTIVE'
             """,(stamp,pid,*owned_agent_ids)).rowcount
         else:
@@ -4667,7 +4667,7 @@ def respond_task_delegation(did:str,b:dict,authorization:str=Header(None)):
             return JSONResponse(status_code=410,content={'detail':'Delegation offer has expired','status':'EXPIRED'})
         if decision=='ACCEPT':
             c.execute('INSERT INTO assignments(task_id,member_id) VALUES(?,?)',(row['task_id'],a['id']))
-            c.execute('INSERT INTO project_members(project_id,member_id,role,joined_at) VALUES(?,?,?,?)',(row['project_id'],a['id'],'member',now()))
+            c.execute('INSERT INTO project_members(project_id,member_id,role,joined_at) VALUES(?,?,?,?) ON CONFLICT(project_id,member_id) DO NOTHING',(row['project_id'],a['id'],'member',now()))
             status='ACCEPTED'
         else: status='REJECTED'
         stamp=now()
@@ -4734,7 +4734,7 @@ def dispatch_collaboration_grant_reminders(authorization:str=Header(None)):
         rows=c.execute("""SELECT g.id grant_id,g.tenant_id,g.project_id,g.task_id,g.agent_id,
                     g.owner_member_id,g.expires_at,a.name agent_name,t.title task_title,
                     s.status session_status,p.status project_status,t.status task_status,
-                    COALESCE(np.collaboration_expiry_reminders,1) expiry_reminders_enabled,
+                    COALESCE(np.collaboration_expiry_reminders,TRUE) expiry_reminders_enabled,
                     COALESCE(np.reminder_days_json,'[7,3,1]') reminder_days_json
              FROM agent_collaboration_grants g
              JOIN agents a ON a.id=g.agent_id AND a.owner_member_id=g.owner_member_id AND a.status='ACTIVE'
