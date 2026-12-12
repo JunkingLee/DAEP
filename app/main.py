@@ -201,7 +201,7 @@ class _PGConn:
             args=(table,)
         elif stripped.upper().startswith('PRAGMA INDEX_LIST('):
             table=stripped[len('PRAGMA INDEX_LIST('):].split(')',1)[0].strip().strip("'\\\"")
-            sql="SELECT indexname AS name, 0 AS seq, CASE WHEN indisunique THEN 1 ELSE 0 END AS "unique", 'c' AS origin, 0 AS partial " \
+            sql="SELECT 0 AS seq, indexname AS name, CASE WHEN indisunique THEN 1 ELSE 0 END AS unique_flag, 'c' AS origin, 0 AS partial " \
                 "FROM pg_indexes i JOIN pg_class c ON c.relname=i.indexname JOIN pg_index x ON x.indexrelid=c.oid " \
                 "WHERE i.schemaname='public' AND i.tablename=%s ORDER BY i.indexname"
             args=(table,)
