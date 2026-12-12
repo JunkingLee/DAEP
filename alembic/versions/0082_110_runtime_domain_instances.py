@@ -100,6 +100,7 @@ def upgrade():
         ("workflow_agent_artifact_reviews", "daep_workflow_agent_artifact_reviews_tenant"),
     ):
         _secure_runtime_table(table, policy)
+        op.execute(f"ALTER TABLE public.{table} OWNER TO daep_schema_owner")
     op.execute("REVOKE daep_schema_owner FROM CURRENT_USER")
 
 
