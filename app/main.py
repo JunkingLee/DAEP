@@ -155,6 +155,8 @@ class _PGRow(dict):
         if isinstance(other, tuple):
             return tuple(self.values()) == other
         return super().__eq__(other)
+    def __iter__(self):
+        return iter(self.values())
 
 class _PGNoopCursor:
     rowcount = 0
