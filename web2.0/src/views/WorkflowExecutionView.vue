@@ -1170,6 +1170,17 @@ async function completeRuntimeHumanStep(execution:any){
     showToast('Human Step 已完成','success'); await openRun(runs.value.find(item=>item.id===selected.value?.id)||selected.value as any);
   }catch(e){showToast(e instanceof Error?e.message:'Human Step 完成失败','error');}
 }
+async function interveneRuntimeStep(step:any, action:'pause'|'resume'){
+  if(!projectId.value||!selected.value)return;
+  const reason=action==='pause'?window.prompt('请输入暂停原因：','人工介入')||'':'';
+  if(action==='pause'&&!reason)return;
+  const note=action==='resume'?window.prompt('请输入恢复说明：','处理完成，恢复执行')||'':'';
+  try{
+    await api('/api/v1/projects/'+projectId.value+'/workflow-runs/'+selected.value.id+'/steps/'+step.id+'/'+action,{method:'POST',body:JSON.stringify(action==='pause'?{reason,idempotency_key:'web2-intervention-pause-'+step.id+'-'+Date.now()}:{resolution_note:note,idempotency_key:'web2-intervention-resume-'+step.id+'-'+Date.now()})});
+    showToast(action==='pause'?'Step 已暂停':'Step 已恢复','success');
+    await openRun(selected.value as any);
+  }catch(e){showToast(e instanceof Error?e.message:'操作失败','error');}
+}
 async function selectRuntimeBranch(step:any,target:string){
   if(!projectId.value||!selected.value)return;
   try{await api('/api/v1/projects/'+projectId.value+'/workflow-runs/'+selected.value.id+'/steps/'+step.id+'/branch-selection',{method:'POST',body:JSON.stringify({selected_next_key:target,comment:'Web2.0 Execution Center branch selection',idempotency_key:'web2-branch-'+step.id+'-'+target})});
@@ -1863,6 +1874,10 @@ onMounted(async()=>{
                   <div v-for="step in executionCenter.steps" :key="'step-detail-'+step.id" class="rounded border border-light-outline-variant p-2">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <div><p class="text-[11px] font-semibold">{{step.definition.name||step.step_key}}</p><p class="text-[10px] text-light-on-surface-variant">{{step.status}} · attempt {{step.attempt_no}}</p></div>
+                      <div v-if="step.status==='READY'||step.status==='RUNNING'||step.status==='PAUSED'" class="flex flex-wrap gap-1">
+                        <button v-if="step.status!=='PAUSED'" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="interveneRuntimeStep(step,'pause')">暂停介入</button>
+                        <button v-else class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="interveneRuntimeStep(step,'resume')">恢复执行</button>
+                      </div>
                       <div v-if="step.status==='COMPLETED' && Array.isArray(step.definition.next_keys) && step.definition.next_keys.length>1" class="flex flex-wrap gap-1">
                         <span class="text-[10px] text-light-on-surface-variant self-center">选择分支：</span>
                         <button v-for="target in step.definition.next_keys" :key="'branch-'+step.id+'-'+target" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="selectRuntimeBranch(step,target)">{{target}}</button>
