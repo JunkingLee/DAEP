@@ -468,3 +468,25 @@ Supported runtime actions:
 All actions continue through the Runtime Service/API boundary. The Web UI does not mutate runtime tables directly and does not infer a next step.
 
 Agent Review remains a human responsibility. Gate rejection requires a reason and follows the configured rejected path. No fixed SDLC stage or default approver is introduced.
+
+
+## Branch / Loop Runtime Boundary
+
+Multi-branch continuation is now explicit:
+
+- A Step with multiple configured `next_keys` does not auto-select a target.
+- Runtime returns `branch_selection_required`.
+- An authorized project member selects one configured target through the Runtime API.
+- The selected target is validated against the immutable Workflow Run snapshot.
+- The selection is recorded as a Run Event and activates only that configured Step.
+
+This keeps branching as Workflow configuration rather than a hardcoded SDLC rule.
+
+Rework remains distinct from branch selection:
+
+- Branch selection chooses one normal configured outgoing path.
+- Gate rejection creates a new Step Instance with `rework_of_step_instance_id`.
+- Agent execution retry stays within the same Step Instance.
+- Workflow Run restart remains Run-level lineage.
+
+The Execution Center now exposes configured multi-branch candidates and performs selection through the Runtime API.
