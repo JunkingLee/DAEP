@@ -115,6 +115,8 @@ def decide_gate(c, *, tenant_id: str, gate_instance_id: str, decision: str,
     """Record one idempotent Gate Decision and atomically resolve the Gate."""
     if decision not in GATE_TERMINAL:
         raise ValueError("unsupported Gate decision")
+    if decision == "REJECTED" and not (comment or "").strip():
+        raise ValueError("rejected Gate decisions require a comment")
     existing = c.execute(
         """SELECT * FROM workflow_gate_decisions
            WHERE tenant_id=? AND idempotency_key=?""",
