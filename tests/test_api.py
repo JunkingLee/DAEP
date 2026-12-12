@@ -84,7 +84,7 @@ def test_agent_collaboration_proposal_full_lifecycle_and_human_decision_boundary
                            headers=agent_headers)
     assert withdraw.status_code == 409
 
-    with sqlite3.connect(os.environ['DAEP_DB_PATH']) as db:
+    with main_module.conn() as db:
         row = db.execute(
             "SELECT status,decided_by_member_id,decision_note FROM agent_collaboration_proposals WHERE id=?",
             (proposal_id,)).fetchone()
@@ -155,7 +155,7 @@ def setup_project_task():
     p=client.post('/api/v1/projects',headers=ADMIN,json={'name':'Demo'}); assert p.status_code==200; pid=p.json()['id']
     m=client.post('/api/v1/members',headers=ADMIN,json={'name':'Developer'}); assert m.status_code==200
     mid,token=m.json()['id'],m.json()['token']
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     stored=db.execute('SELECT token FROM members WHERE id=?',(mid,)).fetchone()[0]
     db.close()
     assert stored==hashlib.sha256(token.encode()).hexdigest() and stored!=token
@@ -865,7 +865,7 @@ def test_rc26_stage9_expired_outbox_lease_reclaims_and_rejects_stale_worker():
     old_token=item['lease_token']
 
     # Simulate process death after claim: the lease expires without completion.
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute("UPDATE outbox SET lease_until='2000-01-01T00:00:00+00:00' WHERE id=?",(item['id'],))
     db.commit();db.close()
 
@@ -905,7 +905,7 @@ def test_websocket_rejects_member_with_disabled_password_status():
     assert disabled.status_code==200, disabled.text
     # Simulate a legacy/inconsistent row where a stale token remains ACTIVE
     # after password deactivation; password_status must independently deny it.
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute("UPDATE members SET token_status='ACTIVE' WHERE id=?",(member_id,))
     db.commit(); db.close()
     try:
@@ -1005,13 +1005,13 @@ def test_outbox_and_audit_events_use_resource_tenant():
     task=client.post('/api/v1/tasks',headers=mh,json={'requirement_id':req['id'],'title':'Tenant Task','assignee_member_ids':[member['id']]}).json()
     sent=client.post('/api/v1/messages',headers=ADMIN,json={'recipient_member_id':member['id'],'project_id':project['id'],'task_id':task['id'],'title':'Tenant dispatch','content':'hello'})
     assert sent.status_code == 200
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     outbox_tenant=db.execute("SELECT tenant_id FROM outbox WHERE json_extract(payload,'$.message_id')=?",(sent.json()['id'],)).fetchone()[0]
     assert outbox_tenant == tenant
     db.close()
     revoke=client.post(f"/api/v1/members/{member['id']}/revoke-token",headers=ADMIN)
     assert revoke.status_code == 200
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     audit=db.execute("SELECT tenant_id FROM events WHERE event_type='member.token.revoked' ORDER BY created_at DESC LIMIT 1").fetchone()[0]
     db.close()
     assert audit == tenant
@@ -1039,13 +1039,13 @@ def test_legacy_cross_tenant_links_are_not_exposed_by_reads():
     req=client.post('/api/v1/requirements',headers=ha,json={'project_id':project['id'],'title':'A requirement'}).json()
     task=client.post('/api/v1/tasks',headers=ha,json={'requirement_id':req['id'],'title':'A task'}).json()
     # Simulate a bad legacy row written before strict tenant checks existed.
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute('INSERT INTO assignments(task_id,member_id) VALUES(?,?)',(task['id'],member_b['id']))
     db.execute('INSERT INTO project_members(project_id,member_id,role,joined_at) VALUES(?,?,?,?)',(project['id'],member_b['id'],'member','2026-01-01T00:00:00+00:00'))
     db.commit(); db.close()
     from app.main import init
     init()  # Startup migration must quarantine the invalid legacy grants.
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     assert db.execute('SELECT 1 FROM assignments WHERE task_id=? AND member_id=?',(task['id'],member_b['id'])).fetchone() is None
     assert db.execute('SELECT 1 FROM project_members WHERE project_id=? AND member_id=?',(project['id'],member_b['id'])).fetchone() is None
     db.close()
@@ -1059,7 +1059,7 @@ def test_schema_migration_ledger_is_idempotent():
     import app.main as module
     module.init()
     module.init()
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     versions={row[0] for row in db.execute('SELECT version FROM schema_migrations')}
     db.close()
     assert {'0005-rc5-baseline','0006-tenant-indexes-oidc-state','0007-platform-admin-boundary'} <= versions
@@ -1078,7 +1078,7 @@ def test_tenant_member_cannot_escalate_to_platform_admin():
 
 def test_rc5_secondary_admin_accounts_are_demoted_on_upgrade():
     legacy_raw='legacy-secondary-admin-token-with-32chars'
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute('INSERT INTO members(id,name,role,token,created_at,tenant_id,token_status) VALUES(?,?,?,?,?,?,?)',
                ('legacy-admin','Legacy secondary admin','admin',hashlib.sha256(legacy_raw.encode()).hexdigest(),'2026-01-01T00:00:00+00:00','tenant-default','ACTIVE'))
     db.commit(); db.close()
@@ -1087,7 +1087,7 @@ def test_rc5_secondary_admin_accounts_are_demoted_on_upgrade():
     headers={'Authorization':f'Bearer {legacy_raw}'}
     assert client.get('/api/v1/me',headers=headers).status_code==200
     assert client.get('/api/v1/tenants',headers=headers).status_code==403
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     role=db.execute("SELECT role FROM members WHERE id='legacy-admin'").fetchone()[0]
     db.close()
     assert role=='manager'
@@ -1213,7 +1213,7 @@ def test_dead_letter_operator_replay_is_audited_and_admin_only():
     _,mid,_,tid=setup_project_task()
     sent=client.post('/api/v1/messages',headers=ADMIN,json={'recipient_member_id':mid,'task_id':tid,'title':'Dead letter','content':'recover me'})
     assert sent.status_code==200
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     outbox_id=db.execute("SELECT id FROM outbox WHERE json_extract(payload,'$.message_id')=?",(sent.json()['id'],)).fetchone()[0]
     db.execute("UPDATE outbox SET status='DEAD',attempts=8,last_error='gateway unavailable' WHERE id=?",(outbox_id,))
     db.commit(); db.close()
@@ -1226,7 +1226,7 @@ def test_dead_letter_operator_replay_is_audited_and_admin_only():
     assert missing_reason.status_code==422
     replay=client.post(f'/api/v1/admin/outbox/{outbox_id}/replay',headers=ADMIN,json={'reason':'Broker credentials rotated'})
     assert replay.status_code==200 and replay.json()['status']=='PENDING'
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     row=db.execute("SELECT status,attempts,lease_token,last_error FROM outbox WHERE id=?",(outbox_id,)).fetchone()
     audit=db.execute("SELECT payload FROM events WHERE event_type='outbox.dead.replayed' ORDER BY created_at DESC LIMIT 1").fetchone()
     db.close()
@@ -1458,7 +1458,7 @@ def test_rc17_stalled_work_package_requires_manager_reassignment_and_notifies_ne
     assert grant.status_code==200,grant.text
     assert client.post(f"/api/v1/agent-assignments/{grant.json()['id']}/accept",
         headers=identity_agent_h).status_code==200
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute("UPDATE tasks SET updated_at='2000-01-01T00:00:00+00:00' WHERE id=?",(child,))
     db.commit(); db.close()
     premature=client.post(f'/api/v1/work-packages/{package_id}/reassign',headers=ADMIN,json={
@@ -1508,7 +1508,7 @@ def test_rc17_stalled_work_package_requires_manager_reassignment_and_notifies_ne
     assert stale_owner.status_code==403,stale_owner.text
     assert client.post(f'/api/v1/tasks/{child}/progress',headers=identity_agent_h,json={
         'progress':50,'note':'Old Agent after human takeover'}).status_code==403
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     assert db.execute('SELECT status FROM agent_task_assignments WHERE id=?',
         (grant.json()['id'],)).fetchone()[0]=='REVOKED'
     assert db.execute("SELECT 1 FROM events WHERE event_type='task.agent_assignment_revoked' AND payload LIKE ?",
@@ -1620,7 +1620,7 @@ def test_rc26_stage4_work_package_review_reject_and_approve_gate():
 
 def test_rc26_stage5_coordination_center_collects_unclaimed_reviews_and_exceptions():
     pid,member_id,token,parent_id=setup_project_task()
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     req_id=db.execute('SELECT requirement_id FROM tasks WHERE id=?',(parent_id,)).fetchone()[0]
     db.close()
     unclaimed=client.post('/api/v1/tasks',headers=ADMIN,json={'requirement_id':req_id,'title':'Unclaimed follow-up','assignee_member_ids':[]})
@@ -1629,7 +1629,7 @@ def test_rc26_stage5_coordination_center_collects_unclaimed_reviews_and_exceptio
     assert client.post(f'/api/v1/projects/{pid}/agents/register',headers=mh,json={'agent_name':'coord-agent','protocols':['mcp'],'status':'AVAILABLE'}).status_code==200
     package=client.post(f'/api/v1/tasks/{parent_id}/work-packages',headers=ADMIN,json={'title':'Stalled coordination package','assignee_member_id':member_id,'agent_name':'coord-agent'})
     assert package.status_code==200
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute("UPDATE task_work_packages SET needs_attention=1,risk_state='STALLED',stall_reason='coordination test' WHERE id=?",(package.json()['id'],))
     db.commit();db.close()
     report=client.get(f'/api/v1/projects/{pid}/coordination',headers=ADMIN)
@@ -1644,7 +1644,7 @@ def test_rc26_stage5_coordination_center_collects_unclaimed_reviews_and_exceptio
 
 def test_rc19_project_health_detects_sla_overdue_and_dependency_blockers():
     pid,member_id,token,parent_id=setup_project_task()
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     req_id=db.execute('SELECT requirement_id FROM tasks WHERE id=?',(parent_id,)).fetchone()[0]
     db.close()
     dep=client.post('/api/v1/tasks',headers=ADMIN,json={'requirement_id':req_id,'title':'External prerequisite','assignee_member_ids':[member_id]})
@@ -1654,7 +1654,7 @@ def test_rc19_project_health_detects_sla_overdue_and_dependency_blockers():
     overdue=client.post(f'/api/v1/tasks/{parent_id}/work-packages',headers=ADMIN,json={'title':'SLA package','assignee_member_id':member_id,'agent_name':'health-agent','sla_seconds':300})
     blocked=client.post(f'/api/v1/tasks/{parent_id}/work-packages',headers=ADMIN,json={'title':'Dependent package','assignee_member_id':member_id,'agent_name':'health-agent','dependencies':[dep.json()['id']]})
     assert overdue.status_code==200 and blocked.status_code==200
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute("UPDATE task_work_packages SET sla_due_at='2000-01-01T00:00:00+00:00' WHERE id=?",(overdue.json()['id'],))
     db.commit();db.close()
     scan=client.post(f'/api/v1/projects/{pid}/work-packages/scan-health',headers=ADMIN)
@@ -1674,7 +1674,7 @@ def test_rc20_role_change_requires_independent_owner_approval_and_audit_export()
     owner=client.post('/api/v1/members',headers=ADMIN,json={'name':'Second project owner'}).json()
     assert client.post(f'/api/v1/projects/{pid}/members',headers=ADMIN,json={'member_id':owner['id'],'role':'member'}).status_code==200
     # Promote second member to owner only in the test fixture to exercise independent approval authority.
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute("UPDATE project_members SET role='owner' WHERE project_id=? AND member_id=?",(pid,owner['id']))
     db.commit();db.close()
     req=client.post(f'/api/v1/projects/{pid}/role-change-requests',headers=ADMIN,json={'member_id':member_id,'new_role':'manager','reason':'Needs manager permissions'})
@@ -1721,7 +1721,7 @@ def test_rc20_role_change_requires_independent_owner_approval_and_audit_export()
 
 def test_rc25_dependency_updates_enforce_project_scope_and_prevent_cycles():
     pid, member_id, member_token, first_id = setup_project_task()
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     req_id=db.execute('SELECT requirement_id FROM tasks WHERE id=?',(first_id,)).fetchone()[0]
     db.close()
     second=client.post('/api/v1/tasks',headers=ADMIN,json={'requirement_id':req_id,'title':'Second task','dependencies':[first_id]})
@@ -1750,7 +1750,7 @@ def test_rc25_dependency_updates_enforce_project_scope_and_prevent_cycles():
 
     saved=client.put(f'/api/v1/tasks/{first_id}/dependencies',headers=ADMIN,json={'dependencies':[]})
     assert saved.status_code==200 and saved.json()['dependencies']==[]
-    with sqlite3.connect(os.environ['DAEP_DB_PATH']) as db:
+    with main_module.conn() as db:
         event_row=db.execute("SELECT COUNT(*) FROM events WHERE task_id=? AND event_type='task.dependencies.updated'",(first_id,)).fetchone()
     assert event_row[0]==1
 
@@ -1867,7 +1867,7 @@ def test_rc26_stage7_requirement_acceptance_requires_all_criteria_tasks_and_arti
     assert report['ready_for_acceptance'] is False and report['task_count']==1
     incomplete=client.post(f"/api/v1/requirements/{req['id']}/acceptance",headers=ADMIN,json={'decision':'APPROVE','verified_criteria':[0,1]})
     assert incomplete.status_code==409
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute("UPDATE tasks SET status='DONE',progress=100 WHERE id=?",(task['id'],))
     db.execute("INSERT INTO artifacts(id,task_id,artifact_type,uri,commit_sha,metadata,created_at,tenant_id) VALUES(?,?,?,?,?,?,?,?)",
         ('art_acceptance',task['id'],'TEST_REPORT','https://example.invalid/report',None,'{}','2026-01-01T00:00:00+00:00','tenant-default'))
@@ -2286,7 +2286,7 @@ def test_rc26_stage13_concurrent_delegation_decisions_emit_one_terminal_event():
               and json.loads(e['payload']).get('delegation_id')==delegation_id]
     assert len(matching)==1
 
-    with sqlite3.connect(os.environ['DAEP_DB_PATH']) as db:
+    with main_module.conn() as db:
         row=db.execute('SELECT status FROM task_delegations WHERE id=?',(delegation_id,)).fetchone()
         assert row[0] == successful[0]['status']
 
@@ -2317,7 +2317,7 @@ def test_rc26_stage13_concurrent_delegation_expiry_does_not_duplicate_audit():
     assert offered.status_code==200
     delegation_id=offered.json()['id']
 
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute("UPDATE task_delegations SET expires_at='2000-01-01T00:00:00+00:00' WHERE id=?",(delegation_id,))
     db.commit();db.close()
 
@@ -2377,7 +2377,7 @@ def test_rc26_stage14_concurrent_message_ack_is_single_event_and_keeps_task_cont
     assert len(matching)==1
     assert matching[0]['task_id']==task_id
 
-    with sqlite3.connect(os.environ['DAEP_DB_PATH']) as db:
+    with main_module.conn() as db:
         row=db.execute('SELECT status,task_id FROM messages WHERE id=?',(mid,)).fetchone()
         assert row==('ACKNOWLEDGED',task_id)
 
@@ -2388,7 +2388,7 @@ def test_rc26_stage15_message_outbox_integrity_reconciliation_is_read_only():
     sent=client.post('/api/v1/messages',headers=ADMIN,json={
         'recipient_member_id':member_id,'task_id':task_id,'title':'Integrity','content':'payload'})
     assert sent.status_code==200
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     original=db.execute("SELECT tenant_id FROM messages WHERE id=?",(sent.json()['id'],)).fetchone()[0]
     # Inject duplicate and orphan dispatch records to exercise reconciliation findings.
     duplicate_id='obx_stage15_duplicate'
@@ -2406,7 +2406,7 @@ def test_rc26_stage15_message_outbox_integrity_reconciliation_is_read_only():
     assert duplicate_id in body['issues']['duplicate_outbox_by_message'][sent.json()['id']]
     assert 'obx_stage15_orphan' in body['issues']['orphaned_outbox']
     # The diagnostic endpoint must not mutate either source table.
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     assert db.execute("SELECT COUNT(*) FROM outbox WHERE id IN (?,?)",(duplicate_id,'obx_stage15_orphan')).fetchone()[0]==2
     db.close()
     outsider=client.post('/api/v1/members',headers=ADMIN,json={'name':'Integrity outsider'}).json()
@@ -2425,7 +2425,7 @@ def test_rc26_stage16_admin_restores_only_missing_message_outbox_once():
         'message_type':'COLLABORATION','title':'Stage16 recovery','content':'recover payload'})
     assert sent.status_code==200,sent.text
     mid=sent.json()['id']
-    with sqlite3.connect(os.environ['DAEP_DB_PATH']) as db:
+    with main_module.conn() as db:
         db.execute("DELETE FROM outbox WHERE event_type='message.created' AND json_extract(payload,'$.message_id')=?",(mid,))
     denied_member=client.post('/api/v1/members',headers=ADMIN,json={'name':'Stage16 Non Admin'}).json()
     denied=client.post(f'/api/v1/admin/messages/{mid}/restore-outbox',
@@ -2441,7 +2441,7 @@ def test_rc26_stage16_admin_restores_only_missing_message_outbox_once():
     repeated=client.post(f'/api/v1/admin/messages/{mid}/restore-outbox',headers=ADMIN,
                          json={'reason':'Retry should be refused'})
     assert repeated.status_code==409
-    with sqlite3.connect(os.environ['DAEP_DB_PATH']) as db:
+    with main_module.conn() as db:
         rows=db.execute("SELECT id,status,payload,tenant_id FROM outbox WHERE event_type='message.created' AND json_extract(payload,'$.message_id')=?",(mid,)).fetchall()
         assert len(rows)==1
         assert rows[0][0]==body['outbox_id'] and rows[0][1]=='PENDING'
@@ -2467,7 +2467,7 @@ def test_rc26_stage17_message_delivery_overview_separates_dispatch_and_ack():
             'message_type':'COLLABORATION','title':label,'content':'private body'})
         assert response.status_code==200,response.text
         mids.append(response.json()['id'])
-    with sqlite3.connect(os.environ['DAEP_DB_PATH']) as db:
+    with main_module.conn() as db:
         for mid,status in zip(mids,('PENDING','SENT','DEAD')):
             db.execute("UPDATE outbox SET status=?,attempts=CASE WHEN ?='DEAD' THEN 8 ELSE attempts END,last_error=CASE WHEN ?='DEAD' THEN 'broker unavailable' ELSE NULL END,sent_at=CASE WHEN ?='SENT' THEN '2026-11-19T00:00:00+00:00' ELSE NULL END WHERE event_type='message.created' AND json_extract(payload,'$.message_id')=?",
                        (status,status,status,status,mid))
@@ -2510,7 +2510,7 @@ def test_rc26_stage18_project_message_delivery_sla_and_incident_review():
             'message_type':'COLLABORATION','title':label,'content':'not exposed'})
         assert response.status_code==200,response.text
         mids.append(response.json()['id'])
-    with sqlite3.connect(os.environ['DAEP_DB_PATH']) as db:
+    with main_module.conn() as db:
         db.execute("UPDATE outbox SET status='DEAD',attempts=8,last_error='broker failed' WHERE event_type='message.created' AND json_extract(payload,'$.message_id')=?",(mids[0],))
         db.execute("UPDATE outbox SET status='SENT',sent_at='2020-01-01T00:00:00+00:00' WHERE event_type='message.created' AND json_extract(payload,'$.message_id')=?",(mids[1],))
         db.execute("UPDATE outbox SET status='SENT',sent_at=? WHERE event_type='message.created' AND json_extract(payload,'$.message_id')=?",(datetime.now(timezone.utc).isoformat(),mids[2]))
@@ -2536,7 +2536,7 @@ def test_rc26_stage18_project_message_delivery_sla_and_incident_review():
     reviewed=client.post(f'/api/v1/projects/{pid}/message-delivery-incidents/{mids[0]}/review',
         headers=ADMIN,json={'disposition':'INVESTIGATING','comment':'Investigating broker failure'})
     assert reviewed.status_code==200,reviewed.text
-    with sqlite3.connect(os.environ['DAEP_DB_PATH']) as db:
+    with main_module.conn() as db:
         events=db.execute("SELECT event_type,payload FROM events WHERE event_type='message.delivery.incident.reviewed'").fetchall()
     assert any(json.loads(payload).get('message_id')==mids[0] for _,payload in events)
 
@@ -2552,7 +2552,7 @@ def test_rc26_stage19_project_governance_includes_message_reliability_and_review
         'message_type':'COLLABORATION','title':'governance integration','content':'private'} )
     assert created.status_code==200,created.text
     mid=created.json()['id']
-    with sqlite3.connect(os.environ['DAEP_DB_PATH']) as db:
+    with main_module.conn() as db:
         db.execute("UPDATE outbox SET status='DEAD',attempts=5,last_error='integration test' WHERE event_type='message.created' AND json_extract(payload,'$.message_id')=?",(mid,))
     before=client.get(f'/api/v1/projects/{pid}/governance',headers=ADMIN)
     assert before.status_code==200,before.text
@@ -2633,7 +2633,7 @@ def test_rc26_workflow_and_gate_configuration_is_project_scoped_and_system_gates
     other_gates = client.get(f"/api/v1/projects/{other['id']}/gates", headers=ADMIN)
     assert other_gates.status_code == 200
     assert 'SECURITY_REVIEW' not in other_gates.json()['gates']
-    with sqlite3.connect(os.environ['DAEP_DB_PATH']) as db:
+    with main_module.conn() as db:
         types=[x[0] for x in db.execute("SELECT event_type FROM events WHERE event_type IN ('project.workflow.updated','project.gate.updated')").fetchall()]
     assert 'project.workflow.updated' in types
     assert 'project.gate.updated' in types
@@ -3018,7 +3018,7 @@ def test_rc33_release_decision_is_manager_scoped_and_project_bound():
     assert report.json()['ready_for_acceptance'] is False
 
     # Finish the task with delivery evidence, then acceptance becomes eligible.
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute("UPDATE tasks SET status='DONE',progress=100 WHERE id=?",(tid,))
     db.execute(
         "INSERT INTO artifacts(id,task_id,artifact_type,uri,commit_sha,metadata,created_at,tenant_id) "
@@ -3104,7 +3104,7 @@ def test_rc34_project_closure_blocks_incomplete_delivery_and_freezes_writes():
     assert task.status_code==200,task.text
     tid=task.json()['id']
 
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute("UPDATE tasks SET status='DONE',progress=100 WHERE id=?",(tid,))
     db.execute(
         "INSERT INTO artifacts(id,task_id,artifact_type,uri,commit_sha,metadata,created_at,tenant_id) "
@@ -3165,7 +3165,7 @@ def test_rc34_closure_rejects_pending_delegations_and_exceptions():
     tid=task.json()['id']
 
     # Simulate an active exception and pending delegation left by an interrupted runtime.
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute("UPDATE tasks SET status='DONE',progress=100 WHERE id=?",(tid,))
     db.execute("INSERT INTO task_work_packages(id,parent_task_id,child_task_id,project_id,tenant_id,assignee_member_id,agent_name,status,created_at,updated_at,needs_attention,stall_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
         ('wp_rc34',tid,tid,pid,'tenant-default',manager['id'],'closure-agent','ACTIVE',
@@ -3188,7 +3188,7 @@ def test_rc35_closed_project_freezes_platform_admin_task_mutations_and_allows_re
     task=client.post('/api/v1/tasks',headers=ADMIN,json={
         'requirement_id':req['id'],'title':'RC35 lifecycle task'}).json()
     tid=task['id']
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute("UPDATE tasks SET status='DONE',progress=100 WHERE id=?",(tid,))
     db.execute("UPDATE requirements SET status='ACCEPTED' WHERE id=?",(req['id'],))
     db.commit(); db.close()
@@ -3211,7 +3211,7 @@ def test_rc35_closed_project_blocks_cross_tenant_member_reads():
     mh={'Authorization':'Bearer '+manager['token']}
     assert client.post(f'/api/v1/projects/{pid}/members',headers=ADMIN,json={
         'member_id':manager['id'],'role':'manager'}).status_code==200
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute("UPDATE projects SET tenant_id='tenant-other' WHERE id=?",(pid,))
     db.commit(); db.close()
     assert client.get(f'/api/v1/projects/{pid}/members',headers=mh).status_code==403
@@ -3236,7 +3236,7 @@ def test_rc35_closure_blocks_real_pending_delegation():
         'requirement_id':req['id'],'title':'RC35 delegation task',
         'assignee_member_ids':[manager['id']]}).json()
     tid=task['id']
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute("UPDATE tasks SET status='DONE',progress=100 WHERE id=?",(tid,))
     db.execute("UPDATE requirements SET status='ACCEPTED' WHERE id=?",(req['id'],))
     db.commit(); db.close()
@@ -3563,7 +3563,7 @@ def test_rc41_member_credentials_never_revive_after_disable_enable_or_disabled_r
     replacement_headers={'Authorization':'Bearer '+replacement_login.json()['access_token']}
     assert client.get('/api/v1/me',headers=replacement_headers).status_code==200
 
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     audit_types={row[0] for row in db.execute(
         "SELECT event_type FROM events WHERE payload LIKE ?",
         ('%'+member_id+'%',)).fetchall()}
@@ -3606,7 +3606,7 @@ def test_rc41_project_member_removal_cleans_assignments_and_preserves_owner_guar
     assert owner_removal.status_code==403,owner_removal.text
 
     # Seed all project-scoped collaboration records owned by this member.
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.row_factory=sqlite3.Row
     tenant_id=db.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()['tenant_id']
     requirement_id=db.execute('SELECT requirement_id FROM tasks WHERE id=?',(task_id,)).fetchone()['requirement_id']
@@ -3653,7 +3653,7 @@ def test_rc41_project_member_removal_cleans_assignments_and_preserves_owner_guar
     last_owner=client.delete(f'/api/v1/projects/{pid}/members/{owner_id}',headers=ADMIN)
     assert last_owner.status_code==409,last_owner.text
 
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     assert db.execute('SELECT status FROM task_work_packages WHERE id=?',(package_id,)).fetchone()[0]=='CANCELLED'
     assert db.execute('SELECT status FROM agent_project_bindings WHERE project_id=? AND agent_id=?',(pid,agent_id)).fetchone()[0]=='REVOKED'
     assert db.execute('SELECT status FROM agent_task_assignments WHERE id=?',(assignment_id,)).fetchone()[0]=='REVOKED'
@@ -3803,7 +3803,7 @@ def test_agent_assignment_heartbeat_and_stale_recovery():
 
     # Simulate an Agent that stopped heartbeating. Recovery is an explicit
     # manager action and preserves the old assignment as an auditable record.
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.execute("UPDATE agent_task_assignments SET updated_at='2000-01-01T00:00:00+00:00' WHERE id=?",(assignment_id,))
     db.commit(); db.close()
     recovered=client.post(f'/api/v1/agent-assignments/{assignment_id}/recover',headers=ADMIN,json={
@@ -4241,7 +4241,7 @@ def test_quality_failure_creates_and_escalates_project_risk_once_per_occurrence(
     assert len(first_body['quality_risks'])==1
     assert first_body['quality_risks'][0]['severity']=='LOW'
 
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     db.row_factory=sqlite3.Row
     risks=db.execute('SELECT * FROM project_risk_events WHERE project_id=?',(pid,)).fetchall()
     assert len(risks)==1
@@ -4258,7 +4258,7 @@ def test_quality_failure_creates_and_escalates_project_risk_once_per_occurrence(
     assert third.status_code==200,third.text
     assert third.json()['quality_risks'][0]['severity']=='HIGH'
 
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     risk=db.execute('SELECT occurrence_count,severity FROM project_risk_events WHERE project_id=?',(pid,)).fetchone()
     assert tuple(risk)==(3,'HIGH')
     assert db.execute('SELECT COUNT(*) FROM project_risk_events WHERE project_id=?',(pid,)).fetchone()[0]==1
@@ -4276,7 +4276,7 @@ def test_quality_dashboard_reads_do_not_create_additional_risk_occurrences():
     for _ in range(2):
         dashboard=client.get(f'/api/v1/projects/{pid}/quality-dashboard?days=7',headers=headers)
         assert dashboard.status_code==200,dashboard.text
-    db=sqlite3.connect(os.environ['DAEP_DB_PATH'])
+    db=main_module.conn()
     assert db.execute('SELECT COUNT(*) FROM project_risk_events WHERE project_id=?',(pid,)).fetchone()[0]==1
     assert db.execute('SELECT COUNT(*) FROM project_risk_occurrences WHERE project_id=?',(pid,)).fetchone()[0]==1
     db.close()
@@ -5297,7 +5297,7 @@ def test_collaboration_grant_owner_revoke_invalidates_all_agent_access_and_is_au
     after = client.get(f"/api/v1/tasks/{task_id}/collaboration-grants", headers=owner_headers).json()
     revoked_item = next(x for x in after["items"] if x["id"] == grant_id)
     assert revoked_item["effective_status"] == "REVOKED" and revoked_item["revoked_at"]
-    with sqlite3.connect(os.environ["DAEP_DB_PATH"]) as db:
+    with main_module.conn() as db:
         events = db.execute("SELECT event_type,payload FROM events WHERE event_type=?", ("agent.collaboration_grant.revoked",)).fetchall()
     assert any(json.loads(payload).get("grant_id") == grant_id and
         json.loads(payload).get("reason") == "Owner withdrew authorization" for _, payload in events)
@@ -6248,7 +6248,7 @@ def test_regular_member_can_create_project_and_become_owner():
     assert any(item['id'] == body['id'] and item['project_role'] == 'owner'
                for item in members.json())
 
-    with sqlite3.connect(os.environ['DAEP_DB_PATH']) as db:
+    with main_module.conn() as db:
         event_row = db.execute(
             "SELECT event_type,actor_member_id FROM events WHERE event_type='project.created' "
             "AND json_extract(payload,'$.project_id')=?",
@@ -6681,7 +6681,7 @@ def test_custom_workflow_templates_are_versioned_scoped_and_safe_to_import_expor
     assert deleted.json()['deleted'] is True
     assert client.get(f'/api/v1/workflow-templates/{template_id}', headers=ADMIN).status_code == 404
 
-    with sqlite3.connect(os.environ['DAEP_DB_PATH']) as db:
+    with main_module.conn() as db:
         audit_types = {row[0] for row in db.execute(
             "SELECT event_type FROM events WHERE event_type LIKE 'workflow.template.%'")}
     assert {'workflow.template.created','workflow.template.updated','workflow.template.deleted'} <= audit_types
