@@ -389,7 +389,7 @@ def select_next_branch(c, *, tenant_id: str, workflow_run_id: str,
         raise ValueError("selected branch target is not in the Workflow Run snapshot")
     _append_run_event(
         c, run=run, event_type="BRANCH_SELECTED", actor_member_id=decided_by_member_id,
-        actor_type="MEMBER", comment="idempotency:"+idempotency_key+" "+(comment or ""),
+        actor_type="MEMBER", comment="idempotency:"+idempotency_key+" branch:"+target+" "+(comment or ""),
         stage=nodes[target], timestamp=timestamp,
     )
     next_step = _activate_next_step(
