@@ -156,8 +156,14 @@ def decide_gate(c, *, tenant_id: str, gate_instance_id: str, decision: str,
 def create_artifact_revision(c, *, tenant_id: str, artifact_id: str, execution_id: str,
                              step_instance_id: str | None, uri: str, commit_sha: str | None,
                              metadata: dict[str, Any], timestamp: str) -> dict[str, Any]:
+    artifact = c.execute(
+        "SELECT id FROM workflow_agent_execution_artifacts WHERE tenant_id=? AND id=? FOR UPDATE",
+        (tenant_id, artifact_id),
+    ).fetchone()
+    if not artifact:
+        raise LookupError("artifact not found")
     row = c.execute(
-        "SELECT COALESCE(MAX(revision_number),0) AS n FROM workflow_artifact_revisions WHERE tenant_id=? AND artifact_id=? FOR UPDATE",
+        "SELECT COALESCE(MAX(revision_number),0) AS n FROM workflow_artifact_revisions WHERE tenant_id=? AND artifact_id=?",
         (tenant_id, artifact_id),
     ).fetchone()
     revision_number = int(row["n"] or 0) + 1
