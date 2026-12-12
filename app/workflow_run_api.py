@@ -4,12 +4,17 @@ import json
 from app.workflow_run_store import workflow_snapshot_digest
 from fastapi import Header, HTTPException
 from pydantic import BaseModel, Field
-from app.workflow_runtime_service import create_human_execution, complete_human_execution, decide_gate, record_agent_artifact_review
+from app.workflow_runtime_service import create_human_execution, complete_human_execution, decide_gate, record_agent_artifact_review, select_next_branch
 from app.workflow_execution_center_read_model import build_workflow_execution_center
 
 
 class HumanStepExecutionIn(BaseModel):
     actor_member_id: str = Field(min_length=1, max_length=128)
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+class WorkflowBranchSelectionIn(BaseModel):
+    selected_next_key: str = Field(min_length=1, max_length=128)
+    comment: str = Field(default="", max_length=4000)
     idempotency_key: str = Field(min_length=1, max_length=200)
 
 class AgentArtifactReviewIn(BaseModel):
@@ -141,6 +146,26 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             except (LookupError, ValueError) as exc:
                 raise HTTPException(409, str(exc)) from exc
             return {"human_execution": result}
+
+    @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/steps/{step_instance_id}/branch-selection")
+    def select_workflow_branch(project_id: str, run_id: str, step_instance_id: str,
+                                body: WorkflowBranchSelectionIn,
+                                authorization: str = Header(None)):
+        with conn() as c:
+            current, tenant_id = project_context(c, project_id, authorization)
+            try:
+                result = select_next_branch(
+                    c, tenant_id=tenant_id, workflow_run_id=run_id,
+                    step_instance_id=step_instance_id, selected_next_key=body.selected_next_key,
+                    decided_by_member_id=current["id"], idempotency_key=body.idempotency_key,
+                    comment=body.comment.strip(), timestamp=now(),
+                )
+            except PermissionError as exc:
+                raise HTTPException(403, str(exc)) from exc
+            except (LookupError, ValueError) as exc:
+                raise HTTPException(409, str(exc)) from exc
+            return {"branch_selection": result}
+
 
     @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/artifacts/review")
     def review_workflow_artifact(project_id: str, run_id: str,
