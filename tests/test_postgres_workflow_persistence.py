@@ -256,3 +256,72 @@ def test_agent_execution_claim_moves_bound_step_to_running():
             (run["tenant_id"], step["id"]),
         ).fetchone()
         assert current["status"] == "RUNNING"
+
+
+def test_same_stage_transition_does_not_create_duplicate_step_or_force_terminal_run():
+    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    suffix = uuid.uuid4().hex[:10]
+    client = TestClient(main.app)
+    project = client.post("/api/v1/projects", headers=headers,
+                          json={"name": f"Same stage runtime {suffix}"})
+    assert project.status_code == 200, project.text
+    project_id = project.json()["id"]
+    requirement = client.post("/api/v1/requirements", headers=headers, json={
+        "project_id": project_id, "title": f"Same stage requirement {suffix}",
+        "description": "Same-stage transition", "acceptance_criteria": ["no duplicate step"],
+    })
+    assert requirement.status_code == 200, requirement.text
+    task = client.post("/api/v1/tasks", headers=headers, json={
+        "requirement_id": requirement.json()["id"],
+        "title": f"Same stage task {suffix}", "description": "Runtime transition",
+    })
+    assert task.status_code == 200, task.text
+
+    with main.conn() as db:
+        run = db.execute(
+            "SELECT id,tenant_id,current_stage_key,status FROM workflow_runs "
+            "WHERE project_id=? AND task_id=? AND status='ACTIVE'",
+            (project_id, task.json()["id"]),
+        ).fetchone()
+        key = run["current_stage_key"]
+        from app.workflow_run_store import record_workflow_transition
+        stages = [
+            {"key": key, "name": "Configured current", "order": 1,
+             "node_config": {"node_type": "MANUAL"}},
+            {"key": "NEXT_" + suffix, "name": "Configured next", "order": 2,
+             "node_config": {"node_type": "SYSTEM", "run_status": "COMPLETED"}},
+        ]
+        before = db.execute(
+            "SELECT COUNT(*) AS n FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=?",
+            (run["tenant_id"], run["id"]),
+        ).fetchone()["n"]
+        record_workflow_transition(
+            db, tenant_id=run["tenant_id"], project_id=project_id, task_id=task.json()["id"],
+            from_stage=key, to_stage=key, actor_member_id=None, actor_type="SYSTEM",
+            comment="same-stage observation", stages=stages,
+            stamp="2026-12-12T02:00:00+00:00",
+        )
+        after = db.execute(
+            "SELECT COUNT(*) AS n FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=?",
+            (run["tenant_id"], run["id"]),
+        ).fetchone()["n"]
+        assert after == before
+        current = db.execute(
+            "SELECT status,current_stage_key FROM workflow_runs WHERE tenant_id=? AND id=?",
+            (run["tenant_id"], run["id"]),
+        ).fetchone()
+        assert current["status"] == "ACTIVE"
+        assert current["current_stage_key"] == key
+
+        record_workflow_transition(
+            db, tenant_id=run["tenant_id"], project_id=project_id, task_id=task.json()["id"],
+            from_stage=key, to_stage="NEXT_" + suffix, actor_member_id=None, actor_type="SYSTEM",
+            comment="configured terminal", stages=stages,
+            stamp="2026-12-12T02:01:00+00:00",
+        )
+        final = db.execute(
+            "SELECT status,current_stage_key FROM workflow_runs WHERE tenant_id=? AND id=?",
+            (run["tenant_id"], run["id"]),
+        ).fetchone()
+        assert final["status"] == "COMPLETED"
+        assert final["current_stage_key"] == "NEXT_" + suffix
