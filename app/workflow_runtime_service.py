@@ -129,7 +129,7 @@ def decide_gate(c, *, tenant_id: str, gate_instance_id: str, decision: str,
     if not gate:
         raise LookupError("gate instance not found")
     if gate["status"] != "WAITING":
-        raise ValueError(f"gate is already resolved: {gate["status"]}")
+        raise ValueError(f"gate is already resolved: {gate['status']}")
     approvers = json.loads(gate["approver_snapshot_json"] or "[]")
     allowed_ids = {str(item.get("member_id")) for item in approvers if isinstance(item, dict)}
     if decided_by_member_id not in allowed_ids:
@@ -214,7 +214,49 @@ def record_agent_artifact_review(c, *, tenant_id: str, artifact_revision_id: str
            WHERE tenant_id=? AND id=?""",
         (decision, comment or "", reviewer_member_id, timestamp, tenant_id, artifact_id),
     )
-    return dict(c.execute(
+    review = dict(c.execute(
         "SELECT * FROM workflow_agent_artifact_reviews WHERE tenant_id=? AND id=?",
         (tenant_id, review_id),
     ).fetchone())
+
+    # Agent Review is a runtime fact, not a draggable Workflow node. Once the
+    # reviewed revision is accepted, the owning Agent Step may complete only when
+    # the execution itself succeeded and every formal artifact for that execution
+    # is human-approved. Rejection closes this Step Instance as REJECTED; a later
+    # Workflow rework creates a new Step Instance and preserves this history.
+    execution = c.execute(
+        """SELECT e.id,e.worker_outcome,e.step_instance_id
+           FROM workflow_agent_execution_artifacts a
+           JOIN workflow_agent_executions e
+             ON e.id=a.execution_id AND e.tenant_id=a.tenant_id
+           WHERE a.tenant_id=? AND a.id=?""",
+        (tenant_id, artifact_id),
+    ).fetchone()
+    if execution and execution["step_instance_id"]:
+        step = c.execute(
+            "SELECT id,status FROM workflow_step_instances WHERE tenant_id=? AND id=? FOR UPDATE",
+            (tenant_id, execution["step_instance_id"]),
+        ).fetchone()
+        if step and step["status"] == "RUNNING":
+            if decision == "REJECTED":
+                transition_step_instance(
+                    c, tenant_id=tenant_id, step_instance_id=step["id"],
+                    to_status="REJECTED", timestamp=timestamp,
+                )
+            else:
+                artifact_counts = c.execute(
+                    """SELECT
+                         COUNT(*) AS total,
+                         SUM(CASE WHEN review_status='APPROVED' THEN 1 ELSE 0 END) AS approved
+                       FROM workflow_agent_execution_artifacts
+                       WHERE tenant_id=? AND execution_id=?""",
+                    (tenant_id, execution["id"]),
+                ).fetchone()
+                if (execution["worker_outcome"] == "SUCCEEDED"
+                        and int(artifact_counts["total"] or 0) > 0
+                        and int(artifact_counts["approved"] or 0) == int(artifact_counts["total"] or 0)):
+                    transition_step_instance(
+                        c, tenant_id=tenant_id, step_instance_id=step["id"],
+                        to_status="COMPLETED", timestamp=timestamp,
+                    )
+    return review
