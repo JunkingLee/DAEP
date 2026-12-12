@@ -156,6 +156,37 @@ const boundProjectAgents = computed(() => {
 
 const myOwnedAgents = myBoundProjectAgents;
 
+const myOwnedAgentIds = computed(() => {
+  const memberId = appState.me?.id;
+  if (!memberId) return new Set<string>();
+  return new Set(
+    appState.myAgents
+      .filter((agent) => agent.owner_member_id === memberId)
+      .map((agent) => agent.id),
+  );
+});
+
+// Backend remains the source of truth for authorization. These computed flags
+// only keep the UI aligned with the backend's Agent Owner review authority.
+const canReviewCurrentTask = computed(() => {
+  if (isReviewer.value) return true;
+  if (!myOwnedAgentIds.value.size) return false;
+
+  const hasOwnedArtifact = artifactVersions.value.some((version) =>
+    myOwnedAgentIds.value.has(String(version.agent_id || '')),
+  );
+  const hasOwnedAssignment = agentAssignments.value.some((assignment) =>
+    myOwnedAgentIds.value.has(String(assignment.agent_id || '')) &&
+    ['ASSIGNED', 'ACCEPTED', 'COMPLETED'].includes(String(assignment.status || '')),
+  );
+  return hasOwnedArtifact || hasOwnedAssignment;
+});
+
+function canReviewArtifact(version: Record<string, unknown>): boolean {
+  if (isReviewer.value) return true;
+  return myOwnedAgentIds.value.has(String(version.agent_id || ''));
+}
+
 async function loadAll(tid: string) {
   loading.value = true;
   try {
@@ -869,7 +900,7 @@ function toggleDep(depId: string) {
               </button>
             </div>
 
-            <div v-if="task.status === 'REVIEW' && isReviewer && !isProjectClosed" class="pt-2 border-t border-light-outline-variant space-y-2">
+            <div v-if="task.status === 'REVIEW' && canReviewCurrentTask && !isProjectClosed" class="pt-2 border-t border-light-outline-variant space-y-2">
               <p class="text-[12px] font-medium text-warning">当前任务正等待审核放行</p>
               <input
                 v-model="reviewComment"
@@ -1094,7 +1125,7 @@ function toggleDep(depId: string) {
                 <th class="py-2.5 px-4 font-medium">Commit</th>
                 <th class="py-2.5 px-4 font-medium">提交来源</th>
                 <th class="py-2.5 px-4 font-medium">审核状态</th>
-                <th v-if="isReviewer && !isProjectClosed" class="py-2.5 px-4 font-medium text-right">核准</th>
+                <th v-if="!isProjectClosed && artifactVersions.some(canReviewArtifact)" class="py-2.5 px-4 font-medium text-right">核准</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-light-outline-variant">
@@ -1115,7 +1146,7 @@ function toggleDep(depId: string) {
                     :tone="av.review_status === 'APPROVED' ? 'success' : av.review_status === 'REJECTED' ? 'error' : 'warning'"
                   />
                 </td>
-                <td v-if="isReviewer && !isProjectClosed" class="py-2.5 px-4 text-right space-x-1.5">
+                <td v-if="!isProjectClosed && canReviewArtifact(av)" class="py-2.5 px-4 text-right space-x-1.5">
                   <button
                     type="button"
                     class="h-7 px-2 rounded bg-success text-on-success text-[11px] font-medium"
