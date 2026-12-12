@@ -110,6 +110,7 @@ export interface WorkflowStage {
   name: string;
   order: number;
   approval_role: string;
+  approval_member_id?: string | null;
   sla_seconds: number | null;
   next_keys: string[];
   node_type?: WorkflowNodeType;
