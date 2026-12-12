@@ -3995,7 +3995,7 @@ def test_project_artifact_quality_policy_is_scoped_and_snapshotted():
             c.execute("UPDATE artifact_versions SET quality_policy_snapshot='{}' WHERE id=?",(version_id,))
             raise AssertionError('quality policy snapshot mutation unexpectedly succeeded')
         except psycopg.errors.RaiseException:
-            pass
+            c.rollback()
         c.execute("UPDATE tasks SET status='REVIEW',progress=90 WHERE id=?",(tid,))
         main_module.record_task_review_stage(c,pid,tid,owner_id,main_module.now(),'test fixture review request')
     approved=client.post(f'/api/v1/tasks/{tid}/review',headers=ADMIN,json={
