@@ -4272,8 +4272,8 @@ register_artifact_review_routes(
 from app.api.tasks.work_packages import register_work_package_routes
 register_work_package_routes(
     app, conn, actor, begin_serialized_write, require_task_access, require_project_access,
-    task_project, is_admin, event, now, work_package_status, scan_work_package_health,
-    scan_stalled_work_packages, reassign_work_package, sync_work_package_parent,
+    task_project, event, now, DATABASE_URL, _lock_agent_policy_task,
+    _revoke_task_agent_grants_for_assignee_change,
 )
 
 from app.api.projects.lifecycle import register_project_lifecycle_routes
