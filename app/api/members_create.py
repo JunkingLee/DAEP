@@ -7,6 +7,7 @@ from fastapi import Header, HTTPException
 
 
 def register_member_creation_route(app, conn, actor, is_admin, now, hash_password):
+    @app.post('/api/v1/members')
     def create_member(body:dict,authorization:str=Header(None)):
         a=actor(authorization)
         if not is_admin(a): raise HTTPException(403,'Platform administrator required')
