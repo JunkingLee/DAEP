@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from app.core.auth.passwords import hash_password, verify_password
 from app.core.auth.member_tokens import build_member_token_issuer
+from app.core.auth.actor import build_actor_resolver
 from app.core.auth.workers import build_worker_auth_service
 from app.core.access.policies import build_access_policy_services, task_project
 from app.core.audit.events import build_event_service
@@ -91,7 +92,7 @@ from app.core.schemas import (
 def now(): return datetime.now(timezone.utc).isoformat()
 
 # First-class user-owned Agent identity / MCP token lifecycle.
-from app.api.agents.identity import register_agent_routes
+from app.api.agents.identity import register_agent_routes, authenticate_agent_token
 from app.api.auth.oidc import register_oidc_routes
 from app.api.auth.profile import register_profile_routes
 from app.api.auth.password import register_password_routes
@@ -112,34 +113,21 @@ init, bootstrap = build_database_initializer(
 )
 issue_member_token = build_member_token_issuer(conn=conn, now=now)
 
+_actor_resolver = build_actor_resolver(
+    conn=conn,
+    now=now,
+    auth_lookup_ctx=_auth_lookup_ctx,
+    tenant_ctx=_tenant_ctx,
+    member_ctx=_member_ctx,
+    admin_ctx=_admin_ctx,
+    agent_ctx=_agent_ctx,
+    is_admin=is_admin,
+    authenticate_agent_token=authenticate_agent_token,
+)
+
+
 def actor(authorization):
-    if not authorization or not authorization.startswith('Bearer '): raise HTTPException(401,'Bearer token required')
-    token=hashlib.sha256(authorization[7:].encode()).hexdigest()
-    lookup_reset=_auth_lookup_ctx.set(True)
-    try:
-        with conn() as c:
-            r=c.execute("SELECT * FROM daep_authenticate_member(?,?)",(token,now())).fetchone()
-    finally:
-        _auth_lookup_ctx.reset(lookup_reset)
-    if not r:
-        try:
-            from app.api.agents.identity import authenticate_agent_token
-            ident=authenticate_agent_token(conn, authorization[7:])
-            data={'id':ident['owner_member_id'],'tenant_id':ident['tenant_id'],'role':'developer','actor_type':'AGENT','agent_id':ident['agent_id'],'agent_status':ident['agent_status']}
-            _tenant_ctx.set(data['tenant_id'])
-            _member_ctx.set(data['id'])
-            _admin_ctx.set(False)
-            _agent_ctx.set(data['agent_id'])
-            return data
-        except HTTPException:
-            raise HTTPException(401,'Invalid token')
-    data=dict(r)
-    data['actor_type']='MEMBER'
-    _tenant_ctx.set(data.get('tenant_id',''))
-    _member_ctx.set(data.get('id',''))
-    _admin_ctx.set(is_admin(data))
-    _agent_ctx.set('')
-    return data
+    return _actor_resolver(authorization)
 
 
 @app.get('/',include_in_schema=False)
