@@ -13,7 +13,7 @@ from typing import Optional
 from fastapi import Cookie, FastAPI, HTTPException
 from fastapi.responses import JSONResponse, RedirectResponse
 
-def register_oidc_routes(app: FastAPI, *, conn, now, service_ctx) -> None:
+def register_oidc_routes(app: FastAPI, *, conn, now, service_ctx):
     def _oidc_discovery():
         issuer=os.getenv('DAEP_OIDC_ISSUER','').rstrip('/')
         if not issuer: raise HTTPException(503,'OIDC is not configured')
@@ -108,3 +108,10 @@ def register_oidc_routes(app: FastAPI, *, conn, now, service_ctx) -> None:
     def oidc_config():
         enabled=bool(os.getenv('DAEP_OIDC_ISSUER') and os.getenv('DAEP_OIDC_CLIENT_ID') and os.getenv('DAEP_OIDC_REDIRECT_URI'))
         return {'enabled':enabled,'issuer':os.getenv('DAEP_OIDC_ISSUER',''),'client_id':os.getenv('DAEP_OIDC_CLIENT_ID',''),'redirect_uri':os.getenv('DAEP_OIDC_REDIRECT_URI',''),'scopes':os.getenv('DAEP_OIDC_SCOPES','openid profile email')}
+
+    # Expose the state helpers for existing internal callers and focused tests.
+    return {
+        '_oidc_state_record': _oidc_state_record,
+        '_verify_oidc_browser_state': _verify_oidc_browser_state,
+        '_consume_oidc_state': _consume_oidc_state,
+    }
