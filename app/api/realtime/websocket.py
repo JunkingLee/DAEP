@@ -5,14 +5,14 @@ def register_notification_websocket_route(app, conn, DATABASE_URL, now, auth_loo
     @app.websocket('/ws/v1')
     async def websocket_endpoint(ws:WebSocket,token:str='',after:int=0):
         # Best-effort online notification channel. The durable inbox remains the source of truth.
-        lookup_reset=_auth_lookup_ctx.set(True)
+        lookup_reset=auth_lookup_ctx.set(True)
         try:
             with conn() as c: member=(c.execute("SELECT id,tenant_id,role FROM daep_authenticate_member(?,?)",(hashlib.sha256(token.encode()).hexdigest(),now())).fetchone() if DATABASE_URL.startswith(('postgresql://','postgres://')) else c.execute("SELECT id,tenant_id,role FROM members WHERE token=? AND token_status='ACTIVE' AND password_status='ACTIVE' AND (token_expires_at IS NULL OR token_expires_at>?)",(hashlib.sha256(token.encode()).hexdigest(),now())).fetchone())
         finally:
-            _auth_lookup_ctx.reset(lookup_reset)
+            auth_lookup_ctx.reset(lookup_reset)
         if not member: await ws.close(code=1008); return
         cursor=max(0,after)
-        _tenant_ctx.set(member['tenant_id']); _admin_ctx.set(member['role']=='admin' and member['tenant_id']=='tenant-default')
+        tenant_ctx.set(member['tenant_id']); admin_ctx.set(member['role']=='admin' and member['tenant_id']=='tenant-default')
         await ws.accept()
         try:
             await ws.send_json({'type':'connected','at':now(),'cursor':cursor,'delivery':'best-effort; reconnect with after=<last processed seq> or recover via inbox'})
