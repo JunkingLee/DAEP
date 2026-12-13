@@ -1,5 +1,7 @@
 """Project audit history and CSV export APIs."""
 
+import json
+
 from fastapi import Header
 from fastapi.responses import Response
 
