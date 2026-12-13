@@ -2072,7 +2072,8 @@ def test_rc26_stage8_two_member_agent_delivery_to_requirement_acceptance_e2e():
 
 def test_rc26_stage7_acceptance_frontend_exposes_report_and_explicit_criteria_confirmation():
     from pathlib import Path
-    api_source=(Path(__file__).resolve().parents[1] / 'app' / 'main.py').read_text(encoding='utf-8')
+    api_root=Path(__file__).resolve().parents[1] / 'app'
+    api_source=(api_root / 'main.py').read_text(encoding='utf-8') + (api_root / 'api' / 'requirements' / 'crud.py').read_text(encoding='utf-8')
     assert "@app.get('/api/v1/requirements/{rid}/acceptance-report')" in api_source
     assert "@app.post('/api/v1/requirements/{rid}/acceptance')" in api_source
     frontend_root=Path(__file__).resolve().parents[1]

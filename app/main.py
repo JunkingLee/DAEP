@@ -1734,93 +1734,6 @@ def decide_project_approval(pid:str,approval_id:str,b:dict,authorization:str=Hea
         event(c,'project.role_change.'+('approved' if decision=='APPROVE' else 'rejected'),a['id'],None,{'approval_id':approval_id,'project_id':pid,**payload,'decision_reason':reason},tenant_override=row['tenant_id'])
         return {'approval_id':approval_id,'status':approval_status,'member_id':payload['member_id'],'role':payload['new_role'] if decision=='APPROVE' else payload['previous_role']}
 
-@app.get('/api/v1/requirements/{rid}/acceptance-report')
-def requirement_acceptance_report(rid:str,authorization:str=Header(None)):
-    a=actor(authorization)
-    with conn() as c:
-        req=c.execute('SELECT * FROM requirements WHERE id=?',(rid,)).fetchone()
-        if not req: raise HTTPException(404,'Requirement not found')
-        require_project_access(c,req['project_id'],a)
-        criteria=json.loads(req['acceptance_criteria'] or '[]')
-        tasks=c.execute("SELECT t.id,t.title,t.status,t.progress,t.updated_at,(SELECT COUNT(*) FROM artifacts ar WHERE ar.task_id=t.id) AS artifact_count FROM tasks t WHERE t.requirement_id=? ORDER BY t.created_at,t.id",(rid,)).fetchall()
-        items=[]
-        for raw in tasks:
-            item=dict(raw)
-            latest=c.execute("""SELECT v.id,v.version_number,v.review_status,v.review_comment,v.reviewed_at,
-                a.id AS artifact_id,a.artifact_type,a.uri,a.commit_sha
-                FROM artifact_versions v JOIN artifacts a ON a.id=v.artifact_id
-                WHERE v.task_id=? ORDER BY v.version_number DESC LIMIT 1""",(item['id'],)).fetchone()
-            item['latest_artifact_version']=dict(latest) if latest else None
-            item['latest_artifact_review_status']=latest['review_status'] if latest else None
-            items.append(item)
-        missing=[x['id'] for x in items if x['status']!='DONE' or x['artifact_count']<1]
-        missing_versions=[x['id'] for x in items if not x['latest_artifact_version'] or x['latest_artifact_review_status']!='APPROVED']
-        quality_blockers=[]; risk_blockers=[]
-        for item in items:
-            stage_quality=evaluate_task_quality_for_stage(c,item['id'],'ACCEPTANCE')
-            if stage_quality['blocked']:
-                quality_blockers.append(stage_quality)
-            risk_rows=c.execute("""SELECT id,status,severity,title,quality_check_key
-                FROM project_risk_events WHERE task_id=? AND status NOT IN ('RESOLVED','DISMISSED')
-                ORDER BY CASE severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 ELSE 3 END""",(item['id'],)).fetchall()
-            if risk_rows:
-                risk_blockers.append({'task_id':item['id'],'risks':[dict(x) for x in risk_rows]})
-        return {'requirement_id':rid,'project_id':req['project_id'],'title':req['title'],'status':req['status'],
-            'acceptance_criteria':[{'index':i,'text':v} for i,v in enumerate(criteria)],'task_count':len(items),
-            'tasks':items,'all_tasks_done':bool(items) and all(x['status']=='DONE' for x in items),
-            'missing_delivery_evidence_task_ids':missing,'missing_artifact_version_task_ids':missing_versions,
-            'quality_blockers':quality_blockers,'risk_blockers':risk_blockers,
-            'ready_for_acceptance':bool(items) and not missing and not missing_versions and not quality_blockers and not risk_blockers and bool(criteria)}
-
-@app.post('/api/v1/requirements/{rid}/acceptance')
-def decide_requirement_acceptance(rid:str,b:RequirementAcceptanceIn,authorization:str=Header(None)):
-    a=actor(authorization)
-    if a.get('actor_type')=='AGENT': raise HTTPException(403,'Agent cannot approve or reject requirement acceptance')
-    with conn() as c:
-        req=c.execute('SELECT * FROM requirements WHERE id=?',(rid,)).fetchone()
-        if not req: raise HTTPException(404,'Requirement not found')
-        pid=req['project_id']; require_project_access(c,pid,a)
-        if not is_admin(a):
-            role=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,a['id'])).fetchone()
-            if not role or role['role'] not in ('owner','manager','reviewer'): raise HTTPException(403,'Reviewer role required')
-        if req['status']=='ACCEPTED': raise HTTPException(409,'Requirement is already accepted')
-        criteria=json.loads(req['acceptance_criteria'] or '[]')
-        verified=list(dict.fromkeys(b.verified_criteria))
-        if len(verified)!=len(b.verified_criteria): raise HTTPException(422,'verified_criteria must be unique')
-        if any(i<0 or i>=len(criteria) for i in verified): raise HTTPException(422,'verified_criteria contains an unknown criterion index')
-        tasks=c.execute("SELECT t.id,t.status,(SELECT COUNT(*) FROM artifacts ar WHERE ar.task_id=t.id) AS artifact_count FROM tasks t WHERE t.requirement_id=? ORDER BY t.id",(rid,)).fetchall()
-        latest_versions={x['id']:c.execute('SELECT id,version_number,review_status FROM artifact_versions WHERE task_id=? ORDER BY version_number DESC LIMIT 1',(x['id'],)).fetchone() for x in tasks}
-        if b.decision=='APPROVE':
-            if not criteria or verified!=list(range(len(criteria))): raise HTTPException(409,'Every acceptance criterion must be explicitly verified')
-            pending=[x['id'] for x in tasks if x['status']!='DONE']
-            missing=[x['id'] for x in tasks if x['artifact_count']<1]
-            pending_versions=[x['id'] for x in tasks if not latest_versions[x['id']] or latest_versions[x['id']]['review_status']!='APPROVED']
-            if not tasks or pending or missing or pending_versions:
-                raise HTTPException(409,detail={'message':'Requirement cannot be accepted until every task is DONE and its latest artifact version is approved',
-                    'pending_task_ids':pending,'missing_artifact_task_ids':missing,'pending_artifact_version_task_ids':pending_versions})
-            quality_blockers=[]
-            risk_blockers=[]
-            for task_row in tasks:
-                enforce_task_risk_resolution(c,task_row['id'])
-                stage_quality=evaluate_task_quality_for_stage(c,task_row['id'],'ACCEPTANCE')
-                if stage_quality['blocked']:
-                    quality_blockers.append(stage_quality)
-            if quality_blockers:
-                raise HTTPException(409,detail={'message':'Requirement acceptance is blocked by project artifact quality policy',
-                    'quality_blockers':quality_blockers})
-            status='ACCEPTED'
-        else: status='OPEN'
-        stamp=now(); c.execute('UPDATE requirements SET status=? WHERE id=?',(status,rid))
-        tenant=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()['tenant_id']
-        accepted_versions=[{'task_id':x['id'],'artifact_version_id':latest_versions[x['id']]['id'],
-            'version_number':latest_versions[x['id']]['version_number']} for x in tasks if latest_versions[x['id']]]
-        payload={'project_id':pid,'requirement_id':rid,'decision':b.decision,'status':status,'verified_criteria':verified,
-            'acceptance_criteria':criteria,'comment':b.comment,'task_ids':[x['id'] for x in tasks],
-            'artifact_versions':accepted_versions}
-        eid=event(c,'requirement.acceptance.'+b.decision.lower(),a['id'],None,payload,tenant_override=tenant)
-        return {'requirement_id':rid,'status':status,'decision':b.decision,'event_id':eid,'decided_at':stamp,
-            'verified_criteria':verified,'artifact_versions':accepted_versions}
-
 @app.post('/api/v1/projects/{pid}/decisions')
 def record_project_decision(pid:str,b:ProjectDecisionIn,authorization:str=Header(None)):
     a=actor(authorization); decision_id='dec_'+uuid.uuid4().hex
@@ -2354,132 +2267,6 @@ def export_project_audit(pid:str,limit:int=5000,authorization:str=Header(None)):
         lines=['id,event_type,actor_member_id,task_id,created_at,payload']
         for x in rows: lines.append(','.join(q(v) for v in (x['id'],x['event_type'],x['actor_member_id'],x['task_id'],x['created_at'],x['payload'])))
         return Response(content='\n'.join(lines)+'\n',media_type='text/csv',headers={'Content-Disposition':f'attachment; filename="daep-audit-{pid}.csv"'})
-
-@app.get('/api/v1/projects/{pid}/requirements')
-def project_requirements(pid:str,authorization:str=Header(None)):
-    a=actor(authorization)
-    with conn() as c:
-        require_project_access(c,pid,a)
-        rows = c.execute('SELECT * FROM requirements WHERE project_id=? ORDER BY created_at DESC',(pid,)).fetchall()
-        result = []
-        for row in rows:
-            item = dict(row)
-            item['acceptance_criteria'] = json.loads(item['acceptance_criteria'] or '[]')
-            result.append(item)
-        return result
-@app.get('/api/v1/projects/{pid}/tasks')
-def project_tasks(pid:str,authorization:str=Header(None)):
-    a=actor(authorization)
-    with conn() as c:
-        require_project_access(c,pid,a)
-        rows=c.execute('SELECT t.* FROM tasks t JOIN requirements r ON r.id=t.requirement_id WHERE r.project_id=? ORDER BY t.created_at DESC',(pid,)).fetchall()
-        result=[dict(raw) for raw in rows]
-        assignees_by_task={}
-        task_ids=[item['id'] for item in result]
-        if task_ids:
-            placeholders=','.join('?' for _ in task_ids)
-            assignee_rows=c.execute(
-                f'SELECT a.task_id,m.id,m.name FROM assignments a '
-                f'JOIN members m ON m.id=a.member_id '
-                f'JOIN tasks t ON t.id=a.task_id '
-                f'JOIN requirements rq ON rq.id=t.requirement_id '
-                f'JOIN projects p ON p.id=rq.project_id '
-                f'WHERE a.task_id IN ({placeholders}) AND p.id=? AND m.tenant_id=p.tenant_id '
-                f'ORDER BY m.name',
-                (*task_ids,pid)
-            ).fetchall()
-            for assignee in assignee_rows:
-                assignees_by_task.setdefault(assignee['task_id'],[]).append(
-                    {'id':assignee['id'],'name':assignee['name']}
-                )
-        for item in result:
-            item['assignees']=assignees_by_task.get(item['id'],[])
-            item['dependencies']=[x['depends_on_task_id'] for x in c.execute('SELECT depends_on_task_id FROM dependencies WHERE task_id=?',(item['id'],))]
-        return result
-@app.post('/api/v1/requirements')
-def create_requirement(b:RequirementIn,authorization:str=Header(None)):
-    a=actor(authorization); rid='req_'+uuid.uuid4().hex[:12]
-    with conn() as c:
-        project=c.execute('SELECT status FROM projects WHERE id=?',(b.project_id,)).fetchone()
-        if not project: raise HTTPException(404,'Project not found')
-        if project['status']=='CLOSED': raise HTTPException(409,'Project is closed')
-        require_project_planning_access(c,b.project_id,a)
-        c.execute('INSERT INTO requirements VALUES(?,?,?,?,?,?,?)',(rid,b.project_id,b.title,b.description,json.dumps(b.acceptance_criteria),'OPEN',now()))
-    return {'id':rid,'project_id':b.project_id,'title':b.title,'status':'OPEN'}
-@app.get('/api/v1/requirements/{rid}')
-def get_requirement(rid:str,authorization:str=Header(None)):
-    a=actor(authorization)
-    with conn() as c:
-        r=c.execute('SELECT * FROM requirements WHERE id=?',(rid,)).fetchone()
-        if r: require_project_access(c,r['project_id'],a)
-        if not r: raise HTTPException(404,'Requirement not found')
-        d=dict(r); d['acceptance_criteria']=json.loads(d['acceptance_criteria']); return d
-@app.post('/api/v1/tasks')
-def create_task(b:TaskIn,authorization:str=Header(None)):
-    a=actor(authorization); tid='tsk_'+uuid.uuid4().hex[:12]
-    with conn() as c:
-        req=c.execute('SELECT * FROM requirements WHERE id=?',(b.requirement_id,)).fetchone()
-        if not req: raise HTTPException(404,'Requirement not found')
-        require_project_planning_access(c,req['project_id'],a)
-        for dep in b.dependencies:
-            if dep == tid: raise HTTPException(400,'A task cannot depend on itself')
-            if not c.execute('SELECT 1 FROM tasks WHERE id=?',(dep,)).fetchone(): raise HTTPException(400,f'Unknown dependency {dep}')
-            require_task_access(c,dep,a)
-            if task_project(c,dep) != req['project_id']: raise HTTPException(400,'Dependencies must belong to the same project')
-        task_stamp=now()
-        c.execute('INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?)',(tid,b.requirement_id,b.title,b.description,'READY',0,task_stamp,task_stamp))
-        for mid in b.assignee_member_ids:
-            member_row=c.execute('SELECT tenant_id FROM members WHERE id=?',(mid,)).fetchone()
-            if not member_row: raise HTTPException(400,f'Unknown member {mid}')
-            project_tenant=c.execute('SELECT tenant_id FROM projects WHERE id=?',(req['project_id'],)).fetchone()['tenant_id']
-            if member_row['tenant_id'] != project_tenant: raise HTTPException(400,'Assignee belongs to a different tenant')
-            c.execute('INSERT INTO assignments VALUES(?,?)',(tid,mid))
-            c.execute("INSERT INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,'other',?) ON CONFLICT(project_id,member_id) DO NOTHING",(req['project_id'],mid,'member',now()))
-        for dep in b.dependencies: c.execute('INSERT INTO dependencies VALUES(?,?)',(tid,dep))
-        event(c,'task.created',a['id'],tid,{'title':b.title})
-        from app.workflow.stores.runs import start_workflow_run
-        project_row=c.execute('SELECT tenant_id FROM projects WHERE id=?',(req['project_id'],)).fetchone()
-        workflow_config=project_workflow_config(c,req['project_id'])
-        start_workflow_run(
-            c,tenant_id=project_row['tenant_id'],project_id=req['project_id'],task_id=tid,
-            actor_member_id=a['id'],actor_type='MEMBER',
-            stages=workflow_config.get('stages',[]),stamp=task_stamp)
-    return task_detail(tid,authorization)
-def task_detail(tid,authorization):
-    a=actor(authorization)
-    with conn() as c:
-        if a.get('actor_type')=='AGENT':
-            require_agent_task_grant(c,a,tid,'task.read')
-        else:
-            require_task_access(c,tid,a)
-        r=c.execute('SELECT * FROM tasks WHERE id=?',(tid,)).fetchone()
-        if not r: raise HTTPException(404,'Task not found')
-        d=dict(r); d['assignees']=[dict(x) for x in c.execute('SELECT m.id,m.name FROM assignments a JOIN members m ON m.id=a.member_id JOIN tasks t ON t.id=a.task_id JOIN requirements rq ON rq.id=t.requirement_id JOIN projects p ON p.id=rq.project_id WHERE a.task_id=? AND m.tenant_id=p.tenant_id',(tid,))]; d['dependencies']=[x['depends_on_task_id'] for x in c.execute('SELECT depends_on_task_id FROM dependencies WHERE task_id=?',(tid,))]; return d
-@app.get('/api/v1/tasks/{tid}')
-def get_task(tid:str,authorization:str=Header(None)): return task_detail(tid,authorization)
-@app.put('/api/v1/tasks/{tid}/dependencies')
-def update_task_dependencies(tid:str,b:TaskDependenciesIn,authorization:str=Header(None)):
-    a=actor(authorization)
-    if len(set(b.dependencies)) != len(b.dependencies): raise HTTPException(400,'Duplicate dependencies are not allowed')
-    with conn() as c:
-        require_task_access(c,tid,a)
-        project_id=task_project(c,tid)
-        require_project_access(c,project_id,a,write=True)
-        for dep in b.dependencies:
-            if dep == tid: raise HTTPException(400,'A task cannot depend on itself')
-            if task_project(c,dep) != project_id: raise HTTPException(400,'Dependencies must belong to the same project')
-            require_task_access(c,dep,a)
-            pending=[dep]; visited=set()
-            while pending:
-                current=pending.pop()
-                if current == tid: raise HTTPException(409,'Dependency would create a cycle')
-                if current in visited: continue
-                visited.add(current)
-                pending.extend(x['depends_on_task_id'] for x in c.execute('SELECT depends_on_task_id FROM dependencies WHERE task_id=?',(current,)).fetchall())
-        c.execute('DELETE FROM dependencies WHERE task_id=?',(tid,))
-        for dep in b.dependencies: c.execute('INSERT INTO dependencies(task_id,depends_on_task_id) VALUES(?,?)',(tid,dep))
-        event(c,'task.dependencies.updated',a['id'],tid,{'dependencies':b.dependencies})
-    return task_detail(tid,authorization)
 
 @app.get('/api/v1/me/tasks')
 def my_tasks(authorization:str=Header(None)):
@@ -4235,6 +4022,18 @@ from app.api.requirements.analysis import register_requirement_analysis_routes
 register_requirement_analysis_routes(app, conn, actor, require_project_access, event, now)
 from app.api.integrations.gitlab_evidence import register_gitlab_evidence_routes
 register_gitlab_evidence_routes(app, conn, actor, require_project_access, now, event, begin_serialized_write)
+
+from app.api.requirements.crud import register_requirement_crud_routes
+register_requirement_crud_routes(
+    app, conn, actor, require_project_access, require_project_planning_access,
+    is_admin, evaluate_task_quality_for_stage, enforce_task_risk_resolution, event, now,
+)
+from app.api.tasks.crud import register_task_crud_routes
+register_task_crud_routes(
+    app, conn, actor, require_agent_task_grant, require_task_access,
+    require_project_planning_access, require_project_access, task_project,
+    project_workflow_config, event, now,
+)
 
 
 from app.api.tasks.status import register_task_status_routes
