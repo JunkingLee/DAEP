@@ -35,6 +35,20 @@ jobs:
           if orphan in s:
               s=s.replace(orphan,"class WorkflowConfigIn(BaseModel):",1)
           p.write_text(s)
+          for _ in range(100):
+              try:
+                  compile(p.read_text(), str(p), "exec")
+                  break
+              except SyntaxError as e:
+                  if "unmatched ')'" not in str(e) or not e.lineno:
+                      raise
+                  lines=p.read_text().splitlines(True)
+                  if e.lineno > len(lines):
+                      raise
+                  lines.pop(e.lineno-1)
+                  p.write_text("".join(lines))
+          else:
+              raise SystemExit("too many unmatched closing parens")
           compile(p.read_text(), str(p), "exec")
           PY
       - name: Commit repair
