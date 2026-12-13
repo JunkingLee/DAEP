@@ -1,9 +1,10 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+ACCESS = (ROOT / "app" / "core" / "access" / "policies.py").read_text(encoding="utf-8")
 MAIN = (ROOT / "app" / "main.py").read_text(encoding="utf-8") + "\n" + "\n".join(
     path.read_text(encoding="utf-8") for path in sorted((ROOT / "app" / "api").rglob("*.py"))
-) + "\n" + (ROOT / "app" / "workflow" / "api" / "configuration.py").read_text(encoding="utf-8")
+) + "\n" + (ROOT / "app" / "workflow" / "api" / "configuration.py").read_text(encoding="utf-8") + "\n" + ACCESS
 
 
 def test_rc27_password_auth_backend_contract():
@@ -75,10 +76,10 @@ def test_rc28_project_creation_is_member_owned_and_tenant_scoped():
 
 
 def test_rc28_project_scope_write_access_requires_project_manager():
-    block = MAIN.split("def require_project_access",1)[1].split("def task_project",1)[0]
+    block = ACCESS.split("def require_project_access",1)[1].split("def require_project_planning_access",1)[0]
     assert "Project membership required" in block
     assert "Project manager role required" in block
-    assert "row['role'] not in ('owner','manager')" in block
+    assert "row['role'] not in ('owner', 'manager')" in block
 
 
 def test_rc28_requirement_acceptance_requires_reviewer_or_manager():
@@ -236,15 +237,16 @@ def test_rc32_password_change_returns_rotated_access_token_to_web_client():
 
 
 def test_rc32_product_planning_guard_is_scoped_and_does_not_grant_governance():
-    helper = MAIN.split("def require_project_planning_access",1)[1].split("def task_project",1)[0]
-    assert "require_project_access(c,project_id,a,write=False)" in helper
-    assert "project['status']=='CLOSED'" in helper
-    assert "row['role'] not in ('owner','manager') and row['work_function']!='product'" in helper
+    helper = ACCESS.split("def require_project_planning_access",1)[1].split("def require_task_access",1)[0]
+    assert "require_project_access(c, project_id, a, write=False)" in helper
+    assert "project['status'] == 'CLOSED'" in helper
+    assert "row['role'] not in ('owner', 'manager')" in helper
+    assert "row['work_function'] != 'product'" in helper
     assert "Agent cannot create project requirements or tasks" in helper
 
 
 def test_rc41_member_auth_and_lifecycle_require_fresh_credentials_after_enable():
-    actor_block=MAIN.split("def actor(authorization):",1)[1].split("def is_admin",1)[0]
+    actor_block=MAIN.split("def actor(authorization):",1)[1].split("def enqueue_member_notification",1)[0]
     assert "password_status" not in actor_block
     enable_block=MAIN.split("@app.post('/api/v1/members/{member_id}/enable')",1)[1].split("@app.post('/api/v1/members/{member_id}/reset-password')",1)[0]
     assert "token_status='REVOKED'" in enable_block
