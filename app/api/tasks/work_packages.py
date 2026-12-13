@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 import json, time, uuid
 from fastapi import HTTPException, Header
-from app.schemas import WorkPackageIn
+from app.core.schemas import WorkPackageIn
 
 
 def register_work_package_routes(app, conn, actor, begin_serialized_write, require_task_access, require_project_access,
