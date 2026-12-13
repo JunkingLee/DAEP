@@ -8,7 +8,7 @@ from fastapi import Header, HTTPException
 
 def register_platform_member_admin_routes(
     app, conn, actor, is_admin, now, event, begin_serialized_write,
-    lock_member_agent_grants, lock_agent_policy_task, hash_password,
+    _lock_member_agent_grants, _lock_agent_policy_task, hash_password,
 ):
     @app.post('/api/v1/tenants')
     def create_tenant(body:dict,authorization:str=Header(None)):
