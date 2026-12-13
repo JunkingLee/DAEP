@@ -1464,83 +1464,6 @@ def record_project_quality_risks(c, version_id, report, actor_id=None):
     return recorded
 
 
-@app.get('/api/v1/projects/{pid}/work-health')
-def project_work_health(pid:str,authorization:str=Header(None)):
-    a=actor(authorization)
-    with conn() as c:
-        require_project_access(c,pid,a)
-        rows=c.execute("""SELECT w.id,w.parent_task_id,w.child_task_id,w.correlation_id,w.assignee_member_id,w.agent_name,
-            w.sla_due_at,w.risk_state,w.needs_attention,t.title,t.status AS task_status,t.progress,t.updated_at
-            FROM task_work_packages w JOIN tasks t ON t.id=w.child_task_id
-            WHERE w.project_id=? AND w.status='ACTIVE' ORDER BY w.created_at""",(pid,)).fetchall()
-        counts={}
-        items=[]
-        for row in rows:
-            risk=row['risk_state']; counts[risk]=counts.get(risk,0)+1
-            blockers=c.execute("""SELECT d.depends_on_task_id,t.title,t.status FROM dependencies d
-                JOIN tasks t ON t.id=d.depends_on_task_id WHERE d.task_id=? AND t.status!='DONE'""",(row['child_task_id'],)).fetchall()
-            items.append({'work_package_id':row['id'],'parent_task_id':row['parent_task_id'],'child_task_id':row['child_task_id'],
-                'correlation_id':row['correlation_id'],'title':row['title'],'task_status':row['task_status'],'progress':row['progress'],
-                'assignee_member_id':row['assignee_member_id'],'agent_name':row['agent_name'],'sla_due_at':row['sla_due_at'],
-                'risk_state':risk,'needs_attention':bool(row['needs_attention']),'blocking_dependencies':[dict(x) for x in blockers],
-                'last_activity_at':row['updated_at']})
-        total=len(items); at_risk=sum(counts.get(k,0) for k in ('OVERDUE','BLOCKED_DEPENDENCY','STALLED'))
-        return {'project_id':pid,'work_package_count':total,'at_risk_count':at_risk,
-            'health_score':round(100*(total-at_risk)/total) if total else 100,
-            'risk_counts':counts,'items':items}
-
-@app.get('/api/v1/projects/{pid}/coordination')
-def project_coordination_center(pid:str,authorization:str=Header(None)):
-    a=actor(authorization)
-    with conn() as c:
-        require_project_access(c,pid,a)
-        packages=c.execute("""SELECT w.id AS work_package_id,w.parent_task_id,w.child_task_id,w.assignee_member_id,w.agent_name,
-            w.sla_due_at,w.risk_state,w.needs_attention,w.stall_reason,w.stalled_at,t.title,t.status AS task_status,
-            t.progress,t.updated_at,m.name AS assignee_name
-            FROM task_work_packages w JOIN tasks t ON t.id=w.child_task_id
-            LEFT JOIN members m ON m.id=w.assignee_member_id
-            WHERE w.project_id=? AND w.status='ACTIVE'
-            AND (w.needs_attention=1 OR w.risk_state IN ('OVERDUE','BLOCKED_DEPENDENCY','STALLED','IN_REVIEW'))
-            ORDER BY CASE w.risk_state WHEN 'OVERDUE' THEN 0 WHEN 'STALLED' THEN 1 WHEN 'BLOCKED_DEPENDENCY' THEN 2 WHEN 'IN_REVIEW' THEN 3 ELSE 4 END,w.updated_at""",(pid,)).fetchall()
-        package_items=[]
-        for row in packages:
-            blockers=c.execute("""SELECT d.depends_on_task_id,t.title,t.status FROM dependencies d
-                JOIN tasks t ON t.id=d.depends_on_task_id WHERE d.task_id=? AND t.status!='DONE'""",(row['child_task_id'],)).fetchall()
-            agent=c.execute('SELECT status,last_seen FROM project_agents WHERE project_id=? AND member_id=? AND agent_name=?',(pid,row['assignee_member_id'],row['agent_name'])).fetchone()
-            package_items.append({**dict(row),'blocking_dependencies':[dict(x) for x in blockers],
-                'agent_status':agent['status'] if agent else 'NOT_REGISTERED','agent_last_seen':agent['last_seen'] if agent else None})
-        unclaimed=c.execute("""SELECT t.id AS task_id,t.title,t.status,t.progress,t.updated_at
-            FROM tasks t JOIN requirements r ON r.id=t.requirement_id
-            LEFT JOIN assignments a ON a.task_id=t.id
-            WHERE r.project_id=? AND t.status!='DONE' AND a.task_id IS NULL
-            AND NOT EXISTS (SELECT 1 FROM task_work_packages w WHERE w.child_task_id=t.id AND w.status='ACTIVE')
-            ORDER BY t.updated_at""",(pid,)).fetchall()
-        # Build ownership arrays in Python so the coordination endpoint does not depend
-        # on database-specific JSON aggregation functions.
-        reviews=c.execute("""SELECT t.id AS task_id,t.title,t.progress,t.updated_at,
-            (SELECT COUNT(*) FROM artifacts ar WHERE ar.task_id=t.id) AS artifact_count
-            FROM tasks t JOIN requirements r ON r.id=t.requirement_id
-            WHERE r.project_id=? AND t.status='REVIEW' ORDER BY t.updated_at""",(pid,)).fetchall()
-        review_items=[]
-        for row in reviews:
-            review_item=dict(row)
-            assignments=c.execute("""SELECT DISTINCT a.agent_id,ag.owner_member_id
-                FROM agent_task_assignments a JOIN agents ag ON ag.id=a.agent_id
-                WHERE a.task_id=? AND a.agent_id IS NOT NULL""",(row['task_id'],)).fetchall()
-            review_item['agent_ids']=[str(x['agent_id']) for x in assignments if x['agent_id']]
-            review_item['agent_owner_member_ids']=[str(x['owner_member_id']) for x in assignments if x['owner_member_id']]
-            review_items.append(review_item)
-        delegations=c.execute("""SELECT d.id,d.task_id,d.status,d.requester_member_id,d.recipient_member_id,
-            d.agent_name,d.reason,d.created_at,d.expires_at,t.title AS task_title,
-            rq.name AS requester_name,rc.name AS recipient_name
-            FROM task_delegations d JOIN tasks t ON t.id=d.task_id
-            JOIN members rq ON rq.id=d.requester_member_id JOIN members rc ON rc.id=d.recipient_member_id
-            WHERE d.project_id=? AND d.status='PENDING' ORDER BY d.created_at""",(pid,)).fetchall()
-        return {'project_id':pid,'exception_work_packages':[dict(x) for x in package_items],
-            'unclaimed_tasks':[dict(x) for x in unclaimed],'pending_reviews':review_items,
-            'pending_delegations':[dict(x) for x in delegations],
-            'counts':{'exception_work_packages':len(package_items),'unclaimed_tasks':len(unclaimed),
-                'pending_reviews':len(reviews),'pending_delegations':len(delegations)}}
 
 @app.post('/internal/v1/collaboration-grants/reminders/dispatch')
 def dispatch_collaboration_grant_reminders(authorization:str=Header(None)):
@@ -1662,28 +1585,6 @@ def password_login(body:dict):
     raw=issue_member_token(row['id'])
     return {'access_token':raw,'token_type':'bearer','member_id':row['id'],'name':row['name']}
 
-@app.post('/api/v1/members')
-def create_member(body:dict,authorization:str=Header(None)):
-    a=actor(authorization)
-    if not is_admin(a): raise HTTPException(403,'Platform administrator required')
-    name=str(body.get('name','')).strip()
-    role=str(body.get('role','member')).strip()
-    if not name: raise HTTPException(422,'Member name is required')
-    if role!='member' and role!='manager': raise HTTPException(422,'New platform users must use a supported human account role; project roles are assigned per project')
-    explicit_username=bool(body.get('username'))
-    username=str(body.get('username') or re.sub(r'[^a-z0-9]+','.',name.lower()).strip('.') or ('user.'+uuid.uuid4().hex[:8])).lower()
-    password=body.get('password')
-    if password is None or password=='': password=secrets.token_urlsafe(24)
-    if not isinstance(password,str) or len(password)<12 or len(password)>256: raise HTTPException(422,'Password must be 12-256 characters')
-    mid='mem_'+uuid.uuid4().hex[:12]; token=uuid.uuid4().hex+uuid.uuid4().hex; created=now()
-    tenant_id=str(body.get('tenant_id') or a.get('tenant_id') or 'tenant-default')
-    with conn() as c:
-        if not c.execute("SELECT 1 FROM tenants WHERE id=? AND status='ACTIVE'",(tenant_id,)).fetchone(): raise HTTPException(404,'Tenant not found or inactive')
-        if c.execute("SELECT 1 FROM members WHERE lower(username)=?",(username,)).fetchone():
-            if explicit_username: raise HTTPException(409,'Username already exists')
-            username=f"{username}.{uuid.uuid4().hex[:6]}"
-        c.execute('INSERT INTO members(id,name,username,role,token,created_at,tenant_id,token_status,token_created_at,token_revoked_at,token_expires_at,password_hash,password_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(mid,name,username,role,hashlib.sha256(token.encode()).hexdigest(),created,tenant_id,'ACTIVE',created,None,body.get('token_expires_at'),hash_password(password),'ACTIVE'))
-    return {'id':mid,'name':name,'username':username,'role':role,'tenant_id':tenant_id,'token':token}
 @app.post('/api/v1/tasks/{tid}/work-result')
 def report_work_result(tid:str,b:WorkResultIn,authorization:str=Header(None)):
     a=actor(authorization)
@@ -2043,6 +1944,12 @@ register_task_regression_routes(
     begin_serialized_write, DATABASE_URL, now, assess_artifact_quality,
     artifact_quality_policy_snapshot, task_project, event,
 )
+
+from app.api.members import register_member_creation_route
+register_member_creation_route(app, conn, actor, is_admin, now, hash_password)
+
+from app.api.projects.operations import register_project_operations_routes
+register_project_operations_routes(app, conn, actor, require_project_access)
 
 register_profile_routes(app, conn, actor, require_member_actor, event)
 register_password_routes(app, conn, actor, require_member_actor, verify_password, hash_password, issue_member_token)
