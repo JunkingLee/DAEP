@@ -13,7 +13,8 @@ WORKER={'Authorization':'Bearer '+os.environ['DAEP_WORKER_TOKEN']}
 
 def test_runtime_requires_postgres_without_legacy_test_switch(monkeypatch):
     import pytest
-    monkeypatch.setattr(main_module, 'DATABASE_URL', '')
+    from app.core.database import connection as database_connection
+    monkeypatch.setattr(database_connection, 'DATABASE_URL', '')
     monkeypatch.delenv('DAEP_TEST_ALLOW_SQLITE', raising=False)
     with pytest.raises(RuntimeError, match='PostgreSQL is required'):
         main_module.conn()
