@@ -32,6 +32,10 @@ def register_workflow_configuration_routes(app, conn, actor, require_member_acto
             stages=sorted([x.model_dump(exclude_none=True) for x in b.stages],key=lambda x:x['order'])
             if not any(str(x.get('key','')).upper()=='REVIEW' for x in stages):
                 raise HTTPException(422,'System governance requires a REVIEW stage')
+            for stage in stages:
+                run_status=stage.get('run_status')
+                if run_status is not None and run_status not in ('ACTIVE','COMPLETED','CANCELLED'):
+                    raise HTTPException(422,detail={'message':'Invalid Workflow Run lifecycle status','stage_key':stage.get('key')})
             if [x['order'] for x in stages] != list(range(1,len(stages)+1)): raise HTTPException(422,'Stage order must be contiguous from 1')
             if len({x['key'] for x in stages}) != len(stages): raise HTTPException(422,'Stage keys must be unique')
             project_members=c.execute('SELECT member_id,role FROM project_members WHERE project_id=?',(pid,)).fetchall()

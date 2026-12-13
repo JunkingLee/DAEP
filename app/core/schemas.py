@@ -98,7 +98,7 @@ class WorkflowStageIn(BaseModel):
     sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)
     next_keys:list[str]=Field(default_factory=list,max_length=30)
     node_config:dict=Field(default_factory=dict)
-    run_status:Optional[str]=Field(default=None,pattern='^(ACTIVE|COMPLETED|CANCELLED)
+    run_status:Optional[str]=None
 class WorkflowConfigIn(BaseModel):
     stages:list[WorkflowStageIn]=Field(min_length=1,max_length=30)
     enabled:bool=True
