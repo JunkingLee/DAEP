@@ -961,7 +961,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                     **dict(execution),
                     "artifacts": [dict(item) for item in artifacts],
                 })
-            from app.workflow_orchestrator import evaluate_workflow_orchestration
+            from app.workflow.engine.orchestrator import evaluate_workflow_orchestration
             decision = evaluate_workflow_orchestration(
                 workflow_snapshot=snapshot,
                 current_stage_key=run["current_stage_key"],
@@ -1035,7 +1035,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                     (tenant_id, execution["id"]),
                 ).fetchall()
                 executions.append({**dict(execution), "artifacts": [dict(a) for a in artifacts]})
-            from app.workflow_orchestrator import evaluate_workflow_orchestration
+            from app.workflow.engine.orchestrator import evaluate_workflow_orchestration
             decision = evaluate_workflow_orchestration(
                 workflow_snapshot=snapshot,
                 current_stage_key=run["current_stage_key"],
@@ -1132,7 +1132,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             planned_execution = None
             rework_executions = []
             if next_type == "AGENT" and decision.get("decision") == "REWORK_REQUIRED":
-                from app.workflow_agent_execution_store import create_retry_execution
+                from app.workflow.stores.agent_execution import create_retry_execution
                 rework_sources = [
                     item for item in executions
                     if str(item.get("stage_key") or "").upper() == str(run["current_stage_key"] or "").upper()
@@ -1172,7 +1172,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 planned_execution = rework_executions[0] if rework_executions else None
                 created = bool(rework_executions)
             elif next_type == "AGENT":
-                from app.workflow_agent_execution_store import create_or_get_orchestrated_execution
+                from app.workflow.stores.agent_execution import create_or_get_orchestrated_execution
                 try:
                     planned_execution, created = create_or_get_orchestrated_execution(
                         c, tenant_id=tenant_id, project_id=project_id, task_id=run["task_id"],
