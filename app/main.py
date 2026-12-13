@@ -859,90 +859,6 @@ def rotate_member_token(member_id:str,authorization:str=Header(None)):
         event(c,'member.token.rotated',a['id'],None,{'member_id':member_id},tenant_override=target['tenant_id'])
     return {'member_id':member_id,'token':token,'token_status':'ACTIVE','token_created_at':created}
 
-@app.get('/api/v1/projects/{pid}/governance')
-def project_governance_snapshot(pid:str,authorization:str=Header(None)):
-    a=actor(authorization)
-    with conn() as c:
-        require_project_access(c,pid,a)
-        rows=c.execute("""SELECT t.id,t.status,t.progress,t.updated_at,a.member_id,m.name AS member_name
-            FROM tasks t JOIN requirements r ON r.id=t.requirement_id
-            LEFT JOIN assignments a ON a.task_id=t.id LEFT JOIN members m ON m.id=a.member_id
-            WHERE r.project_id=? ORDER BY t.id""",(pid,)).fetchall()
-        task_ids=set(); task_state={}
-        for row in rows:
-            task_ids.add(row['id'])
-            task_state[row['id']]={'status':row['status'],'progress':row['progress']}
-        total=len(task_ids)
-        status_counts={}
-        for item in task_state.values(): status_counts[item['status']]=status_counts.get(item['status'],0)+1
-        responsibility={}
-        for row in rows:
-            if not row['member_id']: continue
-            slot=responsibility.setdefault(row['member_id'],{'member_id':row['member_id'],'member_name':row['member_name'],'assigned_task_ids':[],'done':0,'active':0,'review':0,'blocked':0})
-            if row['id'] not in slot['assigned_task_ids']:
-                slot['assigned_task_ids'].append(row['id'])
-                if row['status']=='DONE': slot['done']+=1
-                elif row['status']=='REVIEW': slot['review']+=1
-                elif row['status']=='BLOCKED': slot['blocked']+=1
-                else: slot['active']+=1
-        packages=c.execute("SELECT risk_state,COUNT(*) AS n FROM task_work_packages WHERE project_id=? AND status='ACTIVE' GROUP BY risk_state",(pid,)).fetchall()
-        package_risks={x['risk_state']:x['n'] for x in packages}
-        pending_reviews=status_counts.get('REVIEW',0)
-        delivery_health=project_message_delivery_health(pid,authorization,120,300,500)
-        review_rows=c.execute("""SELECT e.payload,e.created_at FROM events e
-            WHERE e.event_type='message.delivery.incident.reviewed' AND e.payload LIKE ?
-            ORDER BY e.created_at DESC LIMIT 1000""",('%'+pid+'%',)).fetchall()
-        latest_reviews={}
-        for review_row in review_rows:
-            try:
-                payload=json.loads(review_row['payload'] or '{}')
-                if payload.get('project_id')!=pid: continue
-                mid=payload.get('message_id')
-                if mid and mid not in latest_reviews:
-                    latest_reviews[mid]={'disposition':payload.get('disposition'),'comment':payload.get('comment'),
-                                         'reviewed_at':review_row['created_at']}
-            except (TypeError,ValueError):
-                continue
-        reviewed_incidents=[]
-        open_incidents=0; resolved_incidents=0; accepted_risk_incidents=0; investigating_incidents=0
-        for incident in delivery_health.get('incidents',[]):
-            review=latest_reviews.get(incident['message_id'])
-            disposition=review.get('disposition') if review else 'UNREVIEWED'
-            item=dict(incident)
-            item['review_disposition']=disposition
-            item['reviewed_at']=review.get('reviewed_at') if review else None
-            reviewed_incidents.append(item)
-            if disposition=='RESOLVED': resolved_incidents+=1
-            elif disposition=='ACCEPTED_RISK': accepted_risk_incidents+=1
-            else:
-                open_incidents+=1
-                if disposition=='INVESTIGATING': investigating_incidents+=1
-        daily=c.execute("""SELECT substr(m.created_at,1,10) AS day,COUNT(*) AS created,
-            SUM(CASE WHEN m.status IN ('ACKNOWLEDGED','REJECTED') THEN 1 ELSE 0 END) AS terminal_ack
-            FROM messages m JOIN tasks t ON t.id=m.task_id JOIN requirements r ON r.id=t.requirement_id
-            WHERE r.project_id=? AND m.created_at>=? GROUP BY substr(m.created_at,1,10) ORDER BY day""",
-            (pid,datetime.now(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0).isoformat())).fetchall()
-        delivery_trend=[{'date':x['day'],'messages_created':x['created'],'terminal_ack':x['terminal_ack'] or 0} for x in daily]
-        message_delivery_governance={
-            'checked_messages':delivery_health.get('checked_messages',0),
-            'dispatch_counts':delivery_health.get('dispatch_counts',{}),
-            'ack_counts':delivery_health.get('ack_counts',{}),
-            'incident_count':delivery_health.get('incident_count',0),
-            'open_incidents':open_incidents,'investigating_incidents':investigating_incidents,
-            'resolved_incidents':resolved_incidents,'accepted_risk_incidents':accepted_risk_incidents,
-            'incidents':reviewed_incidents,'trend_since_utc_midnight':delivery_trend,
-            'sla_policy':delivery_health.get('policy'),
-            'truncated':delivery_health.get('truncated',False)
-        }
-        return {'project_id':pid,'task_total':total,'task_status_counts':status_counts,
-            'completed_tasks':status_counts.get('DONE',0),'completion_percent':round(status_counts.get('DONE',0)*100/total) if total else 100,
-            'pending_reviews':pending_reviews,'open_tasks':total-status_counts.get('DONE',0),
-            'active_work_package_risk_counts':package_risks,
-            'at_risk_work_packages':sum(package_risks.get(k,0) for k in ('OVERDUE','BLOCKED_DEPENDENCY','STALLED')),
-            'responsibility':list(responsibility.values()),
-            'completion_gate':'SATISFIED' if total and status_counts.get('DONE',0)==total else ('EMPTY' if not total else 'OPEN'),
-            'message_delivery':message_delivery_governance}
-
 DEFAULT_PROJECT_WORKFLOW={'enabled':True,'stages':[{'key':'READY','name':'需求进入','order':1,'approval_role':'none','sla_seconds':None,'next_keys':['IN_PROGRESS','REVIEW']},{'key':'IN_PROGRESS','name':'执行','order':2,'approval_role':'none','sla_seconds':172800,'next_keys':['REVIEW']},{'key':'REVIEW','name':'评审验收','order':3,'approval_role':'reviewer','sla_seconds':86400,'next_keys':['DONE']},{'key':'DONE','name':'完成交付','order':4,'approval_role':'none','sla_seconds':None,'next_keys':[],'run_status':'COMPLETED'}]}
 SYSTEM_GOVERNANCE_GATES={
     'REVIEW_REQUIRED':{'enabled':True,'required_roles':['reviewer'],'required_evidence':True,'required_all_tasks_done':False,'applies_to':'DONE'},
@@ -1331,39 +1247,6 @@ def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
         actor_type='AGENT' if _agent_ctx.get() else 'MEMBER',comment=comment,
         stages=workflow_stages,stamp=stamp)
     return eid
-
-@app.get('/api/v1/projects/{pid}/audit')
-def project_audit(pid:str,limit:int=100,before:str='',event_type:str='',authorization:str=Header(None)):
-    a=actor(authorization); limit=max(1,min(limit,500))
-    with conn() as c:
-        require_project_access(c,pid,a)
-        sql="SELECT e.* FROM events e LEFT JOIN tasks t ON t.id=e.task_id LEFT JOIN requirements r ON r.id=t.requirement_id WHERE (r.project_id=? OR (e.task_id IS NULL AND e.payload LIKE ?))"
-        args=[pid,'%\"project_id\"%\"'+pid+'\"%']
-        if before: sql+=" AND e.created_at<?"; args.append(before)
-        if event_type: sql+=" AND e.event_type=?"; args.append(event_type)
-        sql+=" ORDER BY e.created_at DESC LIMIT ?"; args.append(limit)
-        rows=c.execute(sql,args).fetchall()
-        return {'project_id':pid,'items':[{'id':x['id'],'event_type':x['event_type'],'actor_member_id':x['actor_member_id'],'task_id':x['task_id'],'payload':json.loads(x['payload'] or '{}'),'created_at':x['created_at']} for x in rows]}
-
-@app.get('/api/v1/projects/{pid}/audit.csv')
-def export_project_audit(pid:str,limit:int=5000,authorization:str=Header(None)):
-    a=actor(authorization); limit=max(1,min(limit,10000))
-    with conn() as c:
-        require_project_access(c,pid,a)
-        rows=c.execute("""SELECT e.id,e.event_type,e.actor_member_id,e.task_id,e.payload,e.created_at
-            FROM events e LEFT JOIN tasks t ON t.id=e.task_id LEFT JOIN requirements r ON r.id=t.requirement_id
-            WHERE (r.project_id=? OR (e.task_id IS NULL AND e.payload LIKE ?)) ORDER BY e.created_at DESC LIMIT ?""",(pid,'%\"project_id\"%\"'+pid+'\"%',limit)).fetchall()
-        def q(v): return '"'+str(v if v is not None else '').replace('"','""')+'"'
-        lines=['id,event_type,actor_member_id,task_id,created_at,payload']
-        for x in rows: lines.append(','.join(q(v) for v in (x['id'],x['event_type'],x['actor_member_id'],x['task_id'],x['created_at'],x['payload'])))
-        return Response(content='\n'.join(lines)+'\n',media_type='text/csv',headers={'Content-Disposition':f'attachment; filename="daep-audit-{pid}.csv"'})
-
-@app.get('/api/v1/me/tasks')
-def my_tasks(authorization:str=Header(None)):
-    a=actor(authorization)
-    if a.get('actor_type')=='AGENT':
-        raise HTTPException(403,'Use /api/v1/agents/me/tasks for Agent assignments')
-    with conn() as c: return [dict(x) for x in c.execute('SELECT t.* FROM tasks t JOIN assignments s ON s.task_id=t.id JOIN requirements r ON r.id=t.requirement_id JOIN projects p ON p.id=r.project_id WHERE s.member_id=? AND p.tenant_id=? ORDER BY t.created_at DESC',(a['id'],a.get('tenant_id','tenant-default')))]
 
 def sync_work_package_parent(c,child_task_id,actor_member_id,trigger):
     """Keep a work-package parent truthful without bypassing its human review gate."""
@@ -2565,6 +2448,15 @@ notification_delivery_helpers = register_notification_delivery_routes(
     DATABASE_URL, is_admin, begin_serialized_write, require_project_access, event,
 )
 project_message_delivery_health = notification_delivery_helpers["project_message_delivery_health"]
+
+from app.api.projects.governance_snapshot import register_project_governance_snapshot_routes
+register_project_governance_snapshot_routes(
+    app, conn, actor, require_project_access, project_message_delivery_health,
+)
+from app.api.projects.audit import register_project_audit_routes
+register_project_audit_routes(app, conn, actor, require_project_access)
+from app.api.tasks.mine import register_my_task_routes
+register_my_task_routes(app, conn, actor)
 from app.workflow.api.agent_execution import register_workflow_agent_execution_routes
 register_workflow_agent_execution_routes(
     app, conn, actor, require_project_access, require_task_access, require_worker, now,
