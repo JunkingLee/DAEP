@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse, RedirectResponse, JSONResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from app.core.auth.passwords import hash_password, verify_password
 from app.core.access.policies import build_access_policy_services, task_project
 
 from app.core.quality.artifacts import assess_artifact_quality, DEFAULT_ARTIFACT_QUALITY_POLICY, QUALITY_POLICY_FIELDS
@@ -445,22 +446,6 @@ def init():
         c.execute("INSERT INTO project_members(project_id,member_id,role,joined_at) SELECT id,created_by,'owner',created_at FROM projects WHERE created_by IS NOT NULL ON CONFLICT(project_id,member_id) DO NOTHING")
         c.execute("INSERT INTO project_members(project_id,member_id,role,joined_at) SELECT DISTINCT r.project_id,a.member_id,'member',t.created_at FROM assignments a JOIN tasks t ON t.id=a.task_id JOIN requirements r ON r.id=t.requirement_id ON CONFLICT(project_id,member_id) DO NOTHING")
     # Keep direct init() callers (including maintenance scripts and tests) schema-complete.
-
-def hash_password(password):
-    salt=secrets.token_bytes(16)
-    digest=hashlib.pbkdf2_hmac('sha256',password.encode(),salt,310000)
-    return 'pbkdf2_sha256$310000$'+base64.urlsafe_b64encode(salt).decode().rstrip('=')+'$'+base64.urlsafe_b64encode(digest).decode().rstrip('=')
-
-def verify_password(password,encoded):
-    try:
-        scheme,iters,salt_b64,digest_b64=encoded.split('$',3)
-        if scheme!='pbkdf2_sha256': return False
-        salt=base64.urlsafe_b64decode(salt_b64+'===')
-        expected=base64.urlsafe_b64decode(digest_b64+'===')
-        actual=hashlib.pbkdf2_hmac('sha256',password.encode(),salt,int(iters))
-        return secrets.compare_digest(actual,expected)
-    except Exception:
-        return False
 
 def issue_member_token(member_id):
     raw=secrets.token_urlsafe(48)
