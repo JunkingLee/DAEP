@@ -498,24 +498,6 @@ def actor(authorization):
     _agent_ctx.set('')
     return data
 
-def is_admin(a): return a.get('role') == 'admin' and a.get('tenant_id') == 'tenant-default'
-
-def require_member_actor(a):
-    if a.get('actor_type') != 'MEMBER':
-        raise HTTPException(403,'Human Member authentication required')
-
-def require_project_planning_access(c, project_id, a):
-    """Allow project product owners to create requirements and tasks, without granting governance rights."""
-    require_project_access(c,project_id,a,write=False)
-    project=c.execute('SELECT status FROM projects WHERE id=?',(project_id,)).fetchone()
-    if project and project['status']=='CLOSED':
-        raise HTTPException(409,'Project is closed')
-    if is_admin(a): return
-    if a.get('actor_type')=='AGENT':
-        raise HTTPException(403,'Agent cannot create project requirements or tasks')
-    row=c.execute('SELECT role,work_function FROM project_members WHERE project_id=? AND member_id=?',(project_id,a['id'])).fetchone()
-    if not row or (row['role'] not in ('owner','manager') and row['work_function']!='product'):
-        raise HTTPException(403,'Project manager or product work function required')
 def enqueue_member_notification(c, recipient_member_id, tenant_id, task_id, project_id,
                                 message_type, title, content, priority='NORMAL', idempotency_key=None):
     """Persist a durable Member inbox item and its broker outbox envelope."""
@@ -665,43 +647,6 @@ def require_worker(authorization):
     _service_ctx.set(True)
     return None
 
-def require_project_access(c, project_id, a, write=False):
-    project=c.execute('SELECT tenant_id,status FROM projects WHERE id=?',(project_id,)).fetchone()
-    if not project: raise HTTPException(404,'Project not found')
-    if project['tenant_id'] != a.get('tenant_id','tenant-default') and not is_admin(a):
-        raise HTTPException(403,'Tenant isolation violation')
-    if write and project['status']=='CLOSED': raise HTTPException(409,'Project is closed')
-    if is_admin(a): return
-    if a.get('actor_type')=='AGENT':
-        binding=c.execute("SELECT 1 FROM agent_project_bindings WHERE project_id=? AND agent_id=? AND status='ACTIVE'",
-            (project_id,a['agent_id'])).fetchone()
-        if not binding: raise HTTPException(403,'Agent project binding required')
-        if write: raise HTTPException(403,'Agent cannot perform project-level governance or administration')
-        return
-    row=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(project_id,a['id'])).fetchone()
-    if not row: raise HTTPException(403,'Project membership required')
-    if write and row['role'] not in ('owner','manager'): raise HTTPException(403,'Project manager role required')
-def task_project(c, tid):
-    r=c.execute('SELECT r.project_id FROM tasks t JOIN requirements r ON r.id=t.requirement_id WHERE t.id=?',(tid,)).fetchone()
-    return r['project_id'] if r else None
-def require_task_access(c, tid, a, assigned_only=False):
-    pid=task_project(c,tid)
-    if not pid: raise HTTPException(404,'Task not found')
-    project=c.execute('SELECT status FROM projects WHERE id=?',(pid,)).fetchone()
-    closed=bool(project and project['status']=='CLOSED')
-    if is_admin(a):
-        if assigned_only and closed: raise HTTPException(409,'Project is closed')
-        return
-    if a.get('actor_type')=='AGENT':
-        if assigned_only:
-            raise HTTPException(403,'Human Member task assignment required')
-        require_agent_task_grant(c,a,tid,'task.read')
-        return
-    if assigned_only:
-        if closed: raise HTTPException(409,'Project is closed')
-        ok=c.execute('SELECT 1 FROM assignments WHERE task_id=? AND member_id=?',(tid,a['id'])).fetchone()
-        if not ok: raise HTTPException(403,'Task assignment required')
-    else: require_project_access(c,pid,a)
 
 def event(c,typ,member,task,payload,key=None,tenant_override=None):
     eid='evt_'+uuid.uuid4().hex
@@ -754,6 +699,18 @@ _work_package_services = build_work_package_services(now=now, event=event)
 sync_work_package_parent = _work_package_services["sync_work_package_parent"]
 
 from app.agents.services.task_grants import build_task_grant_services
+
+from app.core.access.policies import build_access_policy_services
+_access_policy_services = build_access_policy_services(
+    require_agent_task_grant=require_agent_task_grant,
+)
+is_admin = _access_policy_services["is_admin"]
+require_member_actor = _access_policy_services["require_member_actor"]
+require_project_planning_access = _access_policy_services["require_project_planning_access"]
+require_project_access = _access_policy_services["require_project_access"]
+task_project = _access_policy_services["task_project"]
+require_task_access = _access_policy_services["require_task_access"]
+
 
 _task_grant_services = build_task_grant_services(now=now, event=event, DATABASE_URL=DATABASE_URL)
 AGENT_TASK_GRANT_SCOPES = _task_grant_services["AGENT_TASK_GRANT_SCOPES"]
