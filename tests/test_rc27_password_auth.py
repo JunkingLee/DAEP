@@ -1,7 +1,9 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MAIN = (ROOT / "app" / "main.py").read_text(encoding="utf-8") + "\n" + "\n".join(\n    path.read_text(encoding="utf-8") for path in sorted((ROOT / "app" / "api").rglob("*.py"))\n) + "\n" + (ROOT / "app" / "workflow" / "api" / "configuration.py").read_text(encoding="utf-8")
+MAIN = (ROOT / "app" / "main.py").read_text(encoding="utf-8") + "\n" + "\n".join(
+    path.read_text(encoding="utf-8") for path in sorted((ROOT / "app" / "api").rglob("*.py"))
+) + "\n" + (ROOT / "app" / "workflow" / "api" / "configuration.py").read_text(encoding="utf-8")
 
 
 def test_rc27_password_auth_backend_contract():
