@@ -29,7 +29,9 @@ def register_workflow_configuration_routes(app, conn, actor, require_member_acto
         with conn() as c:
             require_project_access(c,pid,a,write=True)
             if not (is_admin(a) or project_role(c,pid,a) in ('owner','manager')): raise HTTPException(403,'Project manager or platform administrator required')
-            stages=sorted([x.model_dump() for x in b.stages],key=lambda x:x['order'])
+            stages=sorted([x.model_dump(exclude_none=True) for x in b.stages],key=lambda x:x['order'])
+            if not any(str(x.get('key','')).upper()=='REVIEW' for x in stages):
+                raise HTTPException(422,'System governance requires a REVIEW stage')
             if [x['order'] for x in stages] != list(range(1,len(stages)+1)): raise HTTPException(422,'Stage order must be contiguous from 1')
             if len({x['key'] for x in stages}) != len(stages): raise HTTPException(422,'Stage keys must be unique')
             project_members=c.execute('SELECT member_id,role FROM project_members WHERE project_id=?',(pid,)).fetchall()
@@ -99,6 +101,12 @@ def register_workflow_configuration_routes(app, conn, actor, require_member_acto
                 raise HTTPException(422,'Workflow templates cannot bind an approval person; configure the approver on the project Workflow')
             normalized_stage={'key':key,'name':name,'order':index,'approval_role':role,
                               'sla_seconds':sla,'next_keys':list(dict.fromkeys(x.strip().upper() for x in next_keys if x.strip()))}
+            run_status=raw.get('run_status')
+            if run_status is not None:
+                run_status=str(run_status).upper()
+                if run_status not in ('ACTIVE','COMPLETED','CANCELLED'):
+                    raise HTTPException(422,detail={'message':'Invalid Workflow Run lifecycle status','stage_key':key})
+                normalized_stage['run_status']=run_status
             # Keep schema-v1 exports byte-for-byte compatible for legacy stages; persist
             # node_config only when the author explicitly supplied node configuration.
             if raw.get('node_config'):

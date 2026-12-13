@@ -98,6 +98,33 @@ class WorkflowStageIn(BaseModel):
     sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)
     next_keys:list[str]=Field(default_factory=list,max_length=30)
     node_config:dict=Field(default_factory=dict)
+    run_status:Optional[str]=Field(default=None,pattern='^(ACTIVE|COMPLETED|CANCELLED)
+class WorkflowConfigIn(BaseModel):
+    stages:list[WorkflowStageIn]=Field(min_length=1,max_length=30)
+    enabled:bool=True
+
+class WorkflowTemplateCreateIn(BaseModel):
+    name:str=Field(min_length=1,max_length=120)
+    description:str=Field(default='',max_length=1000)
+    category:str=Field(default='custom',min_length=1,max_length=40)
+    visibility:str=Field(default='PRIVATE',max_length=16)
+    stages:list[WorkflowStageIn]=Field(min_length=2,max_length=30)
+
+class WorkflowTemplateUpdateIn(WorkflowTemplateCreateIn):
+    expected_version:int=Field(ge=1)
+
+class GateConfigIn(BaseModel):
+    enabled:bool=True
+    required_roles:list[str]=Field(default_factory=list,max_length=10)
+    required_evidence:bool=False
+    required_all_tasks_done:bool=False
+    applies_to:str=Field(default='DONE',min_length=1,max_length=80)
+
+class RequirementAcceptanceIn(BaseModel):
+    decision:str=Field(pattern='^(APPROVE|REJECT)$')
+    verified_criteria:list[int]=Field(default_factory=list,max_length=100)
+    comment:str=Field(default='',max_length=4000)
+)
 
 class WorkflowConfigIn(BaseModel):
     stages:list[WorkflowStageIn]=Field(min_length=1,max_length=30)

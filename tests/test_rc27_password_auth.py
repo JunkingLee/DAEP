@@ -164,7 +164,7 @@ def test_rc31_mutation_endpoint_scope_matrix_is_explicit():
         "@app.post('/api/v1/tasks')": ["require_project_planning_access(c,req['project_id'],a)"],
         "@app.post('/api/v1/tasks/{tid}/progress')": ["require_task_access(c,tid,a,assigned_only=True)"],
         "@app.post('/api/v1/tasks/{tid}/blocked')": ["require_task_access(c,tid,a,assigned_only=True)"],
-        "@app.post('/api/v1/tasks/{tid}/artifacts')": ["require_task_access(c,tid,a,assigned_only=True)"],
+        "@app.post('/api/v1/tasks/{tid}/artifacts')": ["require_task_access(c, tid, a, assigned_only=True)"],
         "@app.post('/api/v1/tasks/{tid}/review')": ["Reviewer role required"],
         "@app.post('/api/v1/projects/{pid}/members')": ["require_project_access(c,pid,a,write=True)"],
         "@app.post('/api/v1/projects/{pid}/role-change-requests')": ["require_project_access(c,pid,a,write=True)"],
