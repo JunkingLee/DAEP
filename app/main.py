@@ -543,38 +543,6 @@ def web_app():
         raise HTTPException(503,'Web application assets are not built')
     return FileResponse(index)
 
-@app.get('/api/v1/projects/{pid}/bound-agent-identities')
-def list_project_bound_agent_identities(pid:str,authorization:str=Header(None)):
-    a=actor(authorization)
-    if a.get('actor_type')!='MEMBER':
-        raise HTTPException(403,'Member authentication required')
-    with conn() as c:
-        require_project_access(c,pid,a)
-        project=c.execute("SELECT tenant_id,status FROM projects WHERE id=?",(pid,)).fetchone()
-        if not project:
-            raise HTTPException(404,'Project not found')
-        rows=c.execute("""SELECT ag.id,ag.name,ag.description,ag.status,ag.owner_member_id,
-            ag.tenant_id,ag.created_at,ag.updated_at,ag.last_seen_at
-            FROM agents ag JOIN agent_project_bindings b
-              ON b.agent_id=ag.id AND b.project_id=? AND b.tenant_id=ag.tenant_id
-            WHERE ag.tenant_id=? AND ag.status='ACTIVE' AND b.status='ACTIVE'
-            ORDER BY ag.name,ag.id""",(pid,project['tenant_id'])).fetchall()
-        return {'items':[dict(row) for row in rows]}
-
-@app.get('/api/v1/agents/me/tasks')
-def list_my_agent_tasks(authorization:str=Header(None)):
-    a=actor(authorization)
-    if a.get('actor_type')!='AGENT': raise HTTPException(403,'Agent Token required')
-    with conn() as c:
-        rows=c.execute("""SELECT x.id assignment_id,x.status assignment_status,x.created_at assigned_at,x.accepted_at,
-            t.id task_id,t.title,t.description,t.status task_status,t.progress,t.updated_at,
-            r.id requirement_id,r.title requirement_title,r.project_id,p.name project_name
-            FROM agent_task_assignments x JOIN tasks t ON t.id=x.task_id
-            JOIN requirements r ON r.id=t.requirement_id JOIN projects p ON p.id=x.project_id
-            JOIN agent_project_bindings b ON b.project_id=x.project_id AND b.agent_id=x.agent_id AND b.status='ACTIVE'
-            WHERE x.agent_id=? AND x.status IN ('ASSIGNED','ACCEPTED') AND p.status='ACTIVE'
-            ORDER BY x.created_at DESC""",(a['agent_id'],)).fetchall()
-        return {'agent_id':a['agent_id'],'items':[dict(x) for x in rows]}
 
 @app.get('/health')
 def health():
