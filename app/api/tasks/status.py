@@ -8,7 +8,7 @@ def register_task_status_routes(
     app, conn, actor, require_agent_task_grant, require_task_access, task_project,
     active_workflow_run_stages, project_workflow_config, enforce_workflow_transition,
     enforce_orchestrated_stage_exit, enforce_task_review_request, enforce_task_quality_stage,
-    record_task_review_stage, sync_work_package_parent, event,
+    record_task_review_stage, sync_work_package_parent, event, now,
 ):
     @app.post('/api/v1/tasks/{tid}/progress')
     def progress(tid:str,b:ProgressIn,authorization:str=Header(None),idempotency_key:str=Header(None)):
@@ -58,7 +58,7 @@ def register_task_status_routes(
             eid=event(c,'task.progress.updated',a['id'],tid,b.model_dump(),scoped_key)
         return {'event_id':eid,'task_id':tid,'progress':b.progress}
     @app.post('/api/v1/tasks/{tid}/blocked')
-        def blocked(tid:str,b:dict,authorization:str=Header(None)):
+    def blocked(tid:str,b:dict,authorization:str=Header(None)):
         a=actor(authorization)
         with conn() as c:
             if a.get('actor_type')=='AGENT':
@@ -70,5 +70,3 @@ def register_task_status_routes(
                 sync_work_package_parent(c,tid,a['id'],'blocked')
             eid=event(c,'task.blocked',a['id'],tid,b)
         return {'event_id':eid,'status':'BLOCKED'}
-        
-        
