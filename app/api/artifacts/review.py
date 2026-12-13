@@ -2,7 +2,7 @@ import json, uuid
 from fastapi import HTTPException, Header
 
 from app.artifact_quality import assess_artifact_quality
-from app.schemas import ArtifactIn
+from app.core.schemas import ArtifactIn
 
 
 def register_artifact_review_routes(
