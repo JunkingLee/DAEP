@@ -2034,7 +2034,7 @@ def project_governance_snapshot(pid:str,authorization:str=Header(None)):
             'completion_gate':'SATISFIED' if total and status_counts.get('DONE',0)==total else ('EMPTY' if not total else 'OPEN'),
             'message_delivery':message_delivery_governance}
 
-DEFAULT_PROJECT_WORKFLOW={'enabled':True,'stages':[{'key':'READY','name':'需求进入','order':1,'approval_role':'none','sla_seconds':None,'next_keys':['IN_PROGRESS','REVIEW']},{'key':'IN_PROGRESS','name':'执行','order':2,'approval_role':'none','sla_seconds':172800,'next_keys':['REVIEW']},{'key':'REVIEW','name':'评审验收','order':3,'approval_role':'reviewer','sla_seconds':86400,'next_keys':['DONE']},{'key':'DONE','name':'完成交付','order':4,'approval_role':'none','sla_seconds':None,'next_keys':[]}]}
+DEFAULT_PROJECT_WORKFLOW={'enabled':True,'stages':[{'key':'READY','name':'需求进入','order':1,'approval_role':'none','sla_seconds':None,'next_keys':['IN_PROGRESS','REVIEW']},{'key':'IN_PROGRESS','name':'执行','order':2,'approval_role':'none','sla_seconds':172800,'next_keys':['REVIEW']},{'key':'REVIEW','name':'评审验收','order':3,'approval_role':'reviewer','sla_seconds':86400,'next_keys':['DONE']},{'key':'DONE','name':'完成交付','order':4,'approval_role':'none','sla_seconds':None,'next_keys':[],'run_status':'COMPLETED'}]}
 SYSTEM_GOVERNANCE_GATES={
     'REVIEW_REQUIRED':{'enabled':True,'required_roles':['reviewer'],'required_evidence':True,'required_all_tasks_done':False,'applies_to':'DONE'},
     'DELIVERY_EVIDENCE':{'enabled':True,'required_roles':['owner','manager','reviewer'],'required_evidence':True,'required_all_tasks_done':True,'applies_to':'DONE'}
@@ -3110,6 +3110,13 @@ def update_project_quality_risk(pid:str,risk_id:str,b:dict,authorization:str=Hea
             (pid,risk_id)).fetchone()
         return {'risk':dict(updated),'audit_event_id':audit_id}
 
+
+@app.get('/api/v1/projects/{pid}/quality-policy')
+def get_project_artifact_quality_policy(pid:str,authorization:str=Header(None)):
+    a=actor(authorization)
+    with conn() as c:
+        require_project_access(c,pid,a)
+        return {'project_id':pid,**project_artifact_quality_policy(c,pid)}
 
 @app.put('/api/v1/projects/{pid}/quality-policy')
 def set_project_artifact_quality_policy(pid:str,b:dict,authorization:str=Header(None)):

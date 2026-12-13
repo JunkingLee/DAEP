@@ -54,7 +54,7 @@ def test_platform_member_ui_requires_a_known_initial_web_password():
 def test_task_creation_starts_workflow_run_from_current_project_snapshot():
     modal = (ROOT / "web2.0" / "src" / "components" / "modals" / "ProjectAndWorkModals.vue").read_text(encoding="utf-8")
     main = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
-    run_store = (ROOT / "app" / "workflow_run_store.py").read_text(encoding="utf-8")
+    run_store = (ROOT / "app" / "workflow" / "stores" / "runs.py").read_text(encoding="utf-8")
     guide = (ROOT / "docs" / "LOCAL_DEVELOPMENT.md").read_text(encoding="utf-8")
     assert "await api('/api/v1/tasks'" in modal
     assert "start_workflow_run(" in main

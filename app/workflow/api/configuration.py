@@ -98,7 +98,6 @@ def register_workflow_configuration_routes(app, conn, actor, require_member_acto
             if approval_member_id:
                 raise HTTPException(422,'Workflow templates cannot bind an approval person; configure the approver on the project Workflow')
             normalized_stage={'key':key,'name':name,'order':index,'approval_role':role,
-                              'approval_member_id':None,
                               'sla_seconds':sla,'next_keys':list(dict.fromkeys(x.strip().upper() for x in next_keys if x.strip()))}
             # Keep schema-v1 exports byte-for-byte compatible for legacy stages; persist
             # node_config only when the author explicitly supplied node configuration.

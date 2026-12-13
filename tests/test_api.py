@@ -2749,7 +2749,7 @@ def test_rc26_workflow_runtime_enforces_custom_gate_and_stage_exit_approval():
             {'key':'OPEN','name':'需求','order':1,'approval_role':'none','sla_seconds':None},
             {'key':'TEST','name':'测试','order':2,'approval_role':'none','sla_seconds':3600},
             {'key':'REVIEW','name':'审核','order':3,'approval_role':'reviewer','sla_seconds':7200},
-            {'key':'DONE','name':'完成','order':4,'approval_role':'none','sla_seconds':None},
+            {'key':'DONE','name':'完成','order':4,'approval_role':'none','sla_seconds':None,'run_status':'COMPLETED'},
         ],
     })
     assert workflow.status_code == 200, workflow.text
@@ -2908,9 +2908,12 @@ def test_rc32_gate_and_workflow_scope_cannot_cross_projects():
     project_b=client.post('/api/v1/projects',headers=ADMIN,json={'name':'RC32 Scope B'}).json()
     pid_a,pid_b=project_a['id'],project_b['id']
     manager=client.post('/api/v1/members',headers=ADMIN,json={'name':'RC32 Scope Manager'}).json()
+    reviewer=client.post('/api/v1/members',headers=ADMIN,json={'name':'RC32 Scope Reviewer'}).json()
     outsider=client.post('/api/v1/members',headers=ADMIN,json={'name':'RC32 Scope Outsider'}).json()
     assert client.post(f'/api/v1/projects/{pid_a}/members',headers=ADMIN,json={
         'member_id':manager['id'],'role':'manager'}).status_code==200
+    assert client.post(f'/api/v1/projects/{pid_a}/members',headers=ADMIN,json={
+        'member_id':reviewer['id'],'role':'reviewer'}).status_code==200
     assert client.post(f'/api/v1/projects/{pid_b}/members',headers=ADMIN,json={
         'member_id':outsider['id'],'role':'member'}).status_code==200
     mh={'Authorization':'Bearer '+manager['token']}
@@ -3919,7 +3922,7 @@ def test_artifact_quality_endpoint_is_registered():
 
 def test_artifact_quality_gate_is_enforced_for_human_approval():
     from pathlib import Path
-    source = Path('app/main.py').read_text(encoding='utf-8')
+    source = Path('app/main.py').read_text(encoding='utf-8') + Path('app/api/artifacts/review.py').read_text(encoding='utf-8')
     assert "Artifact quality gate failed; task approval is blocked" in source
     assert "Artifact quality gate failed; work package approval is blocked" in source
     assert "Artifact quality gate failed; version approval is blocked" in source

@@ -137,7 +137,7 @@ def register_work_package_routes(
             stamp=now()
             agent_assignment_sql="""SELECT id,agent_id,status FROM agent_task_assignments
                 WHERE task_id=? AND project_id=? AND status IN ('ASSIGNED','ACCEPTED')"""
-            if DATABASE_URL.startswith(('postgresql://','postgres://')):
+            if database_url.startswith(('postgresql://','postgres://')):
                 agent_assignment_sql += ' FOR UPDATE'
             active_agent_assignments=c.execute(agent_assignment_sql,
                 (package['child_task_id'],package['project_id'])).fetchall()
