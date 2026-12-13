@@ -14,7 +14,7 @@ from app.core.quality.policy import (
     effective_artifact_quality_policy, artifact_quality_policy_snapshot,
 )
 from app.workflow.engine.governance import (
-    DEFAULT_PROJECT_WORKFLOW, SYSTEM_GOVERNANCE_GATES, validate_workflow_node_config,
+    DEFAULT_PROJECT_WORKFLOW, SYSTEM_GOVERNANCE_GATES, validate_workflow_node_config, project_role,
     project_workflow_config, active_workflow_run_stages,
     enforce_workflow_transition, project_gate_config, enforce_project_gate,
     enforce_workflow_exit, enforce_workflow_stage,
@@ -586,14 +586,6 @@ def logout(authorization:str=Header(None)):
     return {'logged_out':True}
 
 # Platform tenant/member administration routes are registered below.
-
-
-
-def project_role(c,pid,actor_value):
-    row=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,actor_value['id'])).fetchone()
-    return row['role'] if row else None
-
-
 
 
 

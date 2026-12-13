@@ -7,6 +7,11 @@ import json
 from fastapi import HTTPException
 from app.workflow.schemas.nodes import validate_workflow_node_config
 
+
+def project_role(c,pid,actor_value):
+    row=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,actor_value['id'])).fetchone()
+    return row['role'] if row else None
+
 DEFAULT_PROJECT_WORKFLOW={'enabled':True,'stages':[{'key':'READY','name':'需求进入','order':1,'approval_role':'none','sla_seconds':None,'next_keys':['IN_PROGRESS','REVIEW']},{'key':'IN_PROGRESS','name':'执行','order':2,'approval_role':'none','sla_seconds':172800,'next_keys':['REVIEW']},{'key':'REVIEW','name':'评审验收','order':3,'approval_role':'reviewer','sla_seconds':86400,'next_keys':['DONE']},{'key':'DONE','name':'完成交付','order':4,'approval_role':'none','sla_seconds':None,'next_keys':[],'run_status':'COMPLETED'}]}
 SYSTEM_GOVERNANCE_GATES={
     'REVIEW_REQUIRED':{'enabled':True,'required_roles':['reviewer'],'required_evidence':True,'required_all_tasks_done':False,'applies_to':'DONE'},

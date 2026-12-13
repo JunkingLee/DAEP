@@ -5,7 +5,7 @@ GOVERNANCE = (ROOT / "web2.0" / "src" / "views" / "GovernanceView.vue").read_tex
 CANVAS = (ROOT / "web2.0" / "src" / "components" / "WorkflowCanvasEditor.vue").read_text(encoding="utf-8")
 EXECUTION = (ROOT / "web2.0" / "src" / "views" / "WorkflowExecutionView.vue").read_text(encoding="utf-8")
 TASK_DETAIL = (ROOT / "web2.0" / "src" / "components" / "modals" / "TaskDetailModal.vue").read_text(encoding="utf-8")
-MAIN = (ROOT / "app" / "main.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "workflow" / "api" / "configuration.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "api" / "projects" / "members.py").read_text(encoding="utf-8")
+MAIN = (ROOT / "app" / "main.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "workflow" / "api" / "configuration.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "api" / "projects" / "members.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "workflow" / "engine" / "governance.py").read_text(encoding="utf-8")
 
 
 def test_workflow_designer_supports_stage_canvas_and_node_lifecycle():
