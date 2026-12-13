@@ -15,7 +15,7 @@ jobs:
           python - <<'PY'
           import subprocess
           from pathlib import Path
-          old=subprocess.check_output(["git","show","5456909a2efbc9e8bc7e72880f290d956e96bb0a:app/main.py"],text=True)
+          subprocess.run(["git","fetch","origin","5456909a2efbc9e8bc7e72880f290d956e96bb0a","--depth=1"],check=True)\n          old=subprocess.check_output(["git","show","5456909a2efbc9e8bc7e72880f290d956e96bb0a:app/main.py"],text=True)
           marker="    return FileResponse(index)\n"
           pos=[i for i,x in enumerate(old.splitlines(True)) if x==marker]
           if len(pos)<2:
