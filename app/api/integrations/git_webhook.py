@@ -24,7 +24,7 @@ def register_git_webhook_route(app, conn, event, service_ctx, tenant_ctx, admin_
         if delivery and len(delivery)>200: raise HTTPException(422,'Webhook delivery id is too long')
         event_type=str(body.get('event_type') or body.get('action') or x_github_event or x_gitlab_event or 'push')[:80]
         task_id=body.get('task_id'); commit=body.get('after') or body.get('commit_sha')
-        service_reset=_service_ctx.set(True)
+        service_reset=service_ctx.set(True)
         try:
             with conn() as c:
                 if task_id:
@@ -35,10 +35,10 @@ def register_git_webhook_route(app, conn, event, service_ctx, tenant_ctx, admin_
                     tenant_id=str(x_daep_tenant_id or body.get('tenant_id') or '').strip()
                     if not tenant_id: raise HTTPException(422,'X-DAEP-Tenant-ID is required when task_id is absent')
                     if not c.execute("SELECT 1 FROM tenants WHERE id=? AND status='ACTIVE'",(tenant_id,)).fetchone(): raise HTTPException(404,'Tenant not found or inactive')
-            _tenant_ctx.set(tenant_id); _admin_ctx.set(False)
-            _service_ctx.reset(service_reset); service_reset=_service_ctx.set(False)
+            tenant_ctx.set(tenant_id); admin_ctx.set(False)
+            service_ctx.reset(service_reset); service_reset=service_ctx.set(False)
             with conn() as c:
                 eid=event(c,'git.webhook.received',None,task_id,{'provider':provider,'delivery_id':delivery,'event_type':event_type,'commit_sha':commit,'payload':body},key=(f'git:{provider}:{delivery}' if delivery else None),tenant_override=tenant_id)
             return {'accepted':True,'event_id':eid,'event_type':event_type,'commit_sha':commit,'tenant_id':tenant_id,'provider':provider,'delivery_id':delivery}
         finally:
-            _service_ctx.reset(service_reset)
+            service_ctx.reset(service_reset)
