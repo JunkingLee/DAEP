@@ -5,7 +5,7 @@ GOVERNANCE = (ROOT / "web2.0" / "src" / "views" / "GovernanceView.vue").read_tex
 CANVAS = (ROOT / "web2.0" / "src" / "components" / "WorkflowCanvasEditor.vue").read_text(encoding="utf-8")
 EXECUTION = (ROOT / "web2.0" / "src" / "views" / "WorkflowExecutionView.vue").read_text(encoding="utf-8")
 TASK_DETAIL = (ROOT / "web2.0" / "src" / "components" / "modals" / "TaskDetailModal.vue").read_text(encoding="utf-8")
-MAIN = (ROOT / "app" / "main.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "workflow" / "api" / "configuration.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "api" / "projects" / "members.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "workflow" / "engine" / "governance.py").read_text(encoding="utf-8")
+MAIN = (ROOT / "app" / "main.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "workflow" / "api" / "configuration.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "api" / "projects" / "members.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "workflow" / "engine" / "governance.py").read_text(encoding="utf-8") + (ROOT / "app" / "workflow" / "engine" / "governance.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "workflow" / "engine" / "transitions.py").read_text(encoding="utf-8")
 
 
 def test_workflow_designer_supports_stage_canvas_and_node_lifecycle():
@@ -81,3 +81,9 @@ def test_workflow_stage_approval_target_is_project_scoped_human():
 def test_workflow_approval_membership_is_preserved_on_project_member_removal():
     assert "Cannot remove a project member who is directly configured as a Workflow approver" in MAIN
     assert "Cannot remove the last project member for a Workflow approval role" in MAIN
+def test_workflow_transition_services_are_extracted_from_application_composition():
+    transitions = (ROOT / "app" / "workflow" / "engine" / "transitions.py").read_text(encoding="utf-8")
+    for marker in ("build_workflow_transition_services", "def transition_task_workflow", "def enforce_task_review_request", "def enforce_orchestrated_stage_exit", "task.workflow.transitioned"):
+        assert marker in transitions
+    for marker in ("def transition_task_workflow", "def enforce_task_review_request", "def enforce_orchestrated_stage_exit"):
+        assert marker not in MAIN
