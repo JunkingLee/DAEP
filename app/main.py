@@ -14,7 +14,7 @@ from app.core.quality.policy import (
     effective_artifact_quality_policy, artifact_quality_policy_snapshot,
 )
 from app.workflow.engine.governance import (
-    DEFAULT_PROJECT_WORKFLOW, SYSTEM_GOVERNANCE_GATES,
+    DEFAULT_PROJECT_WORKFLOW, SYSTEM_GOVERNANCE_GATES, validate_workflow_node_config,
     project_workflow_config, active_workflow_run_stages,
     enforce_workflow_transition, project_gate_config, enforce_project_gate,
     enforce_workflow_exit, enforce_workflow_stage,
