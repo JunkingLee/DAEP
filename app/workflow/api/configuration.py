@@ -4,7 +4,7 @@ import json
 import re
 import uuid
 from fastapi import Header, HTTPException
-from app.schemas import WorkflowConfigIn, WorkflowTemplateCreateIn, WorkflowTemplateUpdateIn, GateConfigIn
+from app.core.schemas import WorkflowConfigIn, WorkflowTemplateCreateIn, WorkflowTemplateUpdateIn, GateConfigIn
 
 def register_workflow_configuration_routes(app, conn, actor, require_project_access, now,
                                             is_admin, project_role, validate_workflow_node_config, default_project_workflow):
