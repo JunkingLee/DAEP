@@ -7,14 +7,14 @@ from fastapi import Header, HTTPException
 from app.schemas import WorkflowConfigIn, WorkflowTemplateCreateIn, WorkflowTemplateUpdateIn, GateConfigIn
 
 def register_workflow_configuration_routes(app, conn, actor, require_project_access, now,
-                                            is_admin, project_role, validate_workflow_node_config):
-    @app.\get('/api/v1/projects/{pid}/workflow')
+                                            is_admin, project_role, validate_workflow_node_config, default_project_workflow):
+    @app.get('/api/v1/projects/{pid}/workflow')
     def get_project_workflow(pid:str,authorization:str=Header(None)):
         a=actor(authorization)
         with conn() as c:
             require_project_access(c,pid,a)
             row=c.execute('SELECT config,updated_by,updated_at FROM project_workflows WHERE project_id=?',(pid,)).fetchone()
-            cfg=json.loads(row['config']) if row else json.loads(json.dumps(DEFAULT_PROJECT_WORKFLOW))
+            cfg=json.loads(row['config']) if row else json.loads(json.dumps(default_project_workflow))
             for stage in cfg.get('stages',[]):
                 try:
                     stage['node_config']=validate_workflow_node_config(stage.get('key',''),stage.get('node_config'))
@@ -23,7 +23,7 @@ def register_workflow_configuration_routes(app, conn, actor, require_project_acc
             if row: return {'project_id':pid,'config':cfg,'updated_by':row['updated_by'],'updated_at':row['updated_at']}
             return {'project_id':pid,'config':cfg,'source':'system-default'}
 
-    @app.\put('/api/v1/projects/{pid}/workflow')
+    @app.put('/api/v1/projects/{pid}/workflow')
     def set_project_workflow(pid:str,b:WorkflowConfigIn,authorization:str=Header(None)):
         a=actor(authorization)
         with conn() as c:
@@ -133,7 +133,7 @@ def register_workflow_configuration_routes(app, conn, actor, require_project_acc
             raise HTTPException(404,'Workflow template not found')
 
 
-    @app.\get('/api/v1/workflow-templates')
+    @app.get('/api/v1/workflow-templates')
     def list_workflow_templates(authorization:str=Header(None)):
         a=actor(authorization);require_member_actor(a)
         with conn() as c:
@@ -144,7 +144,7 @@ def register_workflow_configuration_routes(app, conn, actor, require_project_acc
                               'owner_member_id':r['owner_member_id'],'created_at':r['created_at'],'updated_at':r['updated_at']} for r in rows]}
 
 
-    @app.\post('/api/v1/workflow-templates')
+    @app.post('/api/v1/workflow-templates')
     def create_workflow_template(b:WorkflowTemplateCreateIn,authorization:str=Header(None)):
         a=actor(authorization);require_member_actor(a)
         name=b.name.strip();category=b.category.strip().lower()
@@ -165,7 +165,7 @@ def register_workflow_configuration_routes(app, conn, actor, require_project_acc
                 'schema_version':1,'template_version':1,'stages':stages,'created_at':stamp,'updated_at':stamp}
 
 
-    @app.\get('/api/v1/workflow-templates/{template_id}')
+    @app.get('/api/v1/workflow-templates/{template_id}')
     def get_workflow_template(template_id:str,authorization:str=Header(None)):
         a=actor(authorization);require_member_actor(a)
         with conn() as c:
@@ -177,7 +177,7 @@ def register_workflow_configuration_routes(app, conn, actor, require_project_acc
                     'created_at':row['created_at'],'updated_at':row['updated_at']}
 
 
-    @app.\put('/api/v1/workflow-templates/{template_id}')
+    @app.put('/api/v1/workflow-templates/{template_id}')
     def update_workflow_template(template_id:str,b:WorkflowTemplateUpdateIn,authorization:str=Header(None)):
         a=actor(authorization);require_member_actor(a)
         name=b.name.strip();category=b.category.strip().lower()
@@ -202,7 +202,7 @@ def register_workflow_configuration_routes(app, conn, actor, require_project_acc
                 'schema_version':1,'template_version':version,'stages':stages,'updated_at':stamp}
 
 
-    @app.\delete('/api/v1/workflow-templates/{template_id}')
+    @app.delete('/api/v1/workflow-templates/{template_id}')
     def delete_workflow_template(template_id:str,authorization:str=Header(None)):
         a=actor(authorization);require_member_actor(a);stamp=now()
         with conn() as c:
@@ -213,7 +213,7 @@ def register_workflow_configuration_routes(app, conn, actor, require_project_acc
         return {'id':template_id,'deleted':True,'deleted_at':stamp}
 
 
-    @app.\get('/api/v1/workflow-templates/{template_id}/export')
+    @app.get('/api/v1/workflow-templates/{template_id}/export')
     def export_workflow_template(template_id:str,authorization:str=Header(None)):
         a=actor(authorization);require_member_actor(a)
         with conn() as c:
@@ -224,7 +224,7 @@ def register_workflow_configuration_routes(app, conn, actor, require_project_acc
                                 'stages':json.loads(row['payload'])['stages']}}
 
 
-    @app.\post('/api/v1/workflow-templates/import')
+    @app.post('/api/v1/workflow-templates/import')
     def import_workflow_template(body:dict,authorization:str=Header(None)):
         a=actor(authorization);require_member_actor(a)
         if set(body)!={'format','schema_version','template_version','template'} or body.get('format')!='daep.workflow-template' or body.get('schema_version')!=1:
@@ -239,7 +239,7 @@ def register_workflow_configuration_routes(app, conn, actor, require_project_acc
         return create_workflow_template(request,authorization)
 
 
-    @app.\get('/api/v1/projects/{pid}/gates')
+    @app.get('/api/v1/projects/{pid}/gates')
     def get_project_gates(pid:str,authorization:str=Header(None)):
         a=actor(authorization)
         with conn() as c:
@@ -250,7 +250,7 @@ def register_workflow_configuration_routes(app, conn, actor, require_project_acc
             items.setdefault('DELIVERY_EVIDENCE',{'config':{'enabled':True,'required_roles':['owner','manager','reviewer'],'required_evidence':True,'required_all_tasks_done':True},'system_locked':True})
             return {'project_id':pid,'gates':items}
 
-    @app.\put('/api/v1/projects/{pid}/gates/{gate_key}')
+    @app.put('/api/v1/projects/{pid}/gates/{gate_key}')
     def set_project_gate(pid:str,gate_key:str,b:GateConfigIn,authorization:str=Header(None)):
         a=actor(authorization)
         if gate_key in ('REVIEW_REQUIRED','DELIVERY_EVIDENCE'): raise HTTPException(409,'System governance gate cannot be disabled or weakened')
