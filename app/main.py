@@ -2059,7 +2059,7 @@ def project_workflow_config(c,pid):
             stage['next_keys']=[str(x).strip().upper() for x in next_keys if str(x).strip().upper() in keys]
     return cfg
 
-from app.workflow_configuration_api import register_workflow_configuration_routes
+from app.workflow.api.configuration import register_workflow_configuration_routes
 register_workflow_configuration_routes(
     app, conn, actor, require_project_access, now, is_admin, project_role,
     validate_workflow_node_config, DEFAULT_PROJECT_WORKFLOW,
@@ -2915,7 +2915,7 @@ def enforce_task_quality_stage(c, task_id, stage):
             'failed_artifact_versions':regression['failed_artifact_versions'],'required_artifact_type':'regression_test_report'})
     return result
 
-from app.task_status_api import register_task_status_routes
+from app.api.tasks.status import register_task_status_routes
 register_task_status_routes(
     app, conn, actor, require_agent_task_grant, require_task_access, task_project,
     active_workflow_run_stages, project_workflow_config, enforce_workflow_transition,
@@ -2923,7 +2923,7 @@ register_task_status_routes(
     record_task_review_stage, sync_work_package_parent, event,
 )
 
-from app.task_workflow_api import register_task_workflow_transition_route
+from app.api.tasks.workflow import register_task_workflow_transition_route
 register_task_workflow_transition_route(
     app, conn, actor, require_member_actor, task_project, active_workflow_run_stages,
     project_workflow_config, is_admin, require_project_access, require_task_access,
@@ -4279,7 +4279,7 @@ def event(c,typ,member,task,payload,key=None,tenant_override=None):
         c.execute('INSERT INTO events(id,event_type,actor_member_id,task_id,payload,created_at,idempotency_key,tenant_id) VALUES(?,?,?,?,?,?,?,?)',(eid,typ,actor_member_id,task,payload_json,now(),key,tenant))
     return eid
 
-from app.artifact_review_api import register_artifact_review_routes
+from app.api.artifacts.review import register_artifact_review_routes
 register_artifact_review_routes(
     app, conn, actor, begin_serialized_write, require_task_access,
     require_agent_task_grant, task_project, is_admin, artifact_quality_policy_snapshot,
@@ -4292,21 +4292,21 @@ register_artifact_review_routes(
     sync_work_package_parent, DATABASE_URL, now,
 )
 
-from app.work_package_api import register_work_package_routes
+from app.api.tasks.work_packages import register_work_package_routes
 register_work_package_routes(
     app, conn, actor, begin_serialized_write, require_task_access, require_project_access,
     task_project, is_admin, event, now, work_package_status, scan_work_package_health,
     scan_stalled_work_packages, reassign_work_package, sync_work_package_parent,
 )
 
-from app.project_lifecycle_api import register_project_lifecycle_routes
+from app.api.projects.lifecycle import register_project_lifecycle_routes
 register_project_lifecycle_routes(
     app, conn, actor, require_member_actor, require_project_access,
     require_project_planning_access, is_admin, begin_serialized_write, event, now,
     ProjectIn, _lifecycle_action_ctx,
 )
 
-from app.agent_assignment_api import register_agent_assignment_routes, register_delegation_routes
+from app.api.agents.assignment import register_agent_assignment_routes, register_delegation_routes
 register_agent_assignment_routes(
     app, conn, actor, begin_serialized_write, task_project,
     require_project_access, is_admin, event, now, DATABASE_URL,
