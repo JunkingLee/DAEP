@@ -17,7 +17,7 @@ jobs:
           p=Path("app/main.py")
           s=p.read_text()
           old="approval_role:str=Field(default='none',pattern='^(none|owner|manager|reviewer)class WorkflowConfigIn(BaseModel):"
-          new="approval_role:str=Field(default='none',pattern='^(none|owner|manager|reviewer)$')\\nclass WorkflowConfigIn(BaseModel):"
+          new="approval_role:str=Field(default='none',pattern='^(none|owner|manager|reviewer)$')" + chr(10) + "class WorkflowConfigIn(BaseModel):"
           if old not in s:
               raise SystemExit("target syntax fragment not found")
           p.write_text(s.replace(old,new,1))
