@@ -3449,7 +3449,7 @@ register_agent_routes(app, conn, actor, is_admin, require_project_access, event,
 
 from app.api.agents.grants import register_agent_grant_routes
 register_agent_grant_routes(
-    app, conn, actor, begin_serialized_write, require_project_access,
+    app, conn, actor, event, begin_serialized_write, require_project_access,
     DATABASE_URL, now, _task_grant_services,
 )
 
