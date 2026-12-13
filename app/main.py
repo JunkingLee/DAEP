@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.artifact_quality import assess_artifact_quality
-from app.workflow_node_schema import validate_workflow_node_config
+from app.workflow.schemas.nodes import validate_workflow_node_config
 
 ADMIN_TOKEN=os.getenv('DAEP_ADMIN_TOKEN','change-me-before-use')
 @asynccontextmanager
@@ -2176,7 +2176,7 @@ def enforce_agent_execution_acceptance(c,pid,tid):
     project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
     if not project:
         raise HTTPException(404,'Project not found')
-    from app.workflow_agent_execution_store import task_execution_acceptance_blockers
+    from app.workflow.stores.agent_execution import task_execution_acceptance_blockers
     blockers=task_execution_acceptance_blockers(
         c,tenant_id=project['tenant_id'],project_id=pid,task_id=tid)
     if blockers:
@@ -2215,7 +2215,7 @@ def record_task_review_stage(c,pid,tid,actor_member_id,stamp,comment=''):
             raise HTTPException(409,detail={'message':'Workflow Run cannot enter REVIEW from its current stage','gate_key':'WORKFLOW_RUN_TRANSITION_INVALID','workflow_run_stage':current_key,'allowed_next_stages':allowed})
     else:
         stages=project_workflow_config(c,pid).get('stages',[])
-    from app.workflow_run_store import record_workflow_transition
+    from app.workflow.stores.runs import record_workflow_transition
     return record_workflow_transition(
         c,tenant_id=project['tenant_id'],project_id=pid,task_id=tid,
         from_stage=str(active_run['current_stage_key']) if active_run else 'READY',
@@ -2248,7 +2248,7 @@ def record_task_review_rejection_stage(c,pid,tid,actor_member_id,stamp,comment='
     prior_stage=str(prior['from_stage_key'] or 'READY').upper() if prior else 'READY'
     if prior_stage not in {str(x.get('key') or '').upper() for x in stages}:
         raise HTTPException(409,detail={'message':'Previous Workflow Run stage is missing from its snapshot','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':run['id'],'previous_stage':prior_stage})
-    from app.workflow_run_store import record_workflow_transition
+    from app.workflow.stores.runs import record_workflow_transition
     return record_workflow_transition(
         c,tenant_id=project['tenant_id'],project_id=pid,task_id=tid,
         from_stage='REVIEW',to_stage=prior_stage,actor_member_id=actor_member_id,
@@ -2290,7 +2290,7 @@ def record_human_task_completion(c,pid,tid,actor_member_id,stamp,comment=''):
     else:
         # Legacy tasks without a Run are baselined from the current project config.
         stages=project_workflow_config(c,pid).get('stages',[])
-    from app.workflow_run_store import record_workflow_transition
+    from app.workflow.stores.runs import record_workflow_transition
     record_workflow_transition(
         c,tenant_id=project['tenant_id'],project_id=pid,task_id=tid,
         from_stage='REVIEW',to_stage='DONE',actor_member_id=actor_member_id,
@@ -2338,7 +2338,7 @@ def enforce_orchestrated_stage_exit(c,pid,tid,target_stage):
             WHERE tenant_id=? AND execution_id=? ORDER BY created_at,id""",
             (project['tenant_id'],row['id'])).fetchall()
         executions.append({**dict(row),'artifacts':[dict(item) for item in artifacts]})
-    from app.workflow_orchestrator import evaluate_workflow_orchestration
+    from app.workflow.engine.orchestrator import evaluate_workflow_orchestration
     decision=evaluate_workflow_orchestration(
         workflow_snapshot=snapshot,current_stage_key=current_key,executions=executions)
     if decision.get('decision') != 'READY_FOR_NEXT_STAGE':
@@ -2389,7 +2389,7 @@ def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
     if target_stage in ('DONE','CANCELLED','CLOSED','ARCHIVED'):
         _close_task_agent_grants(c,tid,target_stage,actor_member_id,stamp)
     eid=event(c,'task.workflow.transitioned',actor_member_id,tid,{'from_status':task['status'],'to_status':target_stage,'comment':comment})
-    from app.workflow_run_store import record_workflow_transition
+    from app.workflow.stores.runs import record_workflow_transition
     project_row=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
     active_run=c.execute("""SELECT id,current_stage_key,workflow_snapshot_json FROM workflow_runs
         WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
@@ -2531,7 +2531,7 @@ def create_task(b:TaskIn,authorization:str=Header(None)):
             c.execute("INSERT INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,'other',?) ON CONFLICT(project_id,member_id) DO NOTHING",(req['project_id'],mid,'member',now()))
         for dep in b.dependencies: c.execute('INSERT INTO dependencies VALUES(?,?)',(tid,dep))
         event(c,'task.created',a['id'],tid,{'title':b.title})
-        from app.workflow_run_store import start_workflow_run
+        from app.workflow.stores.runs import start_workflow_run
         project_row=c.execute('SELECT tenant_id FROM projects WHERE id=?',(req['project_id'],)).fetchone()
         workflow_config=project_workflow_config(c,req['project_id'])
         start_workflow_run(
@@ -4322,12 +4322,12 @@ register_agent_collaboration_routes(
 
 from app.notification_governance_api import register_notification_governance_routes
 register_notification_governance_routes(app, conn, actor, now)
-from app.workflow_agent_execution_api import register_workflow_agent_execution_routes
+from app.workflow.api.agent_execution import register_workflow_agent_execution_routes
 register_workflow_agent_execution_routes(
     app, conn, actor, require_project_access, require_task_access, require_worker, now,
     enqueue_notification=enqueue_member_notification,
 )
-from app.workflow_run_api import register_workflow_run_routes
+from app.workflow.api.runs import register_workflow_run_routes
 register_workflow_run_routes(
     app, conn, actor, require_project_access, now,
     advance_task=lambda c, tid, target, member_id, comment: transition_task_workflow(
