@@ -1359,125 +1359,6 @@ def record_project_quality_risks(c, version_id, report, actor_id=None):
 
 
 
-@app.post('/internal/v1/collaboration-grants/reminders/dispatch')
-def dispatch_collaboration_grant_reminders(authorization:str=Header(None)):
-    require_worker(authorization)
-    stamp=datetime.now(timezone.utc)
-    stamp_text=stamp.isoformat()
-    horizon=(stamp+timedelta(days=7)).isoformat()
-    reminders_dispatched=0
-    expired_dispatched=0
-    with conn() as c:
-        begin_serialized_write(c)
-        rows=c.execute("""SELECT g.id grant_id,g.tenant_id,g.project_id,g.task_id,g.agent_id,
-                    g.owner_member_id,g.expires_at,a.name agent_name,t.title task_title,
-                    s.status session_status,p.status project_status,t.status task_status,
-                    COALESCE(np.collaboration_expiry_reminders,TRUE) expiry_reminders_enabled,
-                    COALESCE(np.reminder_days_json,'[7,3,1]') reminder_days_json
-             FROM agent_collaboration_grants g
-             JOIN agents a ON a.id=g.agent_id AND a.owner_member_id=g.owner_member_id AND a.status='ACTIVE'
-             JOIN members m ON m.id=g.owner_member_id AND m.tenant_id=g.tenant_id
-             JOIN projects p ON p.id=g.project_id AND p.tenant_id=g.tenant_id
-             JOIN tasks t ON t.id=g.task_id
-             JOIN agent_collaboration_sessions s ON s.id=g.session_id
-             LEFT JOIN member_notification_preferences np
-               ON np.member_id=g.owner_member_id AND np.tenant_id=g.tenant_id
-             WHERE g.status IN ('AUTHORIZED','ACCEPTED') AND g.expires_at<=?
-             ORDER BY g.expires_at""",(horizon,)).fetchall()
-        for row in rows:
-            remaining=(datetime.fromisoformat(row['expires_at'].replace('Z','+00:00'))-stamp).total_seconds()
-            if remaining<=0:
-                cur=c.execute("""UPDATE agent_collaboration_grants SET status='EXPIRED',updated_at=?
-                    WHERE id=? AND status IN ('AUTHORIZED','ACCEPTED') AND expires_at<=?""",
-                    (stamp_text,row['grant_id'],stamp_text))
-                if not cur.rowcount:
-                    continue
-                event(c,'agent.collaboration_grant.expired',row['owner_member_id'],row['task_id'],
-                      {'grant_id':row['grant_id'],'agent_id':row['agent_id'],'source':'worker_expiry_sweep'},
-                      tenant_override=row['tenant_id'])
-                enqueue_member_notification(
-                    c,row['owner_member_id'],row['tenant_id'],row['task_id'],row['project_id'],
-                    'AGENT_COLLABORATION_GRANT','Agent 协作授权已过期',
-                    f"Agent「{row['agent_name']}」在 Task「{row['task_title']}」的协作授权已过期。若仍需协作，请由你本人重新授权。",
-                    'HIGH',f"agent-collaboration-grant:expired:{row['grant_id']}")
-                expired_dispatched+=1
-                continue
-            # Do not remind about grants that cannot currently be used.
-            if row['session_status']!='OPEN' or row['project_status']!='ACTIVE' or row['task_status'] in ('DONE','CANCELLED','CLOSED','ARCHIVED'):
-                continue
-            if not row['expiry_reminders_enabled']:
-                continue
-            try:
-                reminder_days = json.loads(row['reminder_days_json'] or '[7,3,1]')
-            except (TypeError, ValueError):
-                reminder_days = [7, 3, 1]
-            reminder_days = sorted(
-                {day for day in reminder_days if type(day) is int and day in (1, 3, 7)},
-                reverse=True,
-            )
-            window = None
-            if 7 in reminder_days and remaining <= 7 * 86400 and remaining > 3 * 86400:
-                window='7d'; label='7 天内'
-            elif 3 in reminder_days and remaining <= 3 * 86400 and remaining > 86400:
-                window='3d'; label='3 天内'
-            elif 1 in reminder_days and remaining <= 86400:
-                window='24h'; label='24 小时内'
-            if not window:
-                continue
-            reminder_key=f"agent-collaboration-grant-reminder:{row['grant_id']}:{row['expires_at']}:{window}"
-            if c.execute('SELECT 1 FROM events WHERE idempotency_key=?',(reminder_key,)).fetchone():
-                continue
-            event(c,'agent.collaboration_grant.reminder_sent',row['owner_member_id'],row['task_id'],
-                  {'grant_id':row['grant_id'],'agent_id':row['agent_id'],'expires_at':row['expires_at'],
-                   'reminder_window':window},key=reminder_key,tenant_override=row['tenant_id'])
-            enqueue_member_notification(
-                c,row['owner_member_id'],row['tenant_id'],row['task_id'],row['project_id'],
-                'AGENT_COLLABORATION_GRANT_REMINDER','Agent 协作授权即将到期',
-                f"Agent「{row['agent_name']}」参与 Task「{row['task_title']}」的协作授权将在{label}到期。请检查是否需要由你本人续期；系统不会自动续期或扩大授权范围。",
-                'HIGH' if window=='24h' else 'NORMAL',reminder_key+':notification')
-            reminders_dispatched+=1
-    return {'dispatched':reminders_dispatched+expired_dispatched,
-            'reminders_dispatched':reminders_dispatched,'expired_dispatched':expired_dispatched,
-            'checked':len(rows),'horizon_days':7}
-
-
-@app.websocket('/ws/v1')
-async def websocket_endpoint(ws:WebSocket,token:str='',after:int=0):
-    # Best-effort online notification channel. The durable inbox remains the source of truth.
-    lookup_reset=_auth_lookup_ctx.set(True)
-    try:
-        with conn() as c: member=(c.execute("SELECT id,tenant_id,role FROM daep_authenticate_member(?,?)",(hashlib.sha256(token.encode()).hexdigest(),now())).fetchone() if DATABASE_URL.startswith(('postgresql://','postgres://')) else c.execute("SELECT id,tenant_id,role FROM members WHERE token=? AND token_status='ACTIVE' AND password_status='ACTIVE' AND (token_expires_at IS NULL OR token_expires_at>?)",(hashlib.sha256(token.encode()).hexdigest(),now())).fetchone())
-    finally:
-        _auth_lookup_ctx.reset(lookup_reset)
-    if not member: await ws.close(code=1008); return
-    cursor=max(0,after)
-    _tenant_ctx.set(member['tenant_id']); _admin_ctx.set(member['role']=='admin' and member['tenant_id']=='tenant-default')
-    await ws.accept()
-    try:
-        await ws.send_json({'type':'connected','at':now(),'cursor':cursor,'delivery':'best-effort; reconnect with after=<last processed seq> or recover via inbox'})
-        while True:
-            with conn() as c:
-                rows=[dict(r) for r in c.execute("SELECT * FROM messages WHERE recipient_member_id=? AND status='PENDING' AND seq>? ORDER BY seq LIMIT 100",(member['id'],cursor))]
-                if rows:
-                    for r in rows:
-                        await ws.send_json({'type':'notification','message':r})
-                        cursor=max(cursor,r['seq'])
-                        c.execute('UPDATE messages SET attempts=attempts+1,last_attempt_at=? WHERE id=?',(now(),r['id']))
-            try: await asyncio.wait_for(ws.receive_text(),timeout=3.0)
-            except asyncio.TimeoutError: pass
-    except WebSocketDisconnect: pass
-@app.post('/api/v1/auth/login')
-def password_login(body:dict):
-    username=str(body.get('username','')).strip().lower()
-    password=str(body.get('password',''))
-    if not username or len(username)>120 or not password:
-        raise HTTPException(422,'Username and password are required')
-    with conn() as c:
-        row=c.execute("SELECT * FROM members WHERE lower(username)=? AND password_status='ACTIVE'",(username,)).fetchone()
-    if not row or not row['password_hash'] or not verify_password(password,row['password_hash']):
-        raise HTTPException(401,'Invalid username or password')
-    raw=issue_member_token(row['id'])
-    return {'access_token':raw,'token_type':'bearer','member_id':row['id'],'name':row['name']}
 
 
 
@@ -1811,6 +1692,17 @@ register_message_route(
     app, conn, actor, require_member_actor, require_task_access, task_project,
     require_project_access, is_admin, now, event,
 )
+
+
+
+from app.api.agents.reminders import register_collaboration_reminder_route
+register_collaboration_reminder_route(app, conn, require_worker, begin_serialized_write, event, enqueue_member_notification)
+
+from app.api.realtime.websocket import register_notification_websocket_route
+register_notification_websocket_route(app, conn, DATABASE_URL, now, _auth_lookup_ctx, _tenant_ctx, _admin_ctx)
+
+from app.api.auth.login import register_password_login_route
+register_password_login_route(app, conn, verify_password, issue_member_token)
 
 @app.get('/{path:path}',include_in_schema=False)
 def web_app_spa(path: str):
