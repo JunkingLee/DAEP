@@ -2909,23 +2909,6 @@ def enforce_task_quality_stage(c, task_id, stage):
             'failed_artifact_versions':regression['failed_artifact_versions'],'required_artifact_type':'regression_test_report'})
     return result
 
-from app.api.tasks.status import register_task_status_routes
-register_task_status_routes(
-    app, conn, actor, require_agent_task_grant, require_task_access, task_project,
-    active_workflow_run_stages, project_workflow_config, enforce_workflow_transition,
-    enforce_orchestrated_stage_exit, enforce_task_review_request, enforce_task_quality_stage,
-    record_task_review_stage, sync_work_package_parent, event, now,
-)
-
-from app.api.tasks.workflow import register_task_workflow_transition_route
-register_task_workflow_transition_route(
-    app, conn, actor, require_member_actor, task_project, active_workflow_run_stages,
-    project_workflow_config, is_admin, require_project_access, require_task_access,
-    enforce_workflow_transition, enforce_workflow_stage, enforce_task_quality_stage,
-    transition_task_workflow, event, sync_work_package_parent, enforce_orchestrated_stage_exit,
-    enforce_task_review_request, record_task_review_stage,
-)
-
 @app.get('/api/v1/projects/{pid}/artifact-quality-policy')
 def get_project_artifact_quality_policy(pid:str,authorization:str=Header(None)):
     a=actor(authorization)
@@ -4340,6 +4323,22 @@ register_requirement_analysis_routes(app, conn, actor, require_project_access, e
 from app.gitlab_evidence_api import register_gitlab_evidence_routes
 register_gitlab_evidence_routes(app, conn, actor, require_project_access, now, event, begin_serialized_write)
 
+
+from app.api.tasks.status import register_task_status_routes
+register_task_status_routes(
+    app, conn, actor, require_agent_task_grant, require_task_access, task_project,
+    active_workflow_run_stages, project_workflow_config, enforce_workflow_transition,
+    enforce_orchestrated_stage_exit, enforce_task_review_request, enforce_task_quality_stage,
+    record_task_review_stage, sync_work_package_parent, event, now,
+)
+from app.api.tasks.workflow import register_task_workflow_transition_route
+register_task_workflow_transition_route(
+    app, conn, actor, require_member_actor, task_project, active_workflow_run_stages,
+    project_workflow_config, is_admin, require_project_access, require_task_access,
+    enforce_workflow_transition, enforce_workflow_stage, enforce_task_quality_stage,
+    transition_task_workflow, event, sync_work_package_parent, enforce_orchestrated_stage_exit,
+    enforce_task_review_request, record_task_review_stage,
+)
 
 from app.workflow.api.configuration import register_workflow_configuration_routes
 register_workflow_configuration_routes(
