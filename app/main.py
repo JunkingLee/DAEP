@@ -2947,15 +2947,6 @@ def blocked(tid:str,b:dict,authorization:str=Header(None)):
             sync_work_package_parent(c,tid,a['id'],'blocked')
         eid=event(c,'task.blocked',a['id'],tid,b)
     return {'event_id':eid,'status':'BLOCKED'}
-from app.task_workflow_api import register_task_workflow_transition_route
-register_task_workflow_transition_route(
-    app, conn, actor, require_member_actor, task_project, active_workflow_run_stages,
-    project_workflow_config, is_admin, require_project_access, require_task_access,
-    enforce_workflow_transition, enforce_workflow_stage, enforce_task_quality_stage,
-    transition_task_workflow, event, sync_work_package_parent, enforce_orchestrated_stage_exit,
-    enforce_task_review_request, record_task_review_stage, None,
-)
-
 def validate_artifact_quality_policy(raw, allow_stage_overrides=True):
     if not isinstance(raw, dict):
         raise HTTPException(422, 'Artifact quality policy must be an object')
@@ -3237,8 +3228,16 @@ def enforce_task_quality_stage(c, task_id, stage):
             'failed_artifact_versions':regression['failed_artifact_versions'],'required_artifact_type':'regression_test_report'})
     return result
 
+from app.task_workflow_api import register_task_workflow_transition_route
+register_task_workflow_transition_route(
+    app, conn, actor, require_member_actor, task_project, active_workflow_run_stages,
+    project_workflow_config, is_admin, require_project_access, require_task_access,
+    enforce_workflow_transition, enforce_workflow_stage, enforce_task_quality_stage,
+    transition_task_workflow, event, sync_work_package_parent, enforce_orchestrated_stage_exit,
+    enforce_task_review_request, record_task_review_stage, None,
+)
 
-@app.get('/api/v1/projects/{pid}/quality-policy')
+)
 def get_project_artifact_quality_policy(pid:str,authorization:str=Header(None)):
     a=actor(authorization)
     with conn() as c:
