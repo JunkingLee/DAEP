@@ -868,7 +868,7 @@ register_password_login_route(app, conn, verify_password, issue_member_token)
 
 
 from app.api.system.health import register_health_routes
-register_health_routes(app, conn, _service_ctx, DATABASE_URL)
+register_health_routes(app, lambda: conn(), _service_ctx, DATABASE_URL)
 
 @app.get('/{path:path}',include_in_schema=False)
 def web_app_spa(path: str):
