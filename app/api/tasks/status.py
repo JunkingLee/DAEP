@@ -11,7 +11,7 @@ def register_task_status_routes(
     record_task_review_stage, sync_work_package_parent, event,
 ):
     @app.post('/api/v1/tasks/{tid}/progress')
-        def progress(tid:str,b:ProgressIn,authorization:str=Header(None),idempotency_key:str=Header(None)):
+    def progress(tid:str,b:ProgressIn,authorization:str=Header(None),idempotency_key:str=Header(None)):
         a=actor(authorization)
         with conn() as c:
             if a.get('actor_type')=='AGENT':
