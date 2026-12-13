@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from app.core.auth.passwords import hash_password, verify_password
 from app.core.access.policies import build_access_policy_services, task_project
+from app.core.audit.events import build_event_service
 
 from app.core.quality.artifacts import assess_artifact_quality, DEFAULT_ARTIFACT_QUALITY_POLICY, QUALITY_POLICY_FIELDS
 from app.core.quality.policy import (
@@ -634,33 +635,10 @@ def require_worker(authorization):
     return None
 
 
+_event_service = build_event_service(now=now, agent_ctx=_agent_ctx)
+
 def event(c,typ,member,task,payload,key=None,tenant_override=None):
-    eid='evt_'+uuid.uuid4().hex
-    tenant=tenant_override or 'tenant-default'
-    if tenant_override:
-        pass
-    elif task:
-        rr=c.execute('SELECT p.tenant_id FROM tasks t JOIN requirements r ON r.id=t.requirement_id JOIN projects p ON p.id=r.project_id WHERE t.id=?',(task,)).fetchone()
-        if rr: tenant=rr['tenant_id']
-    elif member:
-        rr=c.execute('SELECT tenant_id FROM members WHERE id=?',(member,)).fetchone()
-        if rr: tenant=rr['tenant_id']
-    audit_payload=dict(payload or {})
-    audit_payload.setdefault('actor_type','AGENT' if _agent_ctx.get() else 'MEMBER')
-    if _agent_ctx.get(): audit_payload.setdefault('agent_id',_agent_ctx.get())
-    # Agent actions are attributed to the Agent identity, never to its owner's member row.
-    actor_member_id=None if _agent_ctx.get() else member
-    payload_json=json.dumps(audit_payload)
-    if key:
-        c.execute('INSERT INTO events(id,event_type,actor_member_id,task_id,payload,created_at,idempotency_key,tenant_id) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(idempotency_key) DO NOTHING',(eid,typ,actor_member_id,task,payload_json,now(),key,tenant))
-        prior=c.execute('SELECT id,payload FROM events WHERE idempotency_key=?',(key,)).fetchone()
-        if prior:
-            if prior['payload'] != payload_json:
-                raise HTTPException(409,'Idempotency key was used with a different payload')
-            return prior['id']
-    else:
-        c.execute('INSERT INTO events(id,event_type,actor_member_id,task_id,payload,created_at,idempotency_key,tenant_id) VALUES(?,?,?,?,?,?,?,?)',(eid,typ,actor_member_id,task,payload_json,now(),key,tenant))
-    return eid
+    return _event_service(c,typ,member,task,payload,key=key,tenant_override=tenant_override)
 
 from app.core.quality.services import build_task_quality_services
 _task_quality_services = build_task_quality_services(
