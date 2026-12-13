@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 import json, time, uuid
 from fastapi import HTTPException, Header
 from fastapi.responses import JSONResponse
+from app.schemas import DelegationIn
 
 
 def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, task_project,
