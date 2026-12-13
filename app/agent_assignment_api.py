@@ -4,15 +4,15 @@ from fastapi import HTTPException, Header
 from fastapi.responses import JSONResponse
 
 
-def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, task_project,
-    require_project_access, is_admin, event, now, DATABASE_URL):
-    @app.post('/api/v1/tasks/{task_id}/agent-assignments')
+    def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, task_project,
+        require_project_access, is_admin, event, now, DATABASE_URL):
+        @app.post('/api/v1/tasks/{task_id}/agent-assignments')
     def assign_task_to_agent(task_id:str, body:dict, authorization:str=Header(None)):
-            a=actor(authorization)
-            if a.get('actor_type')=='AGENT': raise HTTPException(403,'Only a project manager can assign an Agent')
-            agent_id=str(body.get('agent_id','')).strip()
-            if not agent_id: raise HTTPException(422,'agent_id is required')
-            with conn() as c:
+        a=actor(authorization)
+        if a.get('actor_type')=='AGENT': raise HTTPException(403,'Only a project manager can assign an Agent')
+        agent_id=str(body.get('agent_id','')).strip()
+        if not agent_id: raise HTTPException(422,'agent_id is required')
+        with conn() as c:
             begin_serialized_write(c)
             pid=task_project(c,task_id)
             if not pid: raise HTTPException(404,'Task not found')
@@ -52,10 +52,10 @@ def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, t
                 (assignment_id,task_id,pid,agent_id,project['tenant_id'],a['id'],stamp,stamp))
             event(c,'task.agent_assigned',a['id'],task_id,{'assignment_id':assignment_id,'agent_id':agent_id,'project_id':pid},tenant_override=project['tenant_id'])
             return {'id':assignment_id,'task_id':task_id,'project_id':pid,'agent_id':agent_id,'status':'ASSIGNED','created_at':stamp}
-        \n\n    @app.get('/api/v1/tasks/{task_id}/agent-assignments')
+    \n\n    @app.get('/api/v1/tasks/{task_id}/agent-assignments')
     def list_task_agent_assignments(task_id:str, authorization:str=Header(None)):
-            a=actor(authorization)
-            with conn() as c:
+        a=actor(authorization)
+        with conn() as c:
             pid=task_project(c,task_id)
             if not pid: raise HTTPException(404,'Task not found')
             require_project_access(c,pid,a)
@@ -64,10 +64,10 @@ def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, t
                 FROM agent_task_assignments x JOIN agents g ON g.id=x.agent_id
                 WHERE x.task_id=? ORDER BY x.created_at DESC""",(task_id,)).fetchall()
             return {'task_id':task_id,'items':[dict(x) for x in rows]}
-        \n\n    @app.post('/api/v1/agent-assignments/{assignment_id}/revoke')
+    \n\n    @app.post('/api/v1/agent-assignments/{assignment_id}/revoke')
     def revoke_agent_task_assignment(assignment_id:str, body:dict=None, authorization:str=Header(None)):
-            a=actor(authorization); reason=str((body or {}).get('reason','')).strip()
-            with conn() as c:
+        a=actor(authorization); reason=str((body or {}).get('reason','')).strip()
+        with conn() as c:
             begin_serialized_write(c)
             row=c.execute('SELECT * FROM agent_task_assignments WHERE id=?',(assignment_id,)).fetchone()
             if not row: raise HTTPException(404,'Agent task assignment not found')
@@ -81,11 +81,11 @@ def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, t
             c.execute("UPDATE agent_task_assignments SET status='REVOKED',revoked_at=?,updated_at=? WHERE id=?",(stamp,stamp,assignment_id))
             event(c,'task.agent_assignment_revoked',a['id'],row['task_id'],{'assignment_id':assignment_id,'agent_id':row['agent_id'],'reason':reason})
             return {'id':assignment_id,'status':'REVOKED','revoked_at':stamp}
-        \n\n    @app.post('/api/v1/agent-assignments/{assignment_id}/accept')
+    \n\n    @app.post('/api/v1/agent-assignments/{assignment_id}/accept')
     def accept_agent_task_assignment(assignment_id:str, authorization:str=Header(None)):
-            a=actor(authorization)
-            if a.get('actor_type')!='AGENT': raise HTTPException(403,'Agent Token required')
-            with conn() as c:
+        a=actor(authorization)
+        if a.get('actor_type')!='AGENT': raise HTTPException(403,'Agent Token required')
+        with conn() as c:
             begin_serialized_write(c)
             row=c.execute('SELECT * FROM agent_task_assignments WHERE id=? AND agent_id=?',(assignment_id,a['agent_id'])).fetchone()
             if not row: raise HTTPException(404,'Assignment not found for this Agent')
@@ -100,11 +100,11 @@ def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, t
             c.execute("UPDATE agent_task_assignments SET status='ACCEPTED',accepted_at=?,updated_at=? WHERE id=? AND status='ASSIGNED'",(stamp,stamp,assignment_id))
             event(c,'task.agent_assignment_accepted',a['id'],row['task_id'],{'assignment_id':assignment_id,'agent_id':a['agent_id']})
             return {'id':assignment_id,'status':'ACCEPTED','accepted_at':stamp}
-        \n\n    @app.post('/api/v1/agent-assignments/{assignment_id}/heartbeat')
+    \n\n    @app.post('/api/v1/agent-assignments/{assignment_id}/heartbeat')
     def heartbeat_agent_task_assignment(assignment_id:str,authorization:str=Header(None)):
-            a=actor(authorization)
-            if a.get('actor_type')!='AGENT': raise HTTPException(403,'Agent Token required')
-            with conn() as c:
+        a=actor(authorization)
+        if a.get('actor_type')!='AGENT': raise HTTPException(403,'Agent Token required')
+        with conn() as c:
             begin_serialized_write(c)
             row=c.execute("""SELECT * FROM agent_task_assignments
                 WHERE id=? AND agent_id=?""",(assignment_id,a['agent_id'])).fetchone()
@@ -122,21 +122,21 @@ def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, t
             c.execute("""UPDATE agent_task_assignments SET updated_at=?
                 WHERE id=? AND agent_id=? AND status='ACCEPTED'""",(stamp,assignment_id,a['agent_id']))
             return {'id':assignment_id,'status':'ACCEPTED','last_heartbeat_at':stamp}
-
-        \n\n    @app.post('/api/v1/agent-assignments/{assignment_id}/recover')
+    
+    \n\n    @app.post('/api/v1/agent-assignments/{assignment_id}/recover')
     def recover_stale_agent_task_assignment(assignment_id:str,body:dict,authorization:str=Header(None)):
-            a=actor(authorization)
-            if a.get('actor_type')=='AGENT': raise HTTPException(403,'Only a project manager can recover an Agent assignment')
-            reason=str(body.get('reason','')).strip()
-            if not reason or len(reason)>1000:
+        a=actor(authorization)
+        if a.get('actor_type')=='AGENT': raise HTTPException(403,'Only a project manager can recover an Agent assignment')
+        reason=str(body.get('reason','')).strip()
+        if not reason or len(reason)>1000:
             raise HTTPException(422,'A recovery reason (1-1000 chars) is required')
-            try:
+        try:
             stale_after=int(body.get('stale_after_minutes',30))
-            except (TypeError,ValueError):
+        except (TypeError,ValueError):
             raise HTTPException(422,'stale_after_minutes must be an integer')
-            if stale_after<5 or stale_after>10080:
+        if stale_after<5 or stale_after>10080:
             raise HTTPException(422,'stale_after_minutes must be between 5 and 10080')
-            with conn() as c:
+        with conn() as c:
             begin_serialized_write(c)
             row=c.execute('SELECT * FROM agent_task_assignments WHERE id=?',(assignment_id,)).fetchone()
             if not row: raise HTTPException(404,'Agent task assignment not found')
@@ -166,17 +166,18 @@ def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, t
                 'inactive_seconds':int(age_seconds),'reason':reason})
             return {'id':assignment_id,'status':'REVOKED','recovered':True,
                 'previous_status':row['status'],'inactive_seconds':int(age_seconds),'revoked_at':stamp}
-
-
-
+    
+    
+    
+    
 
     def register_delegation_routes(app, conn, actor, require_member_actor, require_task_access,
-            require_project_access, task_project, begin_serialized_write, event, now, DATABASE_URL):
-    @app.post('/api/v1/tasks/{tid}/delegations')
+        require_project_access, task_project, begin_serialized_write, event, now, DATABASE_URL):
+        @app.post('/api/v1/tasks/{tid}/delegations')
     def create_task_delegation(tid:str,b:DelegationIn,authorization:str=Header(None)):
-            a=actor(authorization)
-            require_member_actor(a)
-            with conn() as c:
+        a=actor(authorization)
+        require_member_actor(a)
+        with conn() as c:
             # Authorize access to the Task before returning request-validation details;
             # otherwise cross-tenant callers can probe business rules on hidden Tasks.
             require_task_access(c,tid,a,assigned_only=True)
@@ -202,14 +203,14 @@ def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, t
             payload={'message_id':mid,'recipient_member_id':b.recipient_member_id,'project_id':pid,'task_id':tid,'message_type':'TASK_DELEGATION','title':title,'content':content,'priority':'HIGH'}
             c.execute('INSERT INTO outbox(id,event_type,payload,status,attempts,available_at,created_at,tenant_id) VALUES(?,?,?,?,?,?,?,?)',('obx_'+uuid.uuid4().hex,'message.created',json.dumps(payload), 'PENDING',0,stamp,stamp,project['tenant_id']))
             event(c,'task.delegation.offered',a['id'],tid,{'delegation_id':did,'recipient_member_id':b.recipient_member_id,'agent_name':agent_name})
-            return {'id':did,'task_id':tid,'recipient_member_id':b.recipient_member_id,'agent_name':agent_name,'status':'PENDING','expires_at':expiry,'message_id':mid}
-        \n\n    @app.post('/api/v1/delegations/{did}/respond')
+        return {'id':did,'task_id':tid,'recipient_member_id':b.recipient_member_id,'agent_name':agent_name,'status':'PENDING','expires_at':expiry,'message_id':mid}
+    \n\n    @app.post('/api/v1/delegations/{did}/respond')
     def respond_task_delegation(did:str,b:dict,authorization:str=Header(None)):
-            a=actor(authorization)
-            require_member_actor(a)
-            decision=b.get('decision')
-            if decision not in ('ACCEPT','REJECT'): raise HTTPException(422,'decision must be ACCEPT or REJECT')
-            with conn() as c:
+        a=actor(authorization)
+        require_member_actor(a)
+        decision=b.get('decision')
+        if decision not in ('ACCEPT','REJECT'): raise HTTPException(422,'decision must be ACCEPT or REJECT')
+        with conn() as c:
             begin_serialized_write(c)
             if DATABASE_URL.startswith(('postgresql://','postgres://')):
                 row=c.execute('SELECT * FROM task_delegations WHERE id=? FOR UPDATE',(did,)).fetchone()
@@ -239,11 +240,11 @@ def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, t
                 raise HTTPException(409,'Delegation response raced with another decision')
             event(c,'task.delegation.'+status.lower(),a['id'],row['task_id'],{'delegation_id':did,'agent_name':row['agent_name']})
             return {'id':did,'task_id':row['task_id'],'status':status,'responded_at':stamp}
-        \n\n    @app.get('/api/v1/tasks/{tid}/delegations')
+    \n\n    @app.get('/api/v1/tasks/{tid}/delegations')
     def list_task_delegations(tid:str,authorization:str=Header(None)):
-            a=actor(authorization)
-            require_member_actor(a)
-            with conn() as c:
+        a=actor(authorization)
+        require_member_actor(a)
+        with conn() as c:
             require_task_access(c,tid,a)
             rows=c.execute('SELECT * FROM task_delegations WHERE task_id=? ORDER BY created_at DESC',(tid,)).fetchall()
             result=[]
@@ -257,12 +258,12 @@ def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, t
                     row['status']='EXPIRED'
                 result.append(row)
             return result
-        \n\n    @app.get('/api/v1/projects/{pid}/delegations')
+    \n\n    @app.get('/api/v1/projects/{pid}/delegations')
     def project_delegations(pid:str,limit:int=100,authorization:str=Header(None)):
-            a=actor(authorization)
-            require_member_actor(a)
-            limit=max(1,min(limit,500))
-            with conn() as c:
+        a=actor(authorization)
+        require_member_actor(a)
+        limit=max(1,min(limit,500))
+        with conn() as c:
             require_project_access(c,pid,a)
             rows=c.execute("""SELECT d.*,rq.name AS requester_name,rc.name AS recipient_name,t.title AS task_title
                 FROM task_delegations d
@@ -281,4 +282,5 @@ def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, t
                     row['status']='EXPIRED'
                 items.append(row)
             return {'project_id':pid,'count':len(items),'items':items}
-
+    
+    
