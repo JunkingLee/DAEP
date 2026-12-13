@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json
 from fastapi import Header, HTTPException
-from app.schemas import ProgressIn
+from app.core.schemas import ProgressIn
 
 def register_task_status_routes(
     app, conn, actor, require_agent_task_grant, require_task_access, task_project,
