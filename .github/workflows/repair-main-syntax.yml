@@ -16,17 +16,20 @@ jobs:
           from pathlib import Path
           p=Path("app/main.py")
           s=p.read_text()
-          import re
-          s=re.sub(
-              r"approval_role:str=Field\\(default='none',pattern='\\^\\(none\\|owner\\|manager\\|reviewer\\).*?class WorkflowConfigIn\\(BaseModel\\):",
-              "approval_role:str=Field(default='none',pattern='^(none|owner|manager|reviewer)$')\\n"
-              "    approval_member_id:Optional[str]=Field(default=None,min_length=1,max_length=120)\\n"
-              "    sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)\\n"
-              "    next_keys:list[str]=Field(default_factory=list,max_length=30)\\n"
-              "    node_config:dict=Field(default_factory=dict)\\n"
-              "class WorkflowConfigIn(BaseModel):",
-              s,count=1,flags=re.S)
-          p.write_text(s)
+          a=s.index("class WorkflowStageIn")
+          b=s.index("class WorkflowConfigIn",a)
+          prefix=s[:a]
+          suffix=s[b:]
+          schema=("class WorkflowStageIn(BaseModel):\n"
+                  "    name:str=Field(min_length=1,max_length=120)\n"
+                  "    key:str=Field(min_length=1,max_length=80)\n"
+                  "    order:int=Field(ge=1,le=100)\n"
+                  "    approval_role:str=Field(default='none',pattern='^(none|owner|manager|reviewer)$')\n"
+                  "    approval_member_id:Optional[str]=Field(default=None,min_length=1,max_length=120)\n"
+                  "    sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)\n"
+                  "    next_keys:list[str]=Field(default_factory=list,max_length=30)\n"
+                  "    node_config:dict=Field(default_factory=dict)\n")
+          s=prefix+schema+suffix
           for _ in range(100):
               try:
                   compile(p.read_text(), str(p), "exec")
