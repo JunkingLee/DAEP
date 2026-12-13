@@ -52,7 +52,7 @@ def _completion_orchestration_decision(c, *, tenant_id: str, project_id: str,
             (tenant_id, row["id"]),
         ).fetchall()
         executions.append({**dict(row), "artifacts": [dict(item) for item in artifacts]})
-    from app.workflow_orchestrator import evaluate_workflow_orchestration
+    from app.workflow.engine.orchestrator import evaluate_workflow_orchestration
     decision = evaluate_workflow_orchestration(
         workflow_snapshot=snapshot,
         current_stage_key=run["current_stage_key"],
