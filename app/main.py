@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from app.core.auth.passwords import hash_password, verify_password
+from app.core.auth.workers import build_worker_auth_service
 from app.core.access.policies import build_access_policy_services, task_project
 from app.core.audit.events import build_event_service
 
@@ -594,45 +595,11 @@ def logout(authorization:str=Header(None)):
 
 
 
-def require_worker(authorization):
-    if not authorization or not authorization.startswith('Bearer '):
-        raise HTTPException(401,'Worker bearer token required')
-    supplied=authorization[7:]
-    supplied_digest=hashlib.sha256(supplied.encode()).digest()
-    # Prefer a per-instance credential. Its identity comes from the token hash,
-    # never from the request body's worker_id field.
-    lookup_reset=_service_ctx.set(True)
-    try:
-        with conn() as c:
-            registered=c.execute("""SELECT id AS worker_id,tenant_id,project_id,status,max_concurrency
-                FROM workflow_workers WHERE token_hash=?""",(supplied_digest.hex(),)).fetchone()
-    finally:
-        _service_ctx.reset(lookup_reset)
-    if registered:
-        _service_ctx.set(True)
-        if registered['status']=='REVOKED':
-            raise HTTPException(401,'Worker credential has been revoked')
-        return dict(registered)
-    expected=os.getenv('DAEP_WORKER_TOKEN','')
-    if len(expected)<32: raise HTTPException(503,'Dedicated DAEP_WORKER_TOKEN is not configured')
-    expected_digest=hashlib.sha256(expected.encode()).digest()
-    if secrets.compare_digest(expected_digest,hashlib.sha256(ADMIN_TOKEN.encode()).digest()):
-        raise HTTPException(503,'Worker credential must be different from DAEP_ADMIN_TOKEN')
-    if not secrets.compare_digest(supplied_digest,expected_digest):
-        raise HTTPException(401,'Invalid worker credential')
-    # Legacy shared credentials remain temporarily supported for existing
-    # deployments; migrate Workers to per-instance credentials.
-    service_reset=_service_ctx.set(True)
-    try:
-        with conn() as c:
-            if c.execute('SELECT 1 FROM members WHERE token=? LIMIT 1',(expected_digest.hex(),)).fetchone():
-                raise HTTPException(503,'Worker credential must be distinct from Member credentials')
-            if c.execute('SELECT 1 FROM agent_tokens WHERE token_hash=? LIMIT 1',(expected_digest.hex(),)).fetchone():
-                raise HTTPException(503,'Worker credential must be distinct from Agent credentials')
-    finally:
-        _service_ctx.reset(service_reset)
-    _service_ctx.set(True)
-    return None
+require_worker = build_worker_auth_service(
+    conn=conn,
+    service_ctx=_service_ctx,
+    admin_token=ADMIN_TOKEN,
+)
 
 
 _event_service = build_event_service(now=now, agent_ctx=_agent_ctx)
