@@ -2932,7 +2932,6 @@ register_task_workflow_transition_route(
     enforce_task_review_request, record_task_review_stage,
 )
 
-)
 def get_project_artifact_quality_policy(pid:str,authorization:str=Header(None)):
     a=actor(authorization)
     with conn() as c:
