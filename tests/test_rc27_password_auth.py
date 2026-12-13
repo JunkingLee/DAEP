@@ -5,7 +5,7 @@ ACCESS = (ROOT / "app" / "core" / "access" / "policies.py").read_text(encoding="
 PASSWORDS = (ROOT / "app" / "core" / "auth" / "passwords.py").read_text(encoding="utf-8")
 MAIN = (ROOT / "app" / "main.py").read_text(encoding="utf-8") + "\n" + "\n".join(
     path.read_text(encoding="utf-8") for path in sorted((ROOT / "app" / "api").rglob("*.py"))
-) + "\n" + (ROOT / "app" / "workflow" / "api" / "configuration.py").read_text(encoding="utf-8") + "\n" + ACCESS + "\n" + PASSWORDS + "\\n" + (ROOT / "app" / "core" / "database" / "initialization.py").read_text(encoding="utf-8")
+) + "\n" + (ROOT / "app" / "workflow" / "api" / "configuration.py").read_text(encoding="utf-8") + "\n" + ACCESS + "\n" + PASSWORDS + "\n" + (ROOT / "app" / "core" / "auth" / "actor.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "core" / "database" / "initialization.py").read_text(encoding="utf-8")
 
 
 def test_rc27_password_auth_backend_contract():
