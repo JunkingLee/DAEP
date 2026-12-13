@@ -138,7 +138,7 @@ def test_gitlab_sync_persists_immutable_snapshots_and_tenant_scopes(monkeypatch)
                1,'manager1','manager1','2026-12-10T00:00:00Z','2026-12-10T00:00:00Z')""")
     db.commit()
     monkeypatch.setenv("DAEP_GITLAB_TEST_TOKEN","never-return-this-token")
-    import app.gitlab_evidence_api as api
+    import app.api.integrations.gitlab_evidence as api
     class StubClient:
         def __init__(self,config):
             assert config.token=="never-return-this-token"
