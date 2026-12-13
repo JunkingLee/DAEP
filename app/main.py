@@ -13,6 +13,12 @@ from app.core.quality.policy import (
     validate_artifact_quality_policy, project_artifact_quality_policy,
     effective_artifact_quality_policy, artifact_quality_policy_snapshot,
 )
+from app.workflow.engine.transitions import (
+    record_task_review_stage, record_task_review_rejection_stage,
+    record_human_task_completion,
+)
+from app.workflow.engine.work_packages import build_work_package_services
+
 from app.workflow.engine.governance import (
     DEFAULT_PROJECT_WORKFLOW, SYSTEM_GOVERNANCE_GATES, validate_workflow_node_config, project_role,
     project_workflow_config, active_workflow_run_stages,
@@ -631,113 +637,7 @@ def enforce_agent_execution_acceptance(c,pid,tid):
         })
 
 
-def record_task_review_stage(c,pid,tid,actor_member_id,stamp,comment=''):
-    """Move the owning Workflow Run into REVIEW when a Task requests human review."""
-    project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
-    if not project:
-        raise HTTPException(404,'Project not found')
-    active_run=c.execute("""SELECT id,current_stage_key,workflow_snapshot_json FROM workflow_runs
-        WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
-        ORDER BY started_at DESC LIMIT 1""",(project['tenant_id'],pid,tid)).fetchone()
-    if active_run:
-        try:
-            stages=json.loads(active_run['workflow_snapshot_json'] or '[]')
-        except (TypeError,ValueError):
-            raise HTTPException(409,detail={'message':'Cannot request review because the active Workflow Run snapshot is invalid','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID'})
-        if not isinstance(stages,list) or not stages:
-            raise HTTPException(409,detail={'message':'Cannot request review because the active Workflow Run has no valid stage snapshot','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID'})
-        current_key=str(active_run['current_stage_key'] or '').upper()
-        if current_key=='REVIEW':
-            return active_run['id']
-        by_key={str(item.get('key') or '').upper():item for item in stages if isinstance(item,dict)}
-        current=by_key.get(current_key)
-        if not current:
-            raise HTTPException(409,detail={'message':'Current Workflow Run stage is missing from its snapshot','gate_key':'WORKFLOW_RUN_STAGE_MISMATCH','workflow_run_stage':current_key})
-        allowed=[str(key).upper() for key in current.get('next_keys',[]) if isinstance(key,str)]
-        if 'REVIEW' not in allowed and current_key not in ('READY','OPEN'):
-            raise HTTPException(409,detail={'message':'Workflow Run cannot enter REVIEW from its current stage','gate_key':'WORKFLOW_RUN_TRANSITION_INVALID','workflow_run_stage':current_key,'allowed_next_stages':allowed})
-    else:
-        stages=project_workflow_config(c,pid).get('stages',[])
-    from app.workflow.stores.runs import record_workflow_transition
-    return record_workflow_transition(
-        c,tenant_id=project['tenant_id'],project_id=pid,task_id=tid,
-        from_stage=str(active_run['current_stage_key']) if active_run else 'READY',
-        to_stage='REVIEW',actor_member_id=actor_member_id,
-        actor_type='MEMBER',comment=comment,stages=stages,stamp=stamp)
 
-
-def record_task_review_rejection_stage(c,pid,tid,actor_member_id,stamp,comment=''):
-    """Return a rejected Task's active Run to the stage that requested human review."""
-    project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
-    if not project:
-        raise HTTPException(404,'Project not found')
-    run=c.execute("""SELECT id,current_stage_key,workflow_snapshot_json FROM workflow_runs
-        WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
-        ORDER BY started_at DESC LIMIT 1""",(project['tenant_id'],pid,tid)).fetchone()
-    if not run:
-        return None
-    try:
-        stages=json.loads(run['workflow_snapshot_json'] or '[]')
-    except (TypeError,ValueError):
-        raise HTTPException(409,detail={'message':'Cannot reopen rejected review because the active Workflow Run snapshot is invalid','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':run['id']})
-    if not isinstance(stages,list) or not stages or any(not isinstance(x,dict) or not x.get('key') for x in stages):
-        raise HTTPException(409,detail={'message':'Cannot reopen rejected review because the active Workflow Run snapshot is invalid','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':run['id']})
-    current=str(run['current_stage_key'] or '').upper()
-    if current!='REVIEW':
-        raise HTTPException(409,detail={'message':'Rejected Task is not at REVIEW in its active Workflow Run','gate_key':'WORKFLOW_RUN_STAGE_MISMATCH','workflow_run_id':run['id'],'workflow_run_stage':current})
-    prior=c.execute("""SELECT from_stage_key FROM workflow_run_events
-        WHERE tenant_id=? AND workflow_run_id=? AND to_stage_key='REVIEW'
-        ORDER BY sequence_no DESC LIMIT 1""",(project['tenant_id'],run['id'])).fetchone()
-    prior_stage=str(prior['from_stage_key'] or 'READY').upper() if prior else 'READY'
-    if prior_stage not in {str(x.get('key') or '').upper() for x in stages}:
-        raise HTTPException(409,detail={'message':'Previous Workflow Run stage is missing from its snapshot','gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID','workflow_run_id':run['id'],'previous_stage':prior_stage})
-    from app.workflow.stores.runs import record_workflow_transition
-    return record_workflow_transition(
-        c,tenant_id=project['tenant_id'],project_id=pid,task_id=tid,
-        from_stage='REVIEW',to_stage=prior_stage,actor_member_id=actor_member_id,
-        actor_type='MEMBER',comment=comment or 'Human review rejected; return for rework',
-        stages=stages,stamp=stamp)
-
-
-def record_human_task_completion(c,pid,tid,actor_member_id,stamp,comment=''):
-    """Synchronize a human-approved Task completion with its owning Workflow Run."""
-    project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
-    if not project:
-        raise HTTPException(404,'Project not found')
-    active_run=c.execute("""SELECT workflow_snapshot_json FROM workflow_runs
-        WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
-        ORDER BY started_at DESC LIMIT 1""",(project['tenant_id'],pid,tid)).fetchone()
-    stages=[]
-    if active_run:
-        try:
-            snapshot=json.loads(active_run['workflow_snapshot_json'] or '[]')
-        except (TypeError,ValueError):
-            raise HTTPException(409,detail={
-                'message':'Cannot complete human review because the active Workflow Run snapshot is invalid',
-                'gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID'})
-        if not isinstance(snapshot,list) or not snapshot:
-            raise HTTPException(409,detail={
-                'message':'Cannot complete human review because the active Workflow Run has no valid stage snapshot',
-                'gate_key':'WORKFLOW_RUN_SNAPSHOT_INVALID'})
-        current=c.execute("""SELECT current_stage_key FROM workflow_runs
-            WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE'
-            ORDER BY started_at DESC LIMIT 1""",(project['tenant_id'],pid,tid)).fetchone()
-        current_key=str(current['current_stage_key'] or '').upper() if current else ''
-        if current_key != 'REVIEW':
-            raise HTTPException(409,detail={
-                'message':'Task is awaiting review but its Workflow Run is not at the REVIEW stage',
-                'gate_key':'WORKFLOW_RUN_STAGE_MISMATCH',
-                'workflow_run_stage':current_key or None,
-                'task_status':'REVIEW'})
-        stages=snapshot
-    else:
-        # Legacy tasks without a Run are baselined from the current project config.
-        stages=project_workflow_config(c,pid).get('stages',[])
-    from app.workflow.stores.runs import record_workflow_transition
-    record_workflow_transition(
-        c,tenant_id=project['tenant_id'],project_id=pid,task_id=tid,
-        from_stage='REVIEW',to_stage='DONE',actor_member_id=actor_member_id,
-        actor_type='MEMBER',comment=comment,stages=stages,stamp=stamp)
 
 
 def enforce_orchestrated_stage_exit(c,pid,tid,target_stage):
@@ -865,51 +765,6 @@ def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
         actor_type='AGENT' if _agent_ctx.get() else 'MEMBER',comment=comment,
         stages=workflow_stages,stamp=stamp)
     return eid
-
-def sync_work_package_parent(c,child_task_id,actor_member_id,trigger):
-    """Keep a work-package parent truthful without bypassing its human review gate."""
-    package=c.execute('SELECT id,parent_task_id FROM task_work_packages WHERE child_task_id=? AND status=\'ACTIVE\'',(child_task_id,)).fetchone()
-    if not package:
-        return None
-    rows=c.execute("""SELECT t.id,t.status,t.progress FROM task_work_packages w
-        JOIN tasks t ON t.id=w.child_task_id
-        WHERE w.parent_task_id=? AND w.status='ACTIVE'""",(package['parent_task_id'],)).fetchall()
-    if not rows:
-        return None
-    statuses=[x['status'] for x in rows]
-    total=len(rows)
-    done=sum(1 for status in statuses if status=='DONE')
-    blocked=sum(1 for status in statuses if status=='BLOCKED')
-    ready_for_parent_review=all(status=='DONE' for status in statuses)
-    average=round(sum(int(x['progress'] or 0) for x in rows)/total)
-    parent=c.execute('SELECT status,progress FROM tasks WHERE id=?',(package['parent_task_id'],)).fetchone()
-    if not parent or parent['status']=='DONE':
-        return None
-    if blocked:
-        target='BLOCKED'
-        progress=min(99,average)
-    elif parent['status']=='REVIEW' and ready_for_parent_review:
-        target='REVIEW'
-        progress=100
-    elif done==total:
-        target='REVIEW' if parent['status']=='REVIEW' else 'IN_PROGRESS'
-        progress=100 if target=='REVIEW' else 90
-    else:
-        target='IN_PROGRESS' if any(s in ('IN_PROGRESS','REVIEW','DONE') for s in statuses) else 'READY'
-        progress=min(90,average)
-        if parent['status']=='REVIEW':
-            target='IN_PROGRESS'
-    if parent['status']==target and int(parent['progress'] or 0)==progress:
-        return {'parent_task_id':package['parent_task_id'],'status':target,'progress':progress,'changed':False}
-    stamp=now()
-    c.execute('UPDATE tasks SET status=?,progress=?,updated_at=? WHERE id=? AND status!=\'DONE\'',
-        (target,progress,stamp,package['parent_task_id']))
-    event(c,'task.work_packages.parent_synced',actor_member_id,package['parent_task_id'],{
-        'parent_task_id':package['parent_task_id'],'trigger_task_id':child_task_id,
-        'trigger':trigger,'previous_status':parent['status'],'status':target,
-        'previous_progress':parent['progress'],'progress':progress,
-        'work_package_count':total,'done_count':done,'blocked_count':blocked})
-    return {'parent_task_id':package['parent_task_id'],'status':target,'progress':progress,'changed':True}
 
 
 def enforce_required_artifact_types(c, task_id, quality_report=None):
@@ -1336,6 +1191,9 @@ def event(c,typ,member,task,payload,key=None,tenant_override=None):
     else:
         c.execute('INSERT INTO events(id,event_type,actor_member_id,task_id,payload,created_at,idempotency_key,tenant_id) VALUES(?,?,?,?,?,?,?,?)',(eid,typ,actor_member_id,task,payload_json,now(),key,tenant))
     return eid
+
+_work_package_services = build_work_package_services(now=now, event=event)
+sync_work_package_parent = _work_package_services["sync_work_package_parent"]
 
 from app.agents.services.task_grants import build_task_grant_services
 
