@@ -2,7 +2,7 @@
 import json
 import urllib.parse
 
-from app.tapd_integration import TapdClient, TapdConfig
+from app.integrations.tapd.client import TapdClient, TapdConfig
 
 
 class FakeResponse:

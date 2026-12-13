@@ -1,7 +1,7 @@
 import psycopg
 
 import app.main as main_module
-from app.agent_identity import ensure_agent_schema
+from app.api.agents.identity import ensure_agent_schema
 
 
 def test_agent_team_collaboration_initial_schema_contract():

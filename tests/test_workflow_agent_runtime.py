@@ -1,6 +1,6 @@
 import pytest
 
-from app.workflow_agent_runtime import (
+from app.workflow.runtime.agent import (
     AgentExecutionContext,
     AgentExecutionDenied,
     AgentProfile,

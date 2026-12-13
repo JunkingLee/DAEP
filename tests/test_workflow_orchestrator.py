@@ -1,6 +1,6 @@
 import pytest
 
-from app.workflow_orchestrator import evaluate_workflow_orchestration
+from app.workflow.engine.orchestrator import evaluate_workflow_orchestration
 
 
 def _snapshot(current_node="AGENT", next_node="MANUAL", next_keys=None):

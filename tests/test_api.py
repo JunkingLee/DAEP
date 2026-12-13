@@ -20,7 +20,7 @@ def test_runtime_requires_postgres_without_legacy_test_switch(monkeypatch):
 
 
 def test_agent_collaboration_proposal_full_lifecycle_and_human_decision_boundary():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     pid, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {'Authorization': f'Bearer {owner_token}'}
@@ -101,7 +101,7 @@ def test_agent_collaboration_proposal_full_lifecycle_and_human_decision_boundary
                for event_type,payload in events if event_type == 'agent.collaboration_proposal.decided')
 
 def test_agent_execution_grant_supports_permanent_lifecycle():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     pid, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {'Authorization': f'Bearer {owner_token}'}
@@ -288,7 +288,7 @@ def test_orchestrated_agent_stage_exit_requires_success_and_human_approved_artif
 
 
 def test_agent_cannot_review_accept_or_close_and_disable_revokes_grants():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     project=client.post('/api/v1/projects',headers=ADMIN,json={'name':'Agent Human Governance Boundary'}).json()
     pid=project['id']
@@ -377,7 +377,7 @@ def test_agent_cannot_review_accept_or_close_and_disable_revokes_grants():
 
 
 def test_agent_task_assignment_is_identity_scoped_and_revocable():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     pid,member_id,member_token,tid=setup_project_task()
     owner_headers={'Authorization':'Bearer '+member_token}
@@ -434,7 +434,7 @@ def test_agent_task_assignment_is_identity_scoped_and_revocable():
 
 
 def test_disabling_agent_owner_revokes_agent_identity_and_assignments_permanently():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     project_id,_,_,task_id=setup_project_task()
     owner=client.post('/api/v1/members',headers=ADMIN,json={'name':'Agent Owner To Disable'})
@@ -478,7 +478,7 @@ def test_disabling_agent_owner_revokes_agent_identity_and_assignments_permanentl
 
 
 def test_disabling_agent_owner_account_revokes_collaboration_grants():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     _, owner_id, owner_token, task_id=setup_project_task()
     owner_headers={'Authorization':'Bearer '+owner_token}
@@ -515,7 +515,7 @@ def test_disabling_agent_owner_account_revokes_collaboration_grants():
 
 
 def test_agent_unbind_revokes_legacy_assignment_but_not_owner_task_grant():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     project_id,member_id,member_token,task_id=setup_project_task()
     owner_headers={'Authorization':'Bearer '+member_token}
@@ -582,7 +582,7 @@ def test_agent_unbind_revokes_legacy_assignment_but_not_owner_task_grant():
 
 
 def test_agent_token_rotation_and_revocation_preserve_collaboration_grant_only():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     project_id,member_id,member_token,task_id=setup_project_task()
     owner_headers={'Authorization':'Bearer '+member_token}
@@ -613,7 +613,7 @@ def test_agent_token_rotation_and_revocation_preserve_collaboration_grant_only()
     assert accepted_collaboration.status_code==200,accepted_collaboration.text
 
     # Credential verification must return identity data without mutating request-scoped audit context.
-    from app.agent_identity import authenticate_agent_token
+    from app.api.agents.identity import authenticate_agent_token
     prior_agent_context=main_module._agent_ctx.get()
     identity=authenticate_agent_token(main_module.conn,original)
     assert identity['agent_id']==agent['id']
@@ -3238,7 +3238,7 @@ def test_rc35_lifecycle_migration_contract_is_additive_and_postgres_scoped():
 
 
 def test_agent_lifecycle_unbind_rebind_and_audit_attribution_rc9():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     project_a=client.post('/api/v1/projects',headers=ADMIN,json={'name':'RC9 Agent Lifecycle A'}).json()
     project_b=client.post('/api/v1/projects',headers=ADMIN,json={'name':'RC9 Agent Lifecycle B'}).json()
@@ -3380,7 +3380,7 @@ def test_agent_lifecycle_unbind_rebind_and_audit_attribution_rc9():
 
 
 def test_agent_assignment_active_uniqueness_and_state_machine():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     pid,_,_,tid=setup_project_task()
     created=client.post('/api/v1/agents',headers=ADMIN,json={'name':'Assignment State Agent'})
@@ -3785,7 +3785,7 @@ def test_agent_assignment_recovery_controls_are_visible_in_task_detail():
     assert 'assignAgentToTask' in frontend
 
 def test_artifact_versions_are_monotonic_immutable_and_reviewed_by_exact_version():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     project=client.post('/api/v1/projects',headers=ADMIN,json={'name':'Artifact Version Governance'}).json()
     pid=project['id']
@@ -3896,7 +3896,7 @@ def test_artifact_versions_are_monotonic_immutable_and_reviewed_by_exact_version
 
 
 def test_artifact_quality_rules_validate_commit_and_test_evidence():
-    from app.artifact_quality import assess_artifact_quality
+    from app.core.quality.artifacts import assess_artifact_quality
 
     commit = assess_artifact_quality('git_commit', 'https://git.example/repo/commit/abc', 'a1b2c3d')
     assert commit['status'] == 'PASS'
@@ -3939,7 +3939,7 @@ def test_task_detail_loads_and_renders_artifact_quality():
 
 
 def test_project_artifact_quality_policy_is_scoped_and_snapshotted():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     pid, owner_id, owner_token, tid = setup_project_task()
     manager=client.post('/api/v1/members',headers=ADMIN,json={'name':'Quality Policy Manager'}).json()
@@ -4294,7 +4294,7 @@ def test_project_quality_risk_ui_is_connected_to_project_governance():
     assert '项目审计日志' in source
 
 def test_agent_unbind_enforces_project_tenant_boundary():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     import uuid
     ensure_agent_schema(main_module.conn)
     suffix=uuid.uuid4().hex[:10]
@@ -4433,7 +4433,7 @@ def test_rc46_agent_task_grants_initial_schema_contract():
 
 
 def test_agent_task_grant_member_owner_create_list_revoke_and_audit():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     pid,member_id,member_token,task_id=setup_project_task()
     owner_headers={'Authorization':'Bearer '+member_token}
@@ -4512,7 +4512,7 @@ def test_agent_task_grant_member_owner_create_list_revoke_and_audit():
 
 
 def test_agent_task_grant_allows_cross_owner_project_agent_and_rejects_multi_assignee_task():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     pid,member_id,member_token,task_id=setup_project_task()
     owner_headers={'Authorization':'Bearer '+member_token}
@@ -4542,7 +4542,7 @@ def test_agent_task_grant_allows_cross_owner_project_agent_and_rejects_multi_ass
 
 
 def test_agent_task_grant_owner_can_revoke_after_task_reassignment():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     pid,member_id,member_token,task_id=setup_project_task()
     owner_headers={'Authorization':'Bearer '+member_token}
@@ -4563,7 +4563,7 @@ def test_agent_task_grant_owner_can_revoke_after_task_reassignment():
 
 
 def test_disabling_agent_revokes_owner_authorized_task_grants():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     _,member_id,member_token,task_id=setup_project_task()
     headers={'Authorization':'Bearer '+member_token}
@@ -4587,7 +4587,7 @@ def test_disabling_agent_revokes_owner_authorized_task_grants():
 
 
 def test_agent_disable_revokes_accepted_collaboration_grants_without_revival():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     _, owner_id, owner_token, task_id=setup_project_task()
     owner_headers={'Authorization':'Bearer '+owner_token}
@@ -4631,7 +4631,7 @@ def test_agent_disable_revokes_accepted_collaboration_grants_without_revival():
 
 
 def test_agent_grant_inbox_and_accept_with_active_project_binding():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     _,member_id,member_token,task_id=setup_project_task()
     owner_headers={'Authorization':'Bearer '+member_token}
@@ -4679,7 +4679,7 @@ def test_agent_grant_inbox_and_accept_with_active_project_binding():
 
 
 def test_agent_grant_accept_rechecks_current_assignee_and_expiry():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     _,member_id,member_token,task_id=setup_project_task()
     owner_headers={'Authorization':'Bearer '+member_token}
@@ -4720,7 +4720,7 @@ def test_agent_grant_accept_rechecks_current_assignee_and_expiry():
 
 
 def test_agent_task_grant_guard_controls_task_read_progress_and_blocked_with_binding():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     _,member_id,member_token,task_id=setup_project_task()
     owner_headers={'Authorization':'Bearer '+member_token}
@@ -4774,7 +4774,7 @@ def test_agent_task_grant_guard_controls_task_read_progress_and_blocked_with_bin
 
 
 def test_agent_task_grant_guard_rejects_reassignment_and_expiry():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     _,member_id,member_token,task_id=setup_project_task()
     owner_headers={'Authorization':'Bearer '+member_token}
@@ -4799,7 +4799,7 @@ def test_agent_task_grant_guard_rejects_reassignment_and_expiry():
     assert denied_write.status_code==403,denied_write.text
 
 def test_agent_task_execution_policy_controls_team_grant_cardinality():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     _,member_id,member_token,task_id=setup_project_task()
     owner_headers={'Authorization':'Bearer '+member_token}
@@ -6293,7 +6293,7 @@ def test_project_members_cannot_directly_grant_project_owner_role():
 
 
 def test_agent_token_cannot_impersonate_owner_on_member_and_governance_apis():
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
 
     owner=client.post('/api/v1/members',headers=ADMIN,json={'name':'Agent Owner Identity Boundary'})
@@ -6402,7 +6402,7 @@ def test_agent_token_cannot_impersonate_owner_on_member_and_governance_apis():
 
 
 def test_worker_credential_cannot_alias_member_or_agent_tokens(monkeypatch):
-    from app.agent_identity import ensure_agent_schema
+    from app.api.agents.identity import ensure_agent_schema
     ensure_agent_schema(main_module.conn)
     member=client.post('/api/v1/members',headers=ADMIN,json={
         'name':'Worker Credential Collision Member'})

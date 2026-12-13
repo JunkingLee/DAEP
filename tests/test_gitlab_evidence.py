@@ -7,9 +7,9 @@ import urllib.parse
 import pytest
 from fastapi import HTTPException
 
-from app.gitlab_evidence_client import GitLabClient, GitLabConfig, GitLabApiError
-from app.gitlab_evidence_store import ensure_gitlab_evidence_schema
-from app.gitlab_evidence_api import GitLabIntegrationIn, register_gitlab_evidence_routes
+from app.integrations.gitlab.client import GitLabClient, GitLabConfig, GitLabApiError
+from app.integrations.gitlab.store import ensure_gitlab_evidence_schema
+from app.api.integrations.gitlab_evidence import GitLabIntegrationIn, register_gitlab_evidence_routes
 
 
 class FakeResponse:

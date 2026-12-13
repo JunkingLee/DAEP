@@ -12,7 +12,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 import app.main as main
-from app.workflow_run_store import record_workflow_transition
+from app.workflow.stores.runs import record_workflow_transition
 
 
 def test_task_creation_and_workflow_rework_history_persist_in_postgres():
@@ -151,7 +151,7 @@ def test_agent_execution_binds_to_step_and_review_completes_agent_step():
             idempotency_key=f"binding:{suffix}", timeout_seconds=300,
             max_retries=1, retry_delay_seconds=0,
         )
-        from app.workflow_agent_execution_store import create_or_get_execution
+        from app.workflow.stores.agent_execution import create_or_get_execution
         execution, created = create_or_get_execution(
             db, plan, "2026-12-12T00:00:00+00:00"
         )
@@ -179,7 +179,7 @@ def test_agent_execution_binds_to_step_and_review_completes_agent_step():
              "deliverable", "report", "Agent deliverable",
              "https://example.com/artifacts/" + suffix, None, "{}", "2026-12-12T00:02:00+00:00"),
         )
-        from app.workflow_runtime_service import create_artifact_revision, record_agent_artifact_review
+        from app.workflow.runtime.service import create_artifact_revision, record_agent_artifact_review
         revision = create_artifact_revision(
             db, tenant_id=run["tenant_id"], artifact_id=artifact_id,
             execution_id=execution["id"], step_instance_id=step["id"],
@@ -230,7 +230,7 @@ def test_agent_execution_claim_moves_bound_step_to_running():
             "WHERE tenant_id=? AND workflow_run_id=? ORDER BY updated_at,id LIMIT 1",
             (run["tenant_id"], run["id"]),
         ).fetchone()
-        from app.workflow_agent_execution_store import create_or_get_execution, claim_execution_leases
+        from app.workflow.stores.agent_execution import create_or_get_execution, claim_execution_leases
 
         plan = SimpleNamespace(
             tenant_id=run["tenant_id"], project_id=project_id, task_id=task.json()["id"],
@@ -285,7 +285,7 @@ def test_same_stage_transition_does_not_create_duplicate_step_or_force_terminal_
             (project_id, task.json()["id"]),
         ).fetchone()
         key = run["current_stage_key"]
-        from app.workflow_run_store import record_workflow_transition
+        from app.workflow.stores.runs import record_workflow_transition
         stages = [
             {"key": key, "name": "Configured current", "order": 1,
              "node_config": {"node_type": "MANUAL"}},
@@ -374,7 +374,7 @@ def test_completed_step_automatically_activates_configured_next_step():
              "node_config":{"node_type":"MANUAL"}},
         ]
         step_id = _configure_runtime_snapshot(db, run["id"], run["tenant_id"], stages)
-        from app.workflow_runtime_service import transition_step_instance, advance_completed_step
+        from app.workflow.runtime.service import transition_step_instance, advance_completed_step
         transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,
                                  to_status="RUNNING", timestamp="2026-12-12T03:00:00+00:00")
         transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,
@@ -420,7 +420,7 @@ def test_completed_step_opens_gate_and_approval_activates_configured_path():
              "node_config":{"node_type":"MANUAL"}},
         ]
         step_id = _configure_runtime_snapshot(db, run["id"], run["tenant_id"], stages)
-        from app.workflow_runtime_service import transition_step_instance, advance_completed_step, decide_gate
+        from app.workflow.runtime.service import transition_step_instance, advance_completed_step, decide_gate
         transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,
                                  to_status="RUNNING", timestamp="2026-12-12T04:00:00+00:00")
         transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,
@@ -482,7 +482,7 @@ def test_rejected_gate_creates_configured_rework_step_and_preserves_history():
              "node_config":{"node_type":"MANUAL"}},
         ]
         step_id = _configure_runtime_snapshot(db, run["id"], run["tenant_id"], stages)
-        from app.workflow_runtime_service import transition_step_instance, advance_completed_step, decide_gate
+        from app.workflow.runtime.service import transition_step_instance, advance_completed_step, decide_gate
         transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,
                                  to_status="RUNNING", timestamp="2026-12-12T05:00:00+00:00")
         transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,
@@ -534,7 +534,7 @@ def test_human_step_execution_completes_step_and_uses_runtime_continuation():
              "node_config":{"node_type":"SYSTEM"}},
         ]
         step_id = _configure_runtime_snapshot(db, run["id"], run["tenant_id"], stages)
-        from app.workflow_runtime_service import create_human_execution, complete_human_execution
+        from app.workflow.runtime.service import create_human_execution, complete_human_execution
         execution = create_human_execution(
             db, tenant_id=run["tenant_id"], workflow_run_id=run["id"],
             step_instance_id=step_id, actor_member_id="member-admin",
@@ -706,7 +706,7 @@ def test_execution_center_exposes_explicit_branch_and_rework_lineage():
             ("2026-12-12T03:00:00+00:00", "2026-12-12T03:00:00+00:00",
              run["tenant_id"], step_id),
         )
-        from app.workflow_runtime_service import advance_completed_step, select_next_branch, _activate_next_step
+        from app.workflow.runtime.service import advance_completed_step, select_next_branch, _activate_next_step
         result = advance_completed_step(
             db, tenant_id=run["tenant_id"], workflow_run_id=run["id"],
             step_instance_id=step_id, timestamp="2026-12-12T03:01:00+00:00",
@@ -727,7 +727,7 @@ def test_execution_center_exposes_explicit_branch_and_rework_lineage():
         )
         assert rework["rework_of_step_instance_id"] == path_a["id"]
 
-        from app.workflow_execution_center_read_model import build_workflow_execution_center
+        from app.workflow.read_models.execution_center import build_workflow_execution_center
         model = build_workflow_execution_center(
             db, tenant_id=run["tenant_id"], project_id=project_id, workflow_run_id=run["id"],
         )
@@ -768,7 +768,7 @@ def test_terminal_completed_step_completes_workflow_run_without_inventing_next_s
             "order": 1, "next_keys": [], "node_config": {"node_type": "SYSTEM"},
         }]
         step_id = _configure_runtime_snapshot(db, run["id"], run["tenant_id"], stages)
-        from app.workflow_runtime_service import transition_step_instance, advance_completed_step
+        from app.workflow.runtime.service import transition_step_instance, advance_completed_step
         transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,
                                  to_status="RUNNING", timestamp="2026-12-12T07:00:00+00:00")
         transition_step_instance(db, tenant_id=run["tenant_id"], step_instance_id=step_id,

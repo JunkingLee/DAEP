@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.workflow_node_schema import (
+from app.workflow.schemas.nodes import (
     WorkflowNodeConfig,
     validate_workflow_node_config,
 )
