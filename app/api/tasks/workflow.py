@@ -63,19 +63,3 @@ def register_task_workflow_transition_route(
                     task_id=tid,workflow_run_id=run_row['id'])
             return {'task_id':tid,'status':target,'event_id':eid,
                     'orchestration':orchestration,'stage_advanced':True}
-
-
-
-        DEFAULT_ARTIFACT_QUALITY_POLICY = {
-        'min_coverage_percent': None,
-        'max_failed_tests': None,
-        'required_artifact_types': [],
-        'require_commit_sha': False,
-        'require_test_report': False,
-        'require_regression_after_failure': True,
-        'stage_overrides': {}
-        }
-        QUALITY_POLICY_FIELDS = {
-        'min_coverage_percent', 'max_failed_tests', 'required_artifact_types',
-        'require_commit_sha', 'require_test_report', 'require_regression_after_failure'
-        }
