@@ -9,7 +9,6 @@ def register_task_workflow_transition_route(
     enforce_workflow_transition, enforce_workflow_stage, enforce_task_quality_stage,
     transition_task_workflow, event, sync_work_package_parent, enforce_orchestrated_stage_exit,
     enforce_task_review_request, record_task_review_stage,
-    workflow_completion_decision,
 ):
     @app.post('/api/v1/tasks/{tid}/workflow-transition')
 def transition_task_workflow_endpoint(tid:str,b:dict,authorization:str=Header(None),idempotency_key:str=Header(None)):
