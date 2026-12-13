@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from app.artifact_quality import assess_artifact_quality
+from app.core.quality.artifacts import assess_artifact_quality, DEFAULT_ARTIFACT_QUALITY_POLICY, QUALITY_POLICY_FIELDS
 from app.workflow.schemas.nodes import validate_workflow_node_config
 
 ADMIN_TOKEN=os.getenv('DAEP_ADMIN_TOKEN','change-me-before-use')
@@ -4342,8 +4342,8 @@ register_task_workflow_transition_route(
 
 from app.workflow.api.configuration import register_workflow_configuration_routes
 register_workflow_configuration_routes(
-    app, conn, actor, require_project_access, now, is_admin, project_role,
-    validate_workflow_node_config, DEFAULT_PROJECT_WORKFLOW,
+    app, conn, actor, require_member_actor, require_project_access, now, is_admin, project_role,
+    validate_workflow_node_config, DEFAULT_PROJECT_WORKFLOW, event,
 )
 
 
