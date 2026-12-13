@@ -31,7 +31,7 @@ jobs:
                   +"    sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)"+chr(10)
                   +"    next_keys:list[str]=Field(default_factory=list,max_length=30)"+chr(10)
                   +"    node_config:dict=Field(default_factory=dict)"+chr(10)
-                  +" class WorkflowConfigIn(BaseModel):")
+                  +"class WorkflowConfigIn(BaseModel):")
           if orphan in s:
               s=s.replace(orphan,"class WorkflowConfigIn(BaseModel):",1)
           p.write_text(s)
