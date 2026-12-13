@@ -1,12 +1,14 @@
 from datetime import datetime, timezone
 import json, time, uuid
 from fastapi import HTTPException, Header
-from app.core.schemas import WorkPackageIn
+from app.core.schemas import WorkPackageIn, WorkPackageScanIn, WorkPackageReassignIn
 
 
-def register_work_package_routes(app, conn, actor, begin_serialized_write, require_task_access, require_project_access,
-    task_project, is_admin, event, now, work_package_status, scan_work_package_health,
-    scan_stalled_work_packages, reassign_work_package, sync_work_package_parent):
+def register_work_package_routes(
+    app, conn, actor, begin_serialized_write, require_task_access,
+    require_project_access, task_project, event, now, database_url,
+    lock_agent_policy_task, revoke_task_agent_grants_for_assignee_change,
+):
     @app.post('/api/v1/tasks/{parent_id}/work-packages')
     def create_work_package(parent_id:str,b:WorkPackageIn,authorization:str=Header(None)):
         a=actor(authorization); child_id='tsk_'+uuid.uuid4().hex[:12]; package_id='wpk_'+uuid.uuid4().hex
@@ -115,7 +117,7 @@ def register_work_package_routes(app, conn, actor, begin_serialized_write, requi
         with conn() as c:
             begin_serialized_write(c)
             package_sql='SELECT * FROM task_work_packages WHERE id=?'
-            if DATABASE_URL.startswith(('postgresql://','postgres://')): package_sql += ' FOR UPDATE'
+            if database_url.startswith(('postgresql://','postgres://')): package_sql += ' FOR UPDATE'
             package=c.execute(package_sql,(package_id,)).fetchone()
             if not package: raise HTTPException(404,'Work package not found')
             require_project_access(c,package['project_id'],a,write=True)
@@ -151,9 +153,8 @@ def register_work_package_routes(app, conn, actor, begin_serialized_write, requi
                         'task_id':package['child_task_id'],'work_package_id':package_id,
                         'previous_status':agent_assignment['status'],'reason':'work_package_reassigned',
                         'takeover_reason':b.reason})
-            from app.main import _lock_agent_policy_task
-            _lock_agent_policy_task(c,package['child_task_id'])
-            _revoke_task_agent_grants_for_assignee_change(c,package['child_task_id'],a['id'],'Human task assignee changed',stamp,assignee_member_id=package['assignee_member_id'])
+            lock_agent_policy_task(c,package['child_task_id'])
+            revoke_task_agent_grants_for_assignee_change(c,package['child_task_id'],a['id'],'Human task assignee changed',stamp,assignee_member_id=package['assignee_member_id'])
             c.execute('DELETE FROM assignments WHERE task_id=? AND member_id=?',(package['child_task_id'],package['assignee_member_id']))
             c.execute('INSERT INTO assignments(task_id,member_id) VALUES(?,?)',(package['child_task_id'],b.assignee_member_id))
             c.execute('UPDATE task_work_packages SET assignee_member_id=?,agent_name=?,needs_attention=0,stalled_at=NULL,stall_reason=NULL,updated_at=? WHERE id=?',(b.assignee_member_id,agent_name,stamp,package_id))
