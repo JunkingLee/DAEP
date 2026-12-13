@@ -1,4 +1,4 @@
-import uuid
+import json, uuid
 from fastapi import Header, HTTPException
 from app.core.schemas import MessageIn
 

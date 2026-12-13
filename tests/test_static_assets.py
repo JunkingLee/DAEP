@@ -43,8 +43,8 @@ def test_static_frontend_fallback_does_not_intercept_api_routes():
 def test_frontend_api_contract_remains_on_api_v1():
     store = (ROOT / "web2.0" / "src" / "store" / "appStore.ts").read_text(encoding="utf-8")
     assert "/api/v1/" in store
-    main = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
-    assert "@app.get('/api/v1" in main and "@app.post('/api/v1" in main
+    api_sources = "\n".join(path.read_text(encoding="utf-8") for path in (ROOT / "app" / "api").rglob("*.py"))
+    assert "@app.get('/api/v1" in api_sources and "@app.post('/api/v1" in api_sources
 
 def test_readme_svg_assets_are_well_formed_xml():
     import xml.etree.ElementTree as ET
