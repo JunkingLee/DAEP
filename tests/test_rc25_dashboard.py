@@ -7,6 +7,7 @@ DEPENDENCIES = (ROOT / "web2.0" / "src" / "views" / "DependenciesView.vue").read
 PACKAGES = (ROOT / "web2.0" / "src" / "views" / "WorkPackagesView.vue").read_text(encoding="utf-8")
 STORE = (ROOT / "web2.0" / "src" / "store" / "appStore.ts").read_text(encoding="utf-8")
 MAIN = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+TASK_CRUD = (ROOT / "app" / "api" / "tasks" / "crud.py").read_text(encoding="utf-8")
 
 
 def test_dashboard_exposes_project_metrics_and_task_workbench():
@@ -30,21 +31,20 @@ def test_dependency_graph_is_interactive_and_accessible():
 
 
 def test_project_task_listing_includes_dependency_ids():
-    endpoint = MAIN.split("@app.get('/api/v1/projects/{pid}/tasks')", 1)[1].split("@app.post('/api/v1/requirements')", 1)[0]
+    endpoint = TASK_CRUD.split("@app.get('/api/v1/projects/{pid}/tasks')", 1)[1].split("@app.post('/api/v1/requirements')", 1)[0]
     assert "item['dependencies']" in endpoint
     assert "depends_on_task_id" in endpoint
 
 
 def test_dependency_editor_is_project_role_gated_and_calls_authorized_api():
     assert "DependenciesView" in (ROOT / "web2.0" / "src" / "App.vue").read_text(encoding="utf-8")
-    assert "@app.put('/api/v1/tasks/{tid}/dependencies')" in MAIN
-    assert "require_project_access(c,project_id,a,write=True)" in MAIN
+    assert "@app.put('/api/v1/tasks/{tid}/dependencies')" in TASK_CRUD
+    assert "require_project_access(c,project_id,a,write=True)" in TASK_CRUD
 
 
 def test_dependency_update_endpoint_has_scope_and_cycle_guards():
-    start = MAIN.index("@app.put('/api/v1/tasks/{tid}/dependencies')")
-    end = MAIN.index("@app.get('/api/v1/me/tasks')", start)
-    endpoint = MAIN[start:end]
+    start = TASK_CRUD.index("@app.put('/api/v1/tasks/{tid}/dependencies')")
+    endpoint = TASK_CRUD[start:]
     assert "require_project_access(c,project_id,a,write=True)" in endpoint
     assert "Dependencies must belong to the same project" in endpoint
     assert "Dependency would create a cycle" in endpoint
