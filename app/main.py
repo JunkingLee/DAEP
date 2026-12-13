@@ -1945,7 +1945,7 @@ register_task_regression_routes(
     artifact_quality_policy_snapshot, task_project, event,
 )
 
-from app.api.members import register_member_creation_route
+from app.api.members_create import register_member_creation_route
 register_member_creation_route(app, conn, actor, is_admin, now, hash_password)
 
 from app.api.projects.operations import register_project_operations_routes
