@@ -5,6 +5,11 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
 
 AGENT_TASK_GRANT_SCOPES = {
+    'task.read',
+    'task.progress.report',
+    'task.blocked.report',
+    'task.artifact.submit',
+}
 
 def build_task_grant_services(*, now, event, DATABASE_URL):
     """Build grant services with application dependencies injected."""
@@ -69,11 +74,6 @@ def build_task_grant_services(*, now, event, DATABASE_URL):
         if not isinstance(scope,list) or action not in scope:
             raise HTTPException(403,'Agent grant does not include the requested action')
         return grant
-        'task.progress.report',
-        'task.blocked.report',
-        'task.artifact.submit',
-    }
-
     def _grant_effective_status(row, stamp=None):
         stamp = stamp or now()
         if row['status'] in ('AUTHORIZED','ACCEPTED') and row['expires_at'] <= stamp:
