@@ -11,7 +11,7 @@ def register_task_workflow_transition_route(
     enforce_task_review_request, record_task_review_stage,
 ):
     @app.post('/api/v1/tasks/{tid}/workflow-transition')
-        def transition_task_workflow_endpoint(tid:str,b:dict,authorization:str=Header(None),idempotency_key:str=Header(None)):
+    def transition_task_workflow_endpoint(tid:str,b:dict,authorization:str=Header(None),idempotency_key:str=Header(None)):
         a=actor(authorization)
         require_member_actor(a)
         target=str(b.get('target_stage','')).strip().upper(); comment=str(b.get('comment',''))[:4000]
