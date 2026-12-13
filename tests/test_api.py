@@ -3923,7 +3923,7 @@ def test_artifact_quality_endpoint_is_registered():
 
 def test_artifact_quality_gate_is_enforced_for_human_approval():
     from pathlib import Path
-    source = Path('app/main.py').read_text(encoding='utf-8') + Path('app/api/artifacts/review.py').read_text(encoding='utf-8')
+    source = Path('app/main.py').read_text(encoding='utf-8') + Path('app/api/artifacts/review.py').read_text(encoding='utf-8') + Path('app/core/quality/services.py').read_text(encoding='utf-8')
     assert "Artifact quality gate failed; task approval is blocked" in source
     assert "Artifact quality gate failed; work package approval is blocked" in source
     assert "Artifact quality gate failed; version approval is blocked" in source
