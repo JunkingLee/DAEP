@@ -28,7 +28,3 @@ def register_message_route(app, conn, actor, require_member_actor, require_task_
             c.execute('INSERT INTO outbox(id,event_type,payload,status,attempts,available_at,created_at,tenant_id) VALUES(?,?,?,?,?,?,?,?)',('obx_'+uuid.uuid4().hex,'message.created',json.dumps(payload),'PENDING',0,created,created,message_tenant))
             event(c,'message.created',a['id'],b.task_id,{'message_id':mid,'recipient':b.recipient_member_id},tenant_override=message_tenant)
         return {'id':mid,'status':'PENDING'}
-    def require_worker(authorization):
-        if not authorization or not authorization.startswith('Bearer '):
-            raise HTTPException(401,'Worker bearer token required')
-        supplied=authorization[7:]
