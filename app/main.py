@@ -543,7 +543,6 @@ def web_app():
         raise HTTPException(503,'Web application assets are not built')
     return FileResponse(index)
 
-
 @app.get('/health')
 def health():
     service_reset=_service_ctx.set(True)
@@ -552,6 +551,24 @@ def health():
             pending=c.execute("SELECT COUNT(*) n FROM outbox WHERE status IN ('PENDING','IN_FLIGHT')").fetchone()['n']
         return {'status':'ok','service':'daep-api','version':'1.0.0-rc9','outbox_pending':pending}
     finally:
+        _service_ctx.reset(service_reset)
+
+@app.get('/readyz')
+def readiness():
+    service_reset=_service_ctx.set(True)
+    try:
+        with conn() as c:
+            c.execute('SELECT 1').fetchone()
+            if DATABASE_URL.startswith(('postgresql://','postgres://')):
+                c.execute("SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='members'").fetchone()
+        return {'status':'ready','service':'daep-api','version':'1.0.0-rc9'}
+    except Exception:
+        raise HTTPException(503,'DAEP database readiness check failed')
+    finally:
+        _service_ctx.reset(service_reset)
+@app.post('/api/v1/auth/logout')
+def logout(authorization:str=Header(None)):
+    a=actor(authorization)
     require_member_actor(a)
     with conn() as c:
         stamp=now()
@@ -570,6 +587,21 @@ SYSTEM_GOVERNANCE_GATES={
 def project_role(c,pid,actor_value):
     row=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,actor_value['id'])).fetchone()
     return row['role'] if row else None
+def project_workflow_config(c,pid):
+    row=c.execute('SELECT config FROM project_workflows WHERE project_id=?',(pid,)).fetchone()
+    cfg=json.loads(row['config']) if row else DEFAULT_PROJECT_WORKFLOW
+    stages=cfg.get('stages',[])
+    keys={x.get('key') for x in stages}
+    for index,stage in enumerate(stages):
+        try:
+            stage['node_config']=validate_workflow_node_config(stage.get('key',''),stage.get('node_config'))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(422,detail={'message':'Invalid stored Workflow node configuration','stage_key':stage.get('key'),'errors':str(exc)}) from exc
+        next_keys=stage.get('next_keys')
+        if not isinstance(next_keys,list) or not next_keys:
+            stage['next_keys']=[stages[index+1]['key']] if index+1<len(stages) else []
+        else:
+            stage['next_keys']=[str(x).strip().upper() for x in next_keys if str(x).strip().upper() in keys]
     return cfg
 
 def active_workflow_run_stages(c,pid,tid,task_status=None):
@@ -1667,7 +1699,6 @@ _verify_oidc_browser_state = _oidc_helpers['_verify_oidc_browser_state']
 _consume_oidc_state = _oidc_helpers['_consume_oidc_state']
 
 
-
 from app.api.agents.identity_lookup import register_bound_agent_identity_route
 register_bound_agent_identity_route(app, conn, actor, require_project_access)
 
@@ -1676,8 +1707,6 @@ register_agent_my_tasks_route(app, conn, actor)
 
 from app.api.integrations.git_webhook import register_git_webhook_route
 register_git_webhook_route(app, conn, event, _service_ctx, _tenant_ctx, _admin_ctx)
-
-
 
 from app.api.tasks.work_results import register_work_result_route
 register_work_result_route(
@@ -1693,8 +1722,6 @@ register_message_route(
     require_project_access, is_admin, now, event,
 )
 
-
-
 from app.api.agents.reminders import register_collaboration_reminder_route
 register_collaboration_reminder_route(app, conn, require_worker, begin_serialized_write, event, enqueue_member_notification)
 
@@ -1703,6 +1730,7 @@ register_notification_websocket_route(app, conn, DATABASE_URL, now, _auth_lookup
 
 from app.api.auth.login import register_password_login_route
 register_password_login_route(app, conn, verify_password, issue_member_token)
+
 
 @app.get('/{path:path}',include_in_schema=False)
 def web_app_spa(path: str):
