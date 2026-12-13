@@ -1,0 +1,13 @@
+name: temporary-python-compile-validation
+on:
+  push:
+    branches: [develop/1.1.0]
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m compileall -q app
