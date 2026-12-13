@@ -4059,9 +4059,9 @@ register_workflow_configuration_routes(
 )
 
 
-@app.get('/{path:path}',include_in_schema=False)
 register_oidc_routes(app, conn=conn, now=now, service_ctx=_service_ctx)
 
+@app.get('/{path:path}',include_in_schema=False)
 def web_app_spa(path: str):
     # API namespaces must never fall through to the SPA document. Unknown API
     # versions/endpoints should remain genuine 404 responses, not HTML 200s.
