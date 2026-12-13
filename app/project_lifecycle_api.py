@@ -6,39 +6,39 @@ def register_project_lifecycle_routes(app, conn, actor, require_member_actor, re
     require_project_planning_access, is_admin, begin_serialized_write, event, now, ProjectIn,
     lifecycle_action_ctx):
     @app.post('/api/v1/projects')
-def create_project(b:ProjectIn,authorization:str=Header(None)):
-    a=actor(authorization)
-    if a.get('actor_type')=='AGENT':
+    def create_project(b:ProjectIn,authorization:str=Header(None)):
+        a=actor(authorization)
+        if a.get('actor_type')=='AGENT':
         raise HTTPException(403,'Human member identity required')
-    if a.get('actor_type') != 'MEMBER':
+        if a.get('actor_type') != 'MEMBER':
         raise HTTPException(403,'Human member identity required')
-    # Platform administrators may create a project in an explicitly selected tenant;
-    # ordinary members may only create projects inside their own tenant. The client
-    # supplied tenant_id is never trusted for ordinary members.
-    tenant_id=a.get('tenant_id','tenant-default')
-    if is_admin(a):
+        # Platform administrators may create a project in an explicitly selected tenant;
+        # ordinary members may only create projects inside their own tenant. The client
+        # supplied tenant_id is never trusted for ordinary members.
+        tenant_id=a.get('tenant_id','tenant-default')
+        if is_admin(a):
         tenant_id=b.tenant_id or tenant_id
-    pid='prj_'+uuid.uuid4().hex[:12]
-    stamp=now()
-    with conn() as c:
+        pid='prj_'+uuid.uuid4().hex[:12]
+        stamp=now()
+        with conn() as c:
         if not c.execute('SELECT 1 FROM tenants WHERE id=?',(tenant_id,)).fetchone(): raise HTTPException(422,'Tenant not found')
         c.execute('INSERT INTO projects(id,name,description,created_by,created_at,tenant_id) VALUES(?,?,?,?,?,?)',(pid,b.name,b.description,a['id'],stamp,tenant_id))
         # The creator becomes the first project Owner. Project membership is the
         # project-level authorization boundary; platform role does not leak into it.
         c.execute('INSERT INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,?,?)',(pid,a['id'],'owner','other',stamp))
         event(c,'project.created',a['id'],None,{'project_id':pid,'name':b.name},tenant_override=tenant_id)
-    return {'id':pid,'name':b.name,'description':b.description,'tenant_id':tenant_id,'project_role':'owner'}\n\n    @app.get('/api/v1/projects')
-def projects(authorization:str=Header(None)):
-    a=actor(authorization)
-    require_member_actor(a)
-    with conn() as c:
+        return {'id':pid,'name':b.name,'description':b.description,'tenant_id':tenant_id,'project_role':'owner'}\n\n    @app.get('/api/v1/projects')
+    def projects(authorization:str=Header(None)):
+        a=actor(authorization)
+        require_member_actor(a)
+        with conn() as c:
         if is_admin(a): rows=c.execute('SELECT * FROM projects ORDER BY created_at DESC')
         else: rows=c.execute('SELECT p.*,pm.role AS project_role,pm.work_function FROM projects p JOIN project_members pm ON pm.project_id=p.id WHERE pm.member_id=? AND p.tenant_id=? ORDER BY p.created_at DESC',(a['id'],a.get('tenant_id','tenant-default')))
         return [dict(x) for x in rows]\n\n    @app.post('/api/v1/projects/{pid}/close')
-def close_project(pid:str,b:dict,authorization:str=Header(None)):
-    a=actor(authorization); reason=str(b.get('reason','')).strip()
-    if len(reason)<10: raise HTTPException(422,'Closure reason must be at least 10 characters')
-    with conn() as c:
+    def close_project(pid:str,b:dict,authorization:str=Header(None)):
+        a=actor(authorization); reason=str(b.get('reason','')).strip()
+        if len(reason)<10: raise HTTPException(422,'Closure reason must be at least 10 characters')
+        with conn() as c:
         begin_serialized_write(c)
         require_project_access(c,pid,a,write=True)
         project=c.execute('SELECT status FROM projects WHERE id=?',(pid,)).fetchone()
@@ -64,15 +64,15 @@ def close_project(pid:str,b:dict,authorization:str=Header(None)):
         current=c.execute('SELECT status,tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
         if not current or current['status']!='CLOSED': raise HTTPException(409,'Project closure was not persisted')
         event(c,'project.closed',a['id'],None,{'project_id':pid,'reason':reason},tenant_override=current['tenant_id'])
-    return {'project_id':pid,'status':'CLOSED','closed_at':stamp,'reason':reason}
-\n\n    @app.post('/api/v1/projects/{pid}/reopen')
-def reopen_project(pid:str,b:dict,authorization:str=Header(None)):
-    a=actor(authorization)
-    require_member_actor(a)
-    reason=str(b.get('reason','')).strip()
-    if len(reason)<10: raise HTTPException(422,'Reopen reason must be at least 10 characters')
-    action_reset=_lifecycle_action_ctx.set('REOPEN')
-    try:
+        return {'project_id':pid,'status':'CLOSED','closed_at':stamp,'reason':reason}
+    \n\n    @app.post('/api/v1/projects/{pid}/reopen')
+    def reopen_project(pid:str,b:dict,authorization:str=Header(None)):
+        a=actor(authorization)
+        require_member_actor(a)
+        reason=str(b.get('reason','')).strip()
+        if len(reason)<10: raise HTTPException(422,'Reopen reason must be at least 10 characters')
+        action_reset=_lifecycle_action_ctx.set('REOPEN')
+        try:
         with conn() as c:
             begin_serialized_write(c)
             require_project_access(c,pid,a)
@@ -85,6 +85,6 @@ def reopen_project(pid:str,b:dict,authorization:str=Header(None)):
             c.execute("UPDATE projects SET status='ACTIVE' WHERE id=? AND status='CLOSED'",(pid,))
             event(c,'project.reopened',a['id'],None,{'project_id':pid,'reason':reason},tenant_override=project['tenant_id'])
             return {'project_id':pid,'status':'ACTIVE','reopened_at':stamp,'reason':reason}
-    finally:
+        finally:
         _lifecycle_action_ctx.reset(action_reset)
 
