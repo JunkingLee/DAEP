@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import uuid
 from fastapi import Header, HTTPException
-from app.core.schemas import TaskIn, TaskDependenciesIn
+from app.core.schemas import RequirementIn, TaskIn, TaskDependenciesIn
 
 def register_task_crud_routes(
     app, conn, actor, require_agent_task_grant, require_task_access,
