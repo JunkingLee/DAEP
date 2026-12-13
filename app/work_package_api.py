@@ -1,11 +1,14 @@
+from datetime import datetime, timezone
+import json, time, uuid
 from fastapi import HTTPException, Header
+from app.schemas import WorkPackageIn
 
 
 def register_work_package_routes(app, conn, actor, begin_serialized_write, require_task_access, require_project_access,
     task_project, is_admin, event, now, work_package_status, scan_work_package_health,
     scan_stalled_work_packages, reassign_work_package, sync_work_package_parent):
     @app.post('/api/v1/tasks/{parent_id}/work-packages')
-def create_work_package(parent_id:str,b:WorkPackageIn,authorization:str=Header(None)):
+    def create_work_package(parent_id:str,b:WorkPackageIn,authorization:str=Header(None)):
     a=actor(authorization); child_id='tsk_'+uuid.uuid4().hex[:12]; package_id='wpk_'+uuid.uuid4().hex
     agent_name=b.agent_name.strip()
     if not agent_name: raise HTTPException(422,'agent_name must not be blank')
@@ -41,8 +44,8 @@ def create_work_package(parent_id:str,b:WorkPackageIn,authorization:str=Header(N
         c.execute('INSERT INTO outbox(id,event_type,payload,status,attempts,available_at,created_at,tenant_id) VALUES(?,?,?,?,?,?,?,?)',('obx_'+uuid.uuid4().hex,'message.created',json.dumps(payload),'PENDING',0,stamp,stamp,project['tenant_id']))
         event(c,'task.work_package.created',a['id'],parent_id,{'work_package_id':package_id,'correlation_id':correlation_id,'child_task_id':child_id,'assignee_member_id':b.assignee_member_id,'agent_name':agent_name,'sla_due_at':sla_due_at,'sla_seconds':b.sla_seconds})
     return {'id':package_id,'correlation_id':correlation_id,'parent_task_id':parent_id,'task_id':child_id,'assignee_member_id':b.assignee_member_id,'agent_name':agent_name,'status':'ACTIVE','sla_due_at':sla_due_at,'risk_state':'ON_TRACK','message_id':mid}
-\n\n    @app.get('/api/v1/tasks/{parent_id}/work-packages')
-def list_work_packages(parent_id:str,authorization:str=Header(None)):
+    \n\n    @app.get('/api/v1/tasks/{parent_id}/work-packages')
+    def list_work_packages(parent_id:str,authorization:str=Header(None)):
     a=actor(authorization)
     with conn() as c:
         require_task_access(c,parent_id,a)
@@ -53,8 +56,8 @@ def list_work_packages(parent_id:str,authorization:str=Header(None)):
             row['artifacts']=[dict(x) for x in c.execute('SELECT id,artifact_type,uri,commit_sha,created_at FROM artifacts WHERE task_id=? ORDER BY created_at',(row['child_task_id'],))]
             result.append(row)
         return result
-\n\n    @app.post('/api/v1/projects/{pid}/work-packages/scan-health')
-def scan_project_work_health(pid:str,authorization:str=Header(None)):
+    \n\n    @app.post('/api/v1/projects/{pid}/work-packages/scan-health')
+    def scan_project_work_health(pid:str,authorization:str=Header(None)):
     a=actor(authorization); stamp=now()
     with conn() as c:
         require_project_access(c,pid,a,write=True)
@@ -78,8 +81,8 @@ def scan_project_work_health(pid:str,authorization:str=Header(None)):
                 changed.append(detail)
             counts[risk]=counts.get(risk,0)+1
         return {'project_id':pid,'scanned_count':len(rows),'changed_count':len(changed),'risk_counts':counts,'changes':changed}
-\n\n    @app.post('/api/v1/projects/{pid}/work-packages/scan-stalled')
-def scan_stalled_work_packages(pid:str,b:WorkPackageScanIn,authorization:str=Header(None)):
+    \n\n    @app.post('/api/v1/projects/{pid}/work-packages/scan-stalled')
+    def scan_stalled_work_packages(pid:str,b:WorkPackageScanIn,authorization:str=Header(None)):
     a=actor(authorization)
     cutoff=datetime.fromtimestamp(time.time()-b.stale_after_seconds,timezone.utc).isoformat()
     stamp=now()
@@ -97,8 +100,8 @@ def scan_stalled_work_packages(pid:str,b:WorkPackageScanIn,authorization:str=Hea
                 event(c,'task.work_package.stalled',a['id'],row['parent_task_id'],{'work_package_id':row['id'],'correlation_id':c.execute('SELECT correlation_id FROM task_work_packages WHERE id=?',(row['id'],)).fetchone()['correlation_id'],'child_task_id':row['child_task_id'],'assignee_member_id':row['assignee_member_id'],'stalled_at':stamp,'reason':reason})
                 marked.append({'work_package_id':row['id'],'child_task_id':row['child_task_id'],'title':row['title'],'task_status':row['status'],'assignee_member_id':row['assignee_member_id'],'stalled_at':stamp,'reason':reason})
     return {'project_id':pid,'stale_after_seconds':b.stale_after_seconds,'marked_count':len(marked),'items':marked}
-\n\n    @app.post('/api/v1/work-packages/{package_id}/reassign')
-def reassign_work_package(package_id:str,b:WorkPackageReassignIn,authorization:str=Header(None)):
+    \n\n    @app.post('/api/v1/work-packages/{package_id}/reassign')
+    def reassign_work_package(package_id:str,b:WorkPackageReassignIn,authorization:str=Header(None)):
     a=actor(authorization); agent_name=b.agent_name.strip()
     if not agent_name: raise HTTPException(422,'agent_name must not be blank')
     with conn() as c:
