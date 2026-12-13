@@ -11,7 +11,7 @@ def register_task_status_routes(
     record_task_review_stage, sync_work_package_parent, event,
 ):
 @app.post('/api/v1/tasks/{tid}/progress')
-def progress(tid:str,b:ProgressIn,authorization:str=Header(None),idempotency_key:str=Header(None)):
+    def progress(tid:str,b:ProgressIn,authorization:str=Header(None),idempotency_key:str=Header(None)):
     a=actor(authorization)
     with conn() as c:
         if a.get('actor_type')=='AGENT':
@@ -58,7 +58,7 @@ def progress(tid:str,b:ProgressIn,authorization:str=Header(None),idempotency_key
         eid=event(c,'task.progress.updated',a['id'],tid,b.model_dump(),scoped_key)
     return {'event_id':eid,'task_id':tid,'progress':b.progress}
 @app.post('/api/v1/tasks/{tid}/blocked')
-def blocked(tid:str,b:dict,authorization:str=Header(None)):
+    def blocked(tid:str,b:dict,authorization:str=Header(None)):
     a=actor(authorization)
     with conn() as c:
         if a.get('actor_type')=='AGENT':
