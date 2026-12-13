@@ -15,9 +15,9 @@ def register_project_member_routes(
     now,
     ProjectMemberFunctionIn,
     begin_serialized_write,
-    lock_member_agent_grants,
-    lock_agent_policy_task,
-    revoke_task_agent_grants_for_assignee_change,
+    _lock_member_agent_grants,
+    _lock_agent_policy_task,
+    _revoke_task_agent_grants_for_assignee_change,
     enqueue_member_notification,
 ):
     @app.get('/api/v1/projects/{pid}/members')
