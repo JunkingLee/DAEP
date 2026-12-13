@@ -3,6 +3,7 @@ from fastapi import Header
 
 
 def register_project_operations_routes(app, conn, actor, require_project_access):
+    @app.get('/api/v1/projects/{pid}/work-health')
     def project_work_health(pid:str,authorization:str=Header(None)):
         a=actor(authorization)
         with conn() as c:
