@@ -1,3 +1,7 @@
+import base64
+import hashlib
+import secrets
+
 def hash_password(password):
     salt=secrets.token_bytes(16)
     digest=hashlib.pbkdf2_hmac('sha256',password.encode(),salt,310000)
