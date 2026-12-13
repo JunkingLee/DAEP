@@ -71,7 +71,7 @@ from app.core.schemas import (
 def now(): return datetime.now(timezone.utc).isoformat()
 
 # First-class user-owned Agent identity / MCP token lifecycle.
-from app.agent_identity import register_agent_routes
+from app.api.agents.identity import register_agent_routes
 DATABASE_URL=os.getenv('DATABASE_URL','')
 PRIVILEGED_DATABASE_URL=os.getenv('DAEP_PRIVILEGED_DATABASE_URL','')
 _tenant_ctx=contextvars.ContextVar('daep_tenant_id',default='')
@@ -4303,14 +4303,14 @@ register_delegation_routes(
 register_agent_routes(app, conn, actor, is_admin, require_project_access, event, now,
                       begin_serialized_write, _lock_member_agent_grants)
 
-from app.agent_collaboration_api import register_agent_collaboration_routes
+from app.api.agents.collaboration import register_agent_collaboration_routes
 register_agent_collaboration_routes(
     app, conn, actor, event, now, begin_serialized_write,
     _lock_agent_policy_task, _grant_task_context, _ensure_agent_task_policy, DATABASE_URL,
     enqueue_member_notification, _lock_member_agent_grants,
 )
 
-from app.notification_governance_api import register_notification_governance_routes
+from app.api.notifications.governance import register_notification_governance_routes
 register_notification_governance_routes(app, conn, actor, now)
 from app.workflow.api.agent_execution import register_workflow_agent_execution_routes
 register_workflow_agent_execution_routes(
@@ -4325,9 +4325,9 @@ register_workflow_run_routes(
     sync_work_package_parent=lambda c, tid, member_id, trigger: sync_work_package_parent(
         c, tid, member_id, trigger),
 )
-from app.requirement_analysis_api import register_requirement_analysis_routes
+from app.api.requirements.analysis import register_requirement_analysis_routes
 register_requirement_analysis_routes(app, conn, actor, require_project_access, event, now)
-from app.gitlab_evidence_api import register_gitlab_evidence_routes
+from app.api.integrations.gitlab_evidence import register_gitlab_evidence_routes
 register_gitlab_evidence_routes(app, conn, actor, require_project_access, now, event, begin_serialized_write)
 
 

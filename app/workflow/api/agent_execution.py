@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import Body, Header, HTTPException
 
 from app.workflow.stores.agent_execution import list_execution_artifacts, _worker_event, _retry_artifact_lineage
-from app.tapd_integration import TapdApiError, TapdClient, TapdConfig
+from app.integrations.tapd.client import TapdApiError, TapdClient, TapdConfig
 
 
 def _completion_orchestration_decision(c, *, tenant_id: str, project_id: str,

@@ -1,7 +1,7 @@
 import json, uuid
 from fastapi import HTTPException, Header
 
-from app.artifact_quality import assess_artifact_quality
+from app.core.quality.artifacts import assess_artifact_quality
 from app.core.schemas import ArtifactIn
 
 
