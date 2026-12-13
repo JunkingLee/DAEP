@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from app.core.auth.passwords import hash_password, verify_password
+from app.core.auth.member_tokens import build_member_token_issuer
 from app.core.auth.workers import build_worker_auth_service
 from app.core.access.policies import build_access_policy_services, task_project
 from app.core.audit.events import build_event_service
@@ -109,13 +110,7 @@ init, bootstrap = build_database_initializer(
     conn=conn, now=now, hash_password=hash_password,
     admin_token=ADMIN_TOKEN, service_ctx=_service_ctx,
 )
-def issue_member_token(member_id):
-    raw=secrets.token_urlsafe(48)
-    digest=hashlib.sha256(raw.encode()).hexdigest()
-    created=now()
-    with conn() as c:
-        c.execute("UPDATE members SET token=?,token_status='ACTIVE',token_created_at=?,token_revoked_at=NULL WHERE id=?",(digest,created,member_id))
-    return raw
+issue_member_token = build_member_token_issuer(conn=conn, now=now)
 
 def actor(authorization):
     if not authorization or not authorization.startswith('Bearer '): raise HTTPException(401,'Bearer token required')
@@ -146,40 +141,6 @@ def actor(authorization):
     _agent_ctx.set('')
     return data
 
-def enqueue_member_notification(c, recipient_member_id, tenant_id, task_id, project_id,
-                                message_type, title, content, priority='NORMAL', idempotency_key=None):
-    """Persist a durable Member inbox item and its broker outbox envelope."""
-    preference = c.execute(
-        "SELECT collaboration_grant_events,collaboration_expiry_reminders "
-        "FROM member_notification_preferences WHERE member_id=? AND tenant_id=?",
-        (recipient_member_id, tenant_id),
-    ).fetchone()
-    if preference:
-        if message_type == 'AGENT_COLLABORATION_GRANT' and not preference['collaboration_grant_events']:
-            return None
-        if message_type == 'AGENT_COLLABORATION_GRANT_REMINDER' and not preference['collaboration_expiry_reminders']:
-            return None
-    if idempotency_key and c.execute(
-        'SELECT 1 FROM events WHERE idempotency_key=?', (idempotency_key,)
-    ).fetchone():
-        return None
-    created=now()
-    message_id='msg_'+uuid.uuid4().hex[:12]
-    c.execute(
-        'INSERT INTO messages(id,recipient_member_id,tenant_id,task_id,message_type,title,content,priority,status,created_at,acked_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-        (message_id,recipient_member_id,tenant_id,task_id,message_type,title,content,priority,'PENDING',created,None),
-    )
-    payload={'message_id':message_id,'recipient_member_id':recipient_member_id,
-             'project_id':project_id,'task_id':task_id,'message_type':message_type,
-             'title':title,'content':content,'priority':priority}
-    c.execute(
-        'INSERT INTO outbox(id,event_type,payload,status,attempts,available_at,created_at,tenant_id) VALUES(?,?,?,?,?,?,?,?)',
-        ('obx_'+uuid.uuid4().hex,'message.created',json.dumps(payload),'PENDING',0,created,created,tenant_id),
-    )
-    event(c,'notification.queued',recipient_member_id,task_id,
-          {'message_id':message_id,'message_type':message_type,'idempotency_key':idempotency_key},
-          key=idempotency_key,tenant_override=tenant_id)
-    return message_id
 
 @app.get('/',include_in_schema=False)
 def web_app():
@@ -243,6 +204,9 @@ _event_service = build_event_service(now=now, agent_ctx=_agent_ctx)
 
 def event(c,typ,member,task,payload,key=None,tenant_override=None):
     return _event_service(c,typ,member,task,payload,key=key,tenant_override=tenant_override)
+
+from app.core.notifications.member_inbox import build_member_notification_enqueuer
+enqueue_member_notification = build_member_notification_enqueuer(now=now, event=event)
 
 from app.core.quality.services import build_task_quality_services
 _task_quality_services = build_task_quality_services(
