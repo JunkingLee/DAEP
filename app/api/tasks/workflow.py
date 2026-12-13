@@ -56,7 +56,7 @@ def register_task_workflow_transition_route(
                 (pid,tid)).fetchone()
             orchestration=None
             if run_row:
-                from app.workflow_agent_execution_api import _completion_orchestration_decision
+                from app.workflow.api.agent_execution import _completion_orchestration_decision
                 project_tenant=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
                 orchestration=_completion_orchestration_decision(
                     c,tenant_id=project_tenant['tenant_id'],project_id=pid,
