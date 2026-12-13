@@ -61,7 +61,7 @@ async def security_headers(request, call_next):
     response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
     return response
 
-from app.schemas import (
+from app.core.schemas import (
     ProjectIn, ProjectMemberFunctionIn, RequirementIn, TaskIn, TaskDependenciesIn,
     ProgressIn, MessageIn, AckIn, AgentPresenceIn, DelegationIn, WorkPackageIn, ArtifactIn,
     WorkResultIn, WorkPackageScanIn, WorkPackageReassignIn, ProjectDecisionIn, WorkflowStageIn,
