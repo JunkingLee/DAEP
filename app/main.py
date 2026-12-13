@@ -113,19 +113,6 @@ init, bootstrap = build_database_initializer(
 )
 issue_member_token = build_member_token_issuer(conn=conn, now=now)
 
-_actor_resolver = build_actor_resolver(
-    conn=conn,
-    now=now,
-    auth_lookup_ctx=_auth_lookup_ctx,
-    tenant_ctx=_tenant_ctx,
-    member_ctx=_member_ctx,
-    admin_ctx=_admin_ctx,
-    agent_ctx=_agent_ctx,
-    is_admin=is_admin,
-    authenticate_agent_token=authenticate_agent_token,
-)
-
-
 def actor(authorization):
     return _actor_resolver(authorization)
 
@@ -227,6 +214,17 @@ _access_policy_services = build_access_policy_services(
     require_agent_task_grant=require_agent_task_grant,
 )
 is_admin = _access_policy_services["is_admin"]
+_actor_resolver = build_actor_resolver(
+    conn=conn,
+    now=now,
+    auth_lookup_ctx=_auth_lookup_ctx,
+    tenant_ctx=_tenant_ctx,
+    member_ctx=_member_ctx,
+    admin_ctx=_admin_ctx,
+    agent_ctx=_agent_ctx,
+    is_admin=is_admin,
+    authenticate_agent_token=authenticate_agent_token,
+)
 require_member_actor = _access_policy_services["require_member_actor"]
 require_project_planning_access = _access_policy_services["require_project_planning_access"]
 require_project_access = _access_policy_services["require_project_access"]
