@@ -6,8 +6,8 @@ import uuid
 from fastapi import Header, HTTPException
 from app.core.schemas import WorkflowConfigIn, WorkflowTemplateCreateIn, WorkflowTemplateUpdateIn, GateConfigIn
 
-def register_workflow_configuration_routes(app, conn, actor, require_project_access, now,
-                                            is_admin, project_role, validate_workflow_node_config, default_project_workflow):
+def register_workflow_configuration_routes(app, conn, actor, require_member_actor, require_project_access, now,
+                                            is_admin, project_role, validate_workflow_node_config, default_project_workflow, event):
     @app.get('/api/v1/projects/{pid}/workflow')
     def get_project_workflow(pid:str,authorization:str=Header(None)):
         a=actor(authorization)
