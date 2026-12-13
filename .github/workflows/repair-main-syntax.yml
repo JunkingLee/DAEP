@@ -33,7 +33,7 @@ jobs:
                   +"    node_config:dict=Field(default_factory=dict)"+chr(10)
                   +" class WorkflowConfigIn(BaseModel):")
           if orphan in s:
-              s=s.replace(orphan," class WorkflowConfigIn(BaseModel):",1)
+              s=s.replace(orphan,"class WorkflowConfigIn(BaseModel):",1)
           p.write_text(s)
           compile(p.read_text(), str(p), "exec")
           PY
