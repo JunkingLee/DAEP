@@ -3234,7 +3234,7 @@ register_task_workflow_transition_route(
     project_workflow_config, is_admin, require_project_access, require_task_access,
     enforce_workflow_transition, enforce_workflow_stage, enforce_task_quality_stage,
     transition_task_workflow, event, sync_work_package_parent, enforce_orchestrated_stage_exit,
-    enforce_task_review_request, record_task_review_stage, None,
+    enforce_task_review_request, record_task_review_stage,
 )
 
 )
