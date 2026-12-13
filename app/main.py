@@ -463,7 +463,7 @@ def actor(authorization):
         _auth_lookup_ctx.reset(lookup_reset)
     if not r:
         try:
-            from app.agent_identity import authenticate_agent_token
+            from app.api.agents.identity import authenticate_agent_token
             ident=authenticate_agent_token(conn, authorization[7:])
             data={'id':ident['owner_member_id'],'tenant_id':ident['tenant_id'],'role':'developer','actor_type':'AGENT','agent_id':ident['agent_id'],'agent_status':ident['agent_status']}
             _tenant_ctx.set(data['tenant_id'])
