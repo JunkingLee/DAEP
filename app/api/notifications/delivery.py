@@ -372,3 +372,5 @@ def register_notification_delivery_routes(
             if not cur.rowcount: raise HTTPException(409,'Outbox item changed; refresh and retry')
             event(c,'outbox.dead.replayed',a['id'],None,{'outbox_id':outbox_id,'reason':reason},tenant_override=row['tenant_id'])
         return {'id':outbox_id,'status':'PENDING','replayed':True}
+
+    return {"project_message_delivery_health": project_message_delivery_health}
