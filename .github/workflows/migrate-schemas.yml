@@ -1,0 +1,31 @@
+name: migrate-schemas
+on:
+  push:
+    branches: [develop/1.1.0]
+permissions:
+  contents: write
+jobs:
+  migrate:
+    if: ${{ github.actor != 'github-actions[bot]' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Replace inline schemas with shared module
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path("app/main.py")
+          s=p.read_text()
+          start=s.index("class ProjectIn(BaseModel):")
+          end=s.index("def now():",start)
+          s=s[:start]+"from app.schemas import (\n    ProjectIn, ProjectMemberFunctionIn, RequirementIn, TaskIn, TaskDependenciesIn,\n    ProgressIn, MessageIn, AckIn, AgentPresenceIn, DelegationIn, WorkPackageIn, ArtifactIn,\n    WorkResultIn, WorkPackageScanIn, WorkPackageReassignIn, ProjectDecisionIn, WorkflowStageIn,\n    WorkflowConfigIn, WorkflowTemplateCreateIn, WorkflowTemplateUpdateIn, GateConfigIn, RequirementAcceptanceIn,\n)\n\n"+s[end:]
+          p.write_text(s)
+          compile(s,"app/main.py","exec")
+          PY
+      - name: Commit schema migration
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/main.py app/schemas.py
+          git commit -m "refactor: move request schemas out of main"
+          git push
