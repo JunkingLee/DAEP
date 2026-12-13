@@ -3112,7 +3112,7 @@ def update_project_quality_risk(pid:str,risk_id:str,b:dict,authorization:str=Hea
 
 
 @app.get('/api/v1/projects/{pid}/quality-policy')
-def get_project_artifact_quality_policy(pid:str,authorization:str=Header(None)):
+def get_project_quality_policy(pid:str,authorization:str=Header(None)):
     a=actor(authorization)
     with conn() as c:
         require_project_access(c,pid,a)
