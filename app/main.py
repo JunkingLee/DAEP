@@ -528,29 +528,6 @@ def web_app():
         raise HTTPException(503,'Web application assets are not built')
     return FileResponse(index)
 
-@app.get('/health')
-def health():
-    service_reset=_service_ctx.set(True)
-    try:
-        with conn() as c:
-            pending=c.execute("SELECT COUNT(*) n FROM outbox WHERE status IN ('PENDING','IN_FLIGHT')").fetchone()['n']
-        return {'status':'ok','service':'daep-api','version':'1.0.0-rc9','outbox_pending':pending}
-    finally:
-        _service_ctx.reset(service_reset)
-
-@app.get('/readyz')
-def readiness():
-    service_reset=_service_ctx.set(True)
-    try:
-        with conn() as c:
-            c.execute('SELECT 1').fetchone()
-            if DATABASE_URL.startswith(('postgresql://','postgres://')):
-                c.execute("SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='members'").fetchone()
-        return {'status':'ready','service':'daep-api','version':'1.0.0-rc9'}
-    except Exception:
-        raise HTTPException(503,'DAEP database readiness check failed')
-    finally:
-        _service_ctx.reset(service_reset)
 @app.post('/api/v1/auth/logout')
 def logout(authorization:str=Header(None)):
     a=actor(authorization)
@@ -889,6 +866,9 @@ register_notification_websocket_route(app, conn, DATABASE_URL, now, _auth_lookup
 from app.api.auth.login import register_password_login_route
 register_password_login_route(app, conn, verify_password, issue_member_token)
 
+
+from app.api.system.health import register_health_routes
+register_health_routes(app, conn, _service_ctx, DATABASE_URL)
 
 @app.get('/{path:path}',include_in_schema=False)
 def web_app_spa(path: str):
