@@ -3175,6 +3175,13 @@ _close_task_agent_grants = _task_grant_services["_close_task_agent_grants"]
 _revoke_task_agent_grants_for_assignee_change = _task_grant_services["_revoke_task_agent_grants_for_assignee_change"]
 _agent_policy_payload = _task_grant_services["_agent_policy_payload"]
 
+from app.api.projects.governance import register_project_governance_routes
+register_project_governance_routes(
+    app, conn, actor, require_project_access, require_member_actor,
+    begin_serialized_write, is_admin, event, now, DATABASE_URL,
+    ProjectDecisionIn, task_project,
+)
+
 from app.api.projects.quality_risks import register_project_quality_risk_routes
 register_project_quality_risk_routes(
     app, conn, actor, require_project_access, begin_serialized_write,
