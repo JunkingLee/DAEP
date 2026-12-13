@@ -102,7 +102,12 @@ class WorkflowStageIn(BaseModel):
     name:str=Field(min_length=1,max_length=120)
     key:str=Field(min_length=1,max_length=80)
     order:int=Field(ge=1,le=100)
-    approval_role:str=Field(default='none',pattern='^(none|owner|manager|reviewer)class WorkflowConfigIn(BaseModel):
+    approval_role:str=Field(default='none',pattern='^(none|owner|manager|reviewer)$')
+    approval_member_id:Optional[str]=Field(default=None,min_length=1,max_length=120)
+    sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)
+    next_keys:list[str]=Field(default_factory=list,max_length=30)
+    node_config:dict=Field(default_factory=dict)
+class WorkflowConfigIn(BaseModel):
     stages:list[WorkflowStageIn]=Field(min_length=1,max_length=30)
     enabled:bool=True
 class WorkflowTemplateCreateIn(BaseModel):
@@ -5588,7 +5593,6 @@ def web_app_spa(path: str):
     if inside_dist and os.path.isfile(requested):
         return FileResponse(requested)
     return FileResponse(index)
-)
     approval_member_id:Optional[str]=Field(default=None,min_length=1,max_length=120)
     sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)
     next_keys:list[str]=Field(default_factory=list,max_length=30)
@@ -11079,7 +11083,6 @@ def web_app_spa(path: str):
     if inside_dist and os.path.isfile(requested):
         return FileResponse(requested)
     return FileResponse(index)
-)
     approval_member_id:Optional[str]=Field(default=None,min_length=1,max_length=120)
     sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)
     next_keys:list[str]=Field(default_factory=list,max_length=30)
@@ -16570,7 +16573,6 @@ def web_app_spa(path: str):
     if inside_dist and os.path.isfile(requested):
         return FileResponse(requested)
     return FileResponse(index)
-)
     approval_member_id:Optional[str]=Field(default=None,min_length=1,max_length=120)
     sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)
     next_keys:list[str]=Field(default_factory=list,max_length=30)
@@ -22061,7 +22063,6 @@ def web_app_spa(path: str):
     if inside_dist and os.path.isfile(requested):
         return FileResponse(requested)
     return FileResponse(index)
-)
 class WorkflowConfigIn(BaseModel):
     stages:list[WorkflowStageIn]=Field(min_length=1,max_length=30)
     enabled:bool=True
@@ -27548,7 +27549,6 @@ def web_app_spa(path: str):
     if inside_dist and os.path.isfile(requested):
         return FileResponse(requested)
     return FileResponse(index)
-)
     approval_member_id:Optional[str]=Field(default=None,min_length=1,max_length=120)
     sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)
     next_keys:list[str]=Field(default_factory=list,max_length=30)
@@ -33039,7 +33039,6 @@ def web_app_spa(path: str):
     if inside_dist and os.path.isfile(requested):
         return FileResponse(requested)
     return FileResponse(index)
-)
     approval_member_id:Optional[str]=Field(default=None,min_length=1,max_length=120)
     sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)
     next_keys:list[str]=Field(default_factory=list,max_length=30)
@@ -38530,7 +38529,6 @@ def web_app_spa(path: str):
     if inside_dist and os.path.isfile(requested):
         return FileResponse(requested)
     return FileResponse(index)
-)
     approval_member_id:Optional[str]=Field(default=None,min_length=1,max_length=120)
     sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)
     next_keys:list[str]=Field(default_factory=list,max_length=30)
