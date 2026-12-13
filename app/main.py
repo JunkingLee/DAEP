@@ -542,47 +542,6 @@ def web_app():
     if not os.path.isfile(index):
         raise HTTPException(503,'Web application assets are not built')
     return FileResponse(index)
-@app.post('/api/v1/integrations/git/webhook')
-async def git_webhook(request:Request, body:dict, x_daep_webhook_secret:str=Header('',alias='X-DAEP-Webhook-Secret'), x_daep_tenant_id:str=Header('',alias='X-DAEP-Tenant-ID'), x_daep_provider:str=Header('',alias='X-DAEP-Provider'), x_github_event:str=Header('',alias='X-GitHub-Event'), x_github_delivery:str=Header('',alias='X-GitHub-Delivery'), x_hub_signature_256:str=Header('',alias='X-Hub-Signature-256'), x_gitlab_event:str=Header('',alias='X-Gitlab-Event'), x_gitlab_event_uuid:str=Header('',alias='X-Gitlab-Event-UUID'), x_gitlab_token:str=Header('',alias='X-Gitlab-Token')):
-    raw=await request.body()
-    provider=(x_daep_provider or ('github' if x_github_event or x_hub_signature_256 else 'gitlab' if x_gitlab_event or x_gitlab_token else 'generic')).lower()
-    if provider not in ('github','gitlab','generic'): raise HTTPException(422,'Unsupported Git provider')
-    if provider=='github':
-        expected=os.getenv('DAEP_GITHUB_WEBHOOK_SECRET') or os.getenv('DAEP_GIT_WEBHOOK_SECRET','')
-        if not expected or not x_hub_signature_256 or not x_hub_signature_256.startswith('sha256='): raise HTTPException(401,'GitHub webhook signature is required')
-        supplied=x_hub_signature_256.split('=',1)[1]
-        actual=hmac.new(expected.encode(),raw,hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(actual,supplied): raise HTTPException(401,'Invalid GitHub webhook signature')
-        delivery=x_github_delivery
-    elif provider=='gitlab':
-        expected=os.getenv('DAEP_GITLAB_WEBHOOK_SECRET') or os.getenv('DAEP_GIT_WEBHOOK_SECRET','')
-        if not expected or not x_gitlab_token or not secrets.compare_digest(hashlib.sha256(x_gitlab_token.encode()).digest(),hashlib.sha256(expected.encode()).digest()): raise HTTPException(401,'Invalid GitLab webhook token')
-        delivery=x_gitlab_event_uuid
-    else:
-        expected=os.getenv('DAEP_GIT_WEBHOOK_SECRET','')
-        if not expected or not x_daep_webhook_secret or not secrets.compare_digest(hashlib.sha256(x_daep_webhook_secret.encode()).digest(),hashlib.sha256(expected.encode()).digest()): raise HTTPException(401,'Invalid webhook secret')
-        delivery=request.headers.get('X-DAEP-Delivery','')
-    if delivery and len(delivery)>200: raise HTTPException(422,'Webhook delivery id is too long')
-    event_type=str(body.get('event_type') or body.get('action') or x_github_event or x_gitlab_event or 'push')[:80]
-    task_id=body.get('task_id'); commit=body.get('after') or body.get('commit_sha')
-    service_reset=_service_ctx.set(True)
-    try:
-        with conn() as c:
-            if task_id:
-                row=c.execute('SELECT p.tenant_id FROM tasks t JOIN requirements r ON r.id=t.requirement_id JOIN projects p ON p.id=r.project_id WHERE t.id=?',(task_id,)).fetchone()
-                if not row: raise HTTPException(404,'Task not found')
-                tenant_id=row['tenant_id']
-            else:
-                tenant_id=str(x_daep_tenant_id or body.get('tenant_id') or '').strip()
-                if not tenant_id: raise HTTPException(422,'X-DAEP-Tenant-ID is required when task_id is absent')
-                if not c.execute("SELECT 1 FROM tenants WHERE id=? AND status='ACTIVE'",(tenant_id,)).fetchone(): raise HTTPException(404,'Tenant not found or inactive')
-        _tenant_ctx.set(tenant_id); _admin_ctx.set(False)
-        _service_ctx.reset(service_reset); service_reset=_service_ctx.set(False)
-        with conn() as c:
-            eid=event(c,'git.webhook.received',None,task_id,{'provider':provider,'delivery_id':delivery,'event_type':event_type,'commit_sha':commit,'payload':body},key=(f'git:{provider}:{delivery}' if delivery else None),tenant_override=tenant_id)
-        return {'accepted':True,'event_id':eid,'event_type':event_type,'commit_sha':commit,'tenant_id':tenant_id,'provider':provider,'delivery_id':delivery}
-    finally:
-        _service_ctx.reset(service_reset)
 
 @app.get('/api/v1/projects/{pid}/bound-agent-identities')
 def list_project_bound_agent_identities(pid:str,authorization:str=Header(None)):
@@ -625,24 +584,6 @@ def health():
             pending=c.execute("SELECT COUNT(*) n FROM outbox WHERE status IN ('PENDING','IN_FLIGHT')").fetchone()['n']
         return {'status':'ok','service':'daep-api','version':'1.0.0-rc9','outbox_pending':pending}
     finally:
-        _service_ctx.reset(service_reset)
-
-@app.get('/readyz')
-def readiness():
-    service_reset=_service_ctx.set(True)
-    try:
-        with conn() as c:
-            c.execute('SELECT 1').fetchone()
-            if DATABASE_URL.startswith(('postgresql://','postgres://')):
-                c.execute("SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='members'").fetchone()
-        return {'status':'ready','service':'daep-api','version':'1.0.0-rc9'}
-    except Exception:
-        raise HTTPException(503,'DAEP database readiness check failed')
-    finally:
-        _service_ctx.reset(service_reset)
-@app.post('/api/v1/auth/logout')
-def logout(authorization:str=Header(None)):
-    a=actor(authorization)
     require_member_actor(a)
     with conn() as c:
         stamp=now()
@@ -661,21 +602,6 @@ SYSTEM_GOVERNANCE_GATES={
 def project_role(c,pid,actor_value):
     row=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,actor_value['id'])).fetchone()
     return row['role'] if row else None
-def project_workflow_config(c,pid):
-    row=c.execute('SELECT config FROM project_workflows WHERE project_id=?',(pid,)).fetchone()
-    cfg=json.loads(row['config']) if row else DEFAULT_PROJECT_WORKFLOW
-    stages=cfg.get('stages',[])
-    keys={x.get('key') for x in stages}
-    for index,stage in enumerate(stages):
-        try:
-            stage['node_config']=validate_workflow_node_config(stage.get('key',''),stage.get('node_config'))
-        except (ValueError, TypeError) as exc:
-            raise HTTPException(422,detail={'message':'Invalid stored Workflow node configuration','stage_key':stage.get('key'),'errors':str(exc)}) from exc
-        next_keys=stage.get('next_keys')
-        if not isinstance(next_keys,list) or not next_keys:
-            stage['next_keys']=[stages[index+1]['key']] if index+1<len(stages) else []
-        else:
-            stage['next_keys']=[str(x).strip().upper() for x in next_keys if str(x).strip().upper() in keys]
     return cfg
 
 def active_workflow_run_stages(c,pid,tid,task_status=None):
@@ -1958,6 +1884,17 @@ _oidc_helpers = register_oidc_routes(app, conn=conn, now=now, service_ctx=_servi
 _oidc_state_record = _oidc_helpers['_oidc_state_record']
 _verify_oidc_browser_state = _oidc_helpers['_verify_oidc_browser_state']
 _consume_oidc_state = _oidc_helpers['_consume_oidc_state']
+
+
+
+from app.api.agents.identity_lookup import register_bound_agent_identity_route
+register_bound_agent_identity_route(app, conn, actor, require_project_access)
+
+from app.api.agents.my_tasks import register_agent_my_tasks_route
+register_agent_my_tasks_route(app, conn, actor)
+
+from app.api.integrations.git_webhook import register_git_webhook_route
+register_git_webhook_route(app, conn, event, _service_ctx, _tenant_ctx, _admin_ctx)
 
 @app.get('/{path:path}',include_in_schema=False)
 def web_app_spa(path: str):
