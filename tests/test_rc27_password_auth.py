@@ -13,7 +13,8 @@ def test_rc27_password_auth_backend_contract():
     assert "lower(username)=?" in MAIN
     assert "password_hash" in MAIN
     assert "pbkdf2_hmac('sha256'" in MAIN
-    assert "API token" not in MAIN.split("@app.post('/api/v1/auth/login')",1)[1].split("@app.post('/api/v1/auth/change-password')",1)[0]
+    login_block = MAIN.split("@app.post('/api/v1/auth/login')",1)[1].split("@app.",1)[0]
+    assert "API token" not in login_block
 
 
 def test_rc27_member_provisioning_requires_password_and_username():
