@@ -30,6 +30,7 @@ jobs:
                   "    next_keys:list[str]=Field(default_factory=list,max_length=30)\n"
                   "    node_config:dict=Field(default_factory=dict)\n")
           s=prefix+schema+suffix
+          p.write_text(s)
           for _ in range(100):
               try:
                   compile(p.read_text(), str(p), "exec")
