@@ -11,15 +11,16 @@ pytestmark = pytest.mark.skipif(
     reason='requires the PostgreSQL service configured by the migrations CI job',
 )
 
-import app.main as main
+from app.main import app
+from app.core.database import connection
 from app.workflow.stores.runs import record_workflow_transition
 
 
 def test_task_creation_and_workflow_rework_history_persist_in_postgres():
-    assert main.DATABASE_URL.startswith(("postgresql://", "postgres://"))
-    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    assert connection.DATABASE_URL.startswith(("postgresql://", "postgres://"))
+    headers = {"Authorization": f"Bearer {app.state.settings.admin_token}"}
     suffix = uuid.uuid4().hex[:10]
-    client = TestClient(main.app)
+    client = TestClient(app)
     project = client.post("/api/v1/projects", headers=headers,
                           json={"name": f"PG Workflow persistence {suffix}"})
     assert project.status_code == 200, project.text
@@ -38,7 +39,7 @@ def test_task_creation_and_workflow_rework_history_persist_in_postgres():
     assert task.status_code == 200, task.text
     task_id = task.json()["id"]
 
-    with main.conn() as db:
+    with connection.conn() as db:
         run = db.execute("""SELECT id,tenant_id,project_id,task_id,status,
             current_stage_key,workflow_snapshot_sha256 FROM workflow_runs
             WHERE project_id=? AND task_id=? AND status='ACTIVE'""",
@@ -64,7 +65,7 @@ def test_task_creation_and_workflow_rework_history_persist_in_postgres():
             comment="PostgreSQL persistence regression", stages=stages,
             stamp="2026-12-10T00:00:00+00:00")
 
-    with main.conn() as db:
+    with connection.conn() as db:
         current = db.execute("SELECT current_stage_key FROM workflow_runs WHERE id=?",
                              (run["id"],)).fetchone()
         history = db.execute("""SELECT event_type,from_stage_key,to_stage_key,sequence_no
@@ -79,9 +80,9 @@ def test_task_creation_and_workflow_rework_history_persist_in_postgres():
 
 
 def test_runtime_step_and_gate_instances_are_authoritative_runtime_state():
-    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    headers = {"Authorization": f"Bearer {app.state.settings.admin_token}"}
     suffix = uuid.uuid4().hex[:10]
-    client = TestClient(main.app)
+    client = TestClient(app)
     project = client.post("/api/v1/projects", headers=headers, json={"name": f"Runtime domain {suffix}"})
     assert project.status_code == 200, project.text
     project_id = project.json()["id"]
@@ -96,7 +97,7 @@ def test_runtime_step_and_gate_instances_are_authoritative_runtime_state():
     })
     assert task.status_code == 200, task.text
     task_id = task.json()["id"]
-    with main.conn() as db:
+    with connection.conn() as db:
         run = db.execute("SELECT id,tenant_id,current_stage_key FROM workflow_runs WHERE task_id=? AND status='ACTIVE'", (task_id,)).fetchone()
         assert run is not None
         steps = db.execute("SELECT step_key,status FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? ORDER BY updated_at,id", (run["tenant_id"], run["id"])).fetchall()
@@ -111,9 +112,9 @@ def test_runtime_step_and_gate_instances_are_authoritative_runtime_state():
 
 
 def test_agent_execution_binds_to_step_and_review_completes_agent_step():
-    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    headers = {"Authorization": f"Bearer {app.state.settings.admin_token}"}
     suffix = uuid.uuid4().hex[:10]
-    client = TestClient(main.app)
+    client = TestClient(app)
     project = client.post("/api/v1/projects", headers=headers,
                           json={"name": f"Execution binding {suffix}"})
     assert project.status_code == 200, project.text
@@ -131,7 +132,7 @@ def test_agent_execution_binds_to_step_and_review_completes_agent_step():
     assert task.status_code == 200, task.text
     task_id = task.json()["id"]
 
-    with main.conn() as db:
+    with connection.conn() as db:
         run = db.execute(
             "SELECT id,tenant_id,current_stage_key FROM workflow_runs "
             "WHERE project_id=? AND task_id=? AND status='ACTIVE'",
@@ -200,9 +201,9 @@ def test_agent_execution_binds_to_step_and_review_completes_agent_step():
 
 
 def test_agent_execution_claim_moves_bound_step_to_running():
-    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    headers = {"Authorization": f"Bearer {app.state.settings.admin_token}"}
     suffix = uuid.uuid4().hex[:10]
-    client = TestClient(main.app)
+    client = TestClient(app)
     project = client.post("/api/v1/projects", headers=headers,
                           json={"name": f"Execution lifecycle {suffix}"})
     assert project.status_code == 200, project.text
@@ -219,7 +220,7 @@ def test_agent_execution_claim_moves_bound_step_to_running():
     })
     assert task.status_code == 200, task.text
 
-    with main.conn() as db:
+    with connection.conn() as db:
         run = db.execute(
             "SELECT id,tenant_id,current_stage_key FROM workflow_runs "
             "WHERE project_id=? AND task_id=? AND status='ACTIVE'",
@@ -260,9 +261,9 @@ def test_agent_execution_claim_moves_bound_step_to_running():
 
 
 def test_same_stage_transition_does_not_create_duplicate_step_or_force_terminal_run():
-    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    headers = {"Authorization": f"Bearer {app.state.settings.admin_token}"}
     suffix = uuid.uuid4().hex[:10]
-    client = TestClient(main.app)
+    client = TestClient(app)
     project = client.post("/api/v1/projects", headers=headers,
                           json={"name": f"Same stage runtime {suffix}"})
     assert project.status_code == 200, project.text
@@ -278,7 +279,7 @@ def test_same_stage_transition_does_not_create_duplicate_step_or_force_terminal_
     })
     assert task.status_code == 200, task.text
 
-    with main.conn() as db:
+    with connection.conn() as db:
         run = db.execute(
             "SELECT id,tenant_id,current_stage_key,status FROM workflow_runs "
             "WHERE project_id=? AND task_id=? AND status='ACTIVE'",
@@ -348,9 +349,9 @@ def _configure_runtime_snapshot(db, run_id, tenant_id, stages):
 
 
 def test_completed_step_automatically_activates_configured_next_step():
-    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    headers = {"Authorization": f"Bearer {app.state.settings.admin_token}"}
     suffix = uuid.uuid4().hex[:10]
-    client = TestClient(main.app)
+    client = TestClient(app)
     project = client.post("/api/v1/projects", headers=headers, json={"name": f"Auto next {suffix}"})
     project_id = project.json()["id"]
     requirement = client.post("/api/v1/requirements", headers=headers, json={
@@ -362,7 +363,7 @@ def test_completed_step_automatically_activates_configured_next_step():
         "description": "auto next",
     })
     assert task.status_code == 200, task.text
-    with main.conn() as db:
+    with connection.conn() as db:
         run = db.execute(
             "SELECT id,tenant_id FROM workflow_runs WHERE project_id=? AND task_id=? AND status='ACTIVE'",
             (project_id, task.json()["id"]),
@@ -390,9 +391,9 @@ def test_completed_step_automatically_activates_configured_next_step():
 
 
 def test_completed_step_opens_gate_and_approval_activates_configured_path():
-    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    headers = {"Authorization": f"Bearer {app.state.settings.admin_token}"}
     suffix = uuid.uuid4().hex[:10]
-    client = TestClient(main.app)
+    client = TestClient(app)
     project = client.post("/api/v1/projects", headers=headers, json={"name": f"Gate next {suffix}"})
     project_id = project.json()["id"]
     requirement = client.post("/api/v1/requirements", headers=headers, json={
@@ -404,7 +405,7 @@ def test_completed_step_opens_gate_and_approval_activates_configured_path():
         "description": "gate runtime",
     })
     assert task.status_code == 200, task.text
-    with main.conn() as db:
+    with connection.conn() as db:
         run = db.execute(
             "SELECT id,tenant_id FROM workflow_runs WHERE project_id=? AND task_id=? AND status='ACTIVE'",
             (project_id, task.json()["id"]),
@@ -452,9 +453,9 @@ def test_completed_step_opens_gate_and_approval_activates_configured_path():
 
 
 def test_rejected_gate_creates_configured_rework_step_and_preserves_history():
-    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    headers = {"Authorization": f"Bearer {app.state.settings.admin_token}"}
     suffix = uuid.uuid4().hex[:10]
-    client = TestClient(main.app)
+    client = TestClient(app)
     project = client.post("/api/v1/projects", headers=headers, json={"name": f"Gate rework {suffix}"})
     project_id = project.json()["id"]
     requirement = client.post("/api/v1/requirements", headers=headers, json={
@@ -466,7 +467,7 @@ def test_rejected_gate_creates_configured_rework_step_and_preserves_history():
         "description": "gate rework",
     })
     assert task.status_code == 200, task.text
-    with main.conn() as db:
+    with connection.conn() as db:
         run = db.execute(
             "SELECT id,tenant_id FROM workflow_runs WHERE project_id=? AND task_id=? AND status='ACTIVE'",
             (project_id, task.json()["id"]),
@@ -508,9 +509,9 @@ def test_rejected_gate_creates_configured_rework_step_and_preserves_history():
 
 
 def test_human_step_execution_completes_step_and_uses_runtime_continuation():
-    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    headers = {"Authorization": f"Bearer {app.state.settings.admin_token}"}
     suffix = uuid.uuid4().hex[:10]
-    client = TestClient(main.app)
+    client = TestClient(app)
     project = client.post("/api/v1/projects", headers=headers, json={"name": f"Human runtime {suffix}"})
     project_id = project.json()["id"]
     requirement = client.post("/api/v1/requirements", headers=headers, json={
@@ -522,7 +523,7 @@ def test_human_step_execution_completes_step_and_uses_runtime_continuation():
         "description": "human runtime",
     })
     assert task.status_code == 200, task.text
-    with main.conn() as db:
+    with connection.conn() as db:
         run = db.execute(
             "SELECT id,tenant_id FROM workflow_runs WHERE project_id=? AND task_id=? AND status='ACTIVE'",
             (project_id, task.json()["id"]),
@@ -556,9 +557,9 @@ def test_human_step_execution_completes_step_and_uses_runtime_continuation():
 
 
 def test_execution_center_returns_unified_runtime_read_model():
-    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    headers = {"Authorization": f"Bearer {app.state.settings.admin_token}"}
     suffix = uuid.uuid4().hex[:10]
-    client = TestClient(main.app)
+    client = TestClient(app)
     project = client.post("/api/v1/projects", headers=headers,
                           json={"name": f"Execution center {suffix}"})
     assert project.status_code == 200, project.text
@@ -577,7 +578,7 @@ def test_execution_center_returns_unified_runtime_read_model():
     assert task.status_code == 200, task.text
     task_id = task.json()["id"]
 
-    with main.conn() as db:
+    with connection.conn() as db:
         run = db.execute(
             "SELECT id,tenant_id,current_stage_key FROM workflow_runs "
             "WHERE project_id=? AND task_id=? AND status='ACTIVE'",
@@ -626,9 +627,9 @@ def test_execution_center_returns_unified_runtime_read_model():
 
 
 def test_multi_branch_requires_explicit_runtime_selection():
-    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    headers = {"Authorization": f"Bearer {app.state.settings.admin_token}"}
     suffix = uuid.uuid4().hex[:10]
-    client = TestClient(main.app)
+    client = TestClient(app)
     project = client.post("/api/v1/projects", headers=headers, json={"name": f"Branch {suffix}"})
     assert project.status_code == 200, project.text
     project_id = project.json()["id"]
@@ -642,7 +643,7 @@ def test_multi_branch_requires_explicit_runtime_selection():
         "description": "runtime branch selection",
     })
     assert task.status_code == 200, task.text
-    with main.conn() as db:
+    with connection.conn() as db:
         run = db.execute("SELECT id,tenant_id FROM workflow_runs WHERE project_id=? AND task_id=? AND status='ACTIVE'",
                          (project_id, task.json()["id"])).fetchone()
         step = db.execute("SELECT * FROM workflow_step_instances WHERE tenant_id=? AND workflow_run_id=? ORDER BY updated_at,id LIMIT 1",
@@ -666,9 +667,9 @@ def test_multi_branch_requires_explicit_runtime_selection():
     assert response.json()["branch_selection"]["step_instance"]["step_key"] == "BRANCH_B"
 
 def test_execution_center_exposes_explicit_branch_and_rework_lineage():
-    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    headers = {"Authorization": f"Bearer {app.state.settings.admin_token}"}
     suffix = uuid.uuid4().hex[:10]
-    client = TestClient(main.app)
+    client = TestClient(app)
     project = client.post("/api/v1/projects", headers=headers, json={"name": f"Lineage center {suffix}"})
     assert project.status_code == 200, project.text
     project_id = project.json()["id"]
@@ -683,7 +684,7 @@ def test_execution_center_exposes_explicit_branch_and_rework_lineage():
     })
     assert task.status_code == 200, task.text
 
-    with main.conn() as db:
+    with connection.conn() as db:
         run = db.execute(
             "SELECT id,tenant_id,current_stage_key FROM workflow_runs "
             "WHERE project_id=? AND task_id=? AND status='ACTIVE'",
@@ -743,9 +744,9 @@ def test_execution_center_exposes_explicit_branch_and_rework_lineage():
         )
 
 def test_terminal_completed_step_completes_workflow_run_without_inventing_next_step():
-    headers = {"Authorization": f"Bearer {main.ADMIN_TOKEN}"}
+    headers = {"Authorization": f"Bearer {app.state.settings.admin_token}"}
     suffix = uuid.uuid4().hex[:10]
-    client = TestClient(main.app)
+    client = TestClient(app)
     project = client.post("/api/v1/projects", headers=headers, json={"name": f"Terminal run {suffix}"})
     assert project.status_code == 200, project.text
     project_id = project.json()["id"]
@@ -758,7 +759,7 @@ def test_terminal_completed_step_completes_workflow_run_without_inventing_next_s
         "description": "terminal runtime",
     })
     assert task.status_code == 200, task.text
-    with main.conn() as db:
+    with connection.conn() as db:
         run = db.execute(
             "SELECT id,tenant_id FROM workflow_runs WHERE project_id=? AND task_id=? AND status='ACTIVE'",
             (project_id, task.json()["id"]),
@@ -785,4 +786,3 @@ def test_terminal_completed_step_completes_workflow_run_without_inventing_next_s
         ).fetchone()
         assert stored["status"] == "COMPLETED"
         assert stored["completed_at"] is not None
-

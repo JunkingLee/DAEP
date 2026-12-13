@@ -153,7 +153,7 @@ def test_rc30_role_matrix_documents_server_side_boundaries():
     # admin -> platform governance; owner/manager -> project administration;
     # reviewer -> review/acceptance; assignee -> task execution.
     assert "if not is_admin(a): raise HTTPException(403,'Platform administrator required')" in MAIN
-    assert "row['role'] not in ('owner','manager')" in MAIN
+    assert "if write and row['role'] not in ('owner', 'manager')" in ACCESS
     assert "role['role'] not in ('owner','manager','reviewer')" in MAIN
     assert "assigned_only=True" in MAIN
 
@@ -247,7 +247,7 @@ def test_rc32_product_planning_guard_is_scoped_and_does_not_grant_governance():
 
 
 def test_rc41_member_auth_and_lifecycle_require_fresh_credentials_after_enable():
-    actor_block=MAIN.split("def actor(authorization):",1)[1].split("@app.get('/',include_in_schema=False)",1)[0]
+    actor_block = (ROOT / "app/core/auth/actor.py").read_text(encoding="utf-8")
     assert "password_status" not in actor_block
     enable_block=MAIN.split("@app.post('/api/v1/members/{member_id}/enable')",1)[1].split("@app.post('/api/v1/members/{member_id}/reset-password')",1)[0]
     assert "token_status='REVOKED'" in enable_block

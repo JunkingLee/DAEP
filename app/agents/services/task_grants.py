@@ -4,6 +4,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
 
+from app.core.service_types import GrantServices
+
 AGENT_TASK_GRANT_SCOPES = {
     'task.read',
     'task.progress.report',
@@ -11,7 +13,7 @@ AGENT_TASK_GRANT_SCOPES = {
     'task.artifact.submit',
 }
 
-def build_task_grant_services(*, now, event, DATABASE_URL):
+def build_task_grant_services(*, now, event, DATABASE_URL) -> GrantServices:
     """Build grant services with application dependencies injected."""
     def require_agent_task_grant(c, a, task_id, action):
         """Authorize one narrowly scoped Agent action using its accepted owner-issued grant."""
@@ -28,6 +30,7 @@ def build_task_grant_services(*, now, event, DATABASE_URL):
             task_lock_sql += " FOR UPDATE"
         if not c.execute(task_lock_sql,(task_id,)).fetchone():
             raise HTTPException(403,'Task is not available')
+        # Match the partial unique index so historical grants cannot shadow the current one.
         sql="""SELECT g.*,ag.status AS agent_status,ag.owner_member_id AS current_owner_member_id,
             ag.tenant_id AS agent_tenant_id,owner.password_status AS owner_status,
             owner.tenant_id AS owner_tenant_id,p.status AS project_status,
@@ -38,7 +41,8 @@ def build_task_grant_services(*, now, event, DATABASE_URL):
             JOIN tasks t ON t.id=g.task_id
             JOIN requirements r ON r.id=t.requirement_id AND r.project_id=g.project_id
             JOIN projects p ON p.id=g.project_id
-            WHERE g.task_id=? AND g.agent_id=? AND g.tenant_id=?"""
+            WHERE g.task_id=? AND g.agent_id=? AND g.tenant_id=?
+              AND g.status IN ('AUTHORIZED','ACCEPTED')"""
         if DATABASE_URL.startswith(('postgresql://','postgres://')):
             sql += " FOR UPDATE OF g"
         grant=c.execute(sql,(task_id,a['agent_id'],a.get('tenant_id','tenant-default'))).fetchone()

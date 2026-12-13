@@ -14,7 +14,8 @@ from fastapi.testclient import TestClient
 
 os.environ.setdefault("DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:5432/daep_ci")
 os.environ.setdefault("DAEP_PRIVILEGED_DATABASE_URL", os.environ["DATABASE_URL"])
-from app.main import app, conn  # noqa: E402
+from app.main import app  # noqa: E402
+from app.core.database.connection import conn  # noqa: E402
 
 ADMIN = {"Authorization": f"Bearer {os.environ['DAEP_ADMIN_TOKEN']}"}
 

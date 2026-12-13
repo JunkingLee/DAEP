@@ -1,12 +1,12 @@
 import psycopg
 
-import app.main as main_module
+from app.main import app
 from app.api.agents.identity import ensure_agent_schema
 
 
 def test_agent_team_collaboration_initial_schema_contract():
-    main_module.init()
-    ensure_agent_schema(main_module.conn)
+    app.state.services.init()
+    ensure_agent_schema(app.state.services.conn)
 
     expected_tables = {
         "agent_task_execution_policies",
@@ -17,7 +17,7 @@ def test_agent_team_collaboration_initial_schema_contract():
         "agent_collaboration_messages",
         "agent_collaboration_proposals",
     }
-    with main_module.conn() as c:
+    with app.state.services.conn() as c:
         tables = {
             row["name"]
             for row in c.execute(
@@ -87,9 +87,9 @@ def test_agent_team_collaboration_initial_schema_contract():
 
 
 def test_team_policy_accepts_unbounded_agent_count_in_initial_schema():
-    main_module.init()
-    ensure_agent_schema(main_module.conn)
-    with main_module.conn() as c:
+    app.state.services.init()
+    ensure_agent_schema(app.state.services.conn)
+    with app.state.services.conn() as c:
         c.execute(
             """INSERT INTO projects(id,name,description,created_by,created_at,tenant_id)
                VALUES('schema-team-project','Schema Team Project','', 'member-admin',
@@ -140,9 +140,9 @@ def test_team_policy_accepts_unbounded_agent_count_in_initial_schema():
 
 
 def test_multiple_agent_grants_share_one_task_but_duplicate_agent_is_rejected():
-    main_module.init()
-    ensure_agent_schema(main_module.conn)
-    with main_module.conn() as c:
+    app.state.services.init()
+    ensure_agent_schema(app.state.services.conn)
+    with app.state.services.conn() as c:
         c.execute(
             """INSERT INTO projects(id,name,description,created_by,created_at,tenant_id)
                VALUES('schema-multi-project','Schema Multi Project','', 'member-admin',

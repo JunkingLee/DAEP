@@ -1,30 +1,16 @@
 import json
 import sqlite3
 
-from tests.test_api import client, setup_project_task, ADMIN
-
-
-def bind_agent_to_task_project(agent_id, task_id):
-    import app.main as main_module
-    with main_module.conn() as db:
-        row = db.execute(
-            "SELECT r.project_id FROM tasks t JOIN requirements r ON r.id=t.requirement_id WHERE t.id=?",
-            (task_id,),
-        ).fetchone()
-    assert row, f"Task {task_id} must exist before binding an Agent"
-    response = client.post(
-        f"/api/v1/agents/{agent_id}/projects",
-        headers=ADMIN,
-        json={"project_id": row["project_id"], "work_function": "developer"},
-    )
-    assert response.status_code == 200, response.text
+from app.core.database.connection import conn
+from app.core.time import now
+from app.workflow.engine.transitions import record_task_review_stage
+from tests.api_support import client, setup_project_task, ADMIN, bind_agent_to_task_project
 
 
 def test_execution_grant_permanent_flag_validation_and_finite_expiry():
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     _, _, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
 
@@ -55,7 +41,7 @@ def test_execution_grant_permanent_flag_validation_and_finite_expiry():
     assert body["permanent"] is False
     assert not body["expires_at"].startswith("9999-12-31")
 
-    with main_module.conn() as db:
+    with conn() as db:
         row = db.execute(
             "SELECT expires_at,status FROM agent_task_grants WHERE id=?",
             (body["id"],),
@@ -66,9 +52,8 @@ def test_execution_grant_permanent_flag_validation_and_finite_expiry():
 
 def test_permanent_execution_grant_ignores_expiry_days_and_remains_active():
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     _, _, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
 
@@ -121,9 +106,8 @@ def test_permanent_execution_grant_ignores_expiry_days_and_remains_active():
 
 def test_execution_grant_requires_current_assignee_and_member_actor():
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     _, _, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
 
@@ -156,9 +140,8 @@ def test_execution_grant_requires_current_assignee_and_member_actor():
 
 def test_execution_grant_accept_rejects_expired_and_revoked_grants():
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     _, _, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
 
@@ -179,7 +162,7 @@ def test_execution_grant_accept_rejects_expired_and_revoked_grants():
     assert expired.status_code == 200, expired.text
     expired_id = expired.json()["id"]
 
-    with main_module.conn() as db:
+    with conn() as db:
         db.execute(
             "UPDATE agent_task_grants SET created_at=?,expires_at=? WHERE id=?",
             ("1999-01-01T00:00:00+00:00", "2000-01-01T00:00:00+00:00", expired_id),
@@ -217,9 +200,8 @@ def test_execution_grant_accept_rejects_expired_and_revoked_grants():
 
 def test_execution_grant_is_completed_when_task_review_is_approved():
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     project_id, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
     reviewer = client.post("/api/v1/members", headers=ADMIN, json={"name": "Execution Grant Reviewer"})
@@ -245,9 +227,9 @@ def test_execution_grant_is_completed_when_task_review_is_approved():
     assert grant.status_code == 200, grant.text
     grant_id = grant.json()["id"]
 
-    with main_module.conn() as db:
+    with conn() as db:
         db.execute("UPDATE tasks SET status='REVIEW', progress=100 WHERE id=?", (task_id,))
-        main_module.record_task_review_stage(db,project_id,task_id,reviewer.json()["id"],main_module.now(),"test fixture review request")
+        record_task_review_stage(db,project_id,task_id,reviewer.json()["id"],now(),"test fixture review request")
         row = db.execute(
             "SELECT status FROM agent_task_grants WHERE id=?", (grant_id,)
         ).fetchone()
@@ -261,7 +243,7 @@ def test_execution_grant_is_completed_when_task_review_is_approved():
     assert approved.status_code == 200, approved.text
     assert approved.json()["status"] == "DONE"
 
-    with main_module.conn() as db:
+    with conn() as db:
         row = db.execute(
             "SELECT status,completed_at,revoked_at FROM agent_task_grants WHERE id=?",
             (grant_id,),
@@ -274,9 +256,8 @@ def test_execution_grant_is_completed_when_task_review_is_approved():
 
 def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     project_id, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
     created = client.post("/api/v1/agents", headers=owner_headers, json={
@@ -300,10 +281,10 @@ def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
     other = client.post("/api/v1/members", headers=ADMIN, json={"name": "Remaining Assignee"})
     assert other.status_code == 200, other.text
     other_id = other.json()["id"]
-    with main_module.conn() as db:
+    with conn() as db:
         db.execute(
             "INSERT OR IGNORE INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,?,?)",
-            (project_id, other_id, "owner", "developer", main_module.now()),
+            (project_id, other_id, "owner", "developer", now()),
         )
         db.execute("INSERT OR IGNORE INTO assignments(task_id,member_id) VALUES(?,?)", (task_id, other_id))
 
@@ -314,7 +295,7 @@ def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
     assert removed.status_code == 200, removed.text
     assert removed.json()["revoked_execution_grant_count"] == 1
 
-    with main_module.conn() as db:
+    with conn() as db:
         row = db.execute(
             "SELECT status,revoked_at,revoked_by_member_id,revoke_reason FROM agent_task_grants WHERE id=?",
             (grant_id,),
@@ -327,9 +308,8 @@ def test_execution_grant_is_revoked_when_agent_owner_leaves_project():
 
 def test_execution_grant_is_revoked_when_member_is_disabled_after_agent_was_already_disabled():
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     _, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
 
@@ -349,7 +329,7 @@ def test_execution_grant_is_revoked_when_member_is_disabled_after_agent_was_alre
     assert grant.status_code == 200, grant.text
     grant_id = grant.json()["id"]
 
-    with main_module.conn() as db:
+    with conn() as db:
         db.execute(
             "UPDATE agents SET status='DISABLED' WHERE id=?",
             (agent["id"],),
@@ -361,7 +341,7 @@ def test_execution_grant_is_revoked_when_member_is_disabled_after_agent_was_alre
     )
     assert disabled.status_code == 200, disabled.text
 
-    with main_module.conn() as db:
+    with conn() as db:
         row = db.execute(
             "SELECT status,revoked_at,revoke_reason FROM agent_task_grants WHERE id=?",
             (grant_id,),
@@ -373,9 +353,8 @@ def test_execution_grant_is_revoked_when_member_is_disabled_after_agent_was_alre
 
 def test_unbinding_agent_from_project_preserves_task_grants_and_revokes_assignments():
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     project_id, owner_id, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
     created = client.post("/api/v1/agents", headers=owner_headers, json={
@@ -423,7 +402,7 @@ def test_unbinding_agent_from_project_preserves_task_grants_and_revokes_assignme
     )
     assert reassignment.status_code == 409, reassignment.text
 
-    with main_module.conn() as db:
+    with conn() as db:
         grant_row = db.execute(
             "SELECT status,revoke_reason,revoked_by_member_id FROM agent_task_grants WHERE id=?",
             (grant.json()["id"],),
@@ -441,9 +420,8 @@ def test_unbinding_agent_from_project_preserves_task_grants_and_revokes_assignme
 
 def test_execution_grant_expired_revoke_commits_expiration_and_audit_event():
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     _, _, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
 
@@ -461,7 +439,7 @@ def test_execution_grant_expired_revoke_commits_expiration_and_audit_event():
     assert grant.status_code == 200, grant.text
     grant_id = grant.json()["id"]
 
-    with main_module.conn() as db:
+    with conn() as db:
         db.execute(
             "UPDATE agent_task_grants SET created_at=?,expires_at=? WHERE id=?",
             ("1999-01-01T00:00:00+00:00", "2000-01-01T00:00:00+00:00", grant_id),
@@ -474,7 +452,7 @@ def test_execution_grant_expired_revoke_commits_expiration_and_audit_event():
     )
     assert denied.status_code == 409, denied.text
 
-    with main_module.conn() as db:
+    with conn() as db:
         row = db.execute(
             "SELECT status,revoked_at FROM agent_task_grants WHERE id=?", (grant_id,)
         ).fetchone()
@@ -490,9 +468,8 @@ def test_execution_grant_expired_revoke_commits_expiration_and_audit_event():
 
 def test_agent_token_expiry_is_enforced_at_authentication_boundary():
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     _, _, owner_token, _ = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
     created = client.post("/api/v1/agents", headers=owner_headers, json={
@@ -502,7 +479,7 @@ def test_agent_token_expiry_is_enforced_at_authentication_boundary():
     assert created.status_code == 200, created.text
     agent_token = created.json()["token"]
 
-    with main_module.conn() as db:
+    with conn() as db:
         db.execute(
             "UPDATE agent_tokens SET expires_at=? WHERE id=?",
             ("2000-01-01T00:00:00+00:00", created.json()["token_id"]),
@@ -517,10 +494,9 @@ def test_agent_token_expiry_is_enforced_at_authentication_boundary():
 
 def test_active_grant_materialization_persists_expiry_audit_once():
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
     from datetime import datetime, timedelta, timezone
 
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     _, _, owner_token, task_id = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
 
@@ -544,7 +520,7 @@ def test_active_grant_materialization_persists_expiry_audit_once():
 
     created_at = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
     expired_at = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-    with main_module.conn() as db:
+    with conn() as db:
         db.execute("UPDATE agent_task_grants SET created_at=?,expires_at=? WHERE id=?",
                    (created_at, expired_at, grant_id))
 
@@ -554,7 +530,7 @@ def test_active_grant_materialization_persists_expiry_audit_once():
                          })
     assert second.status_code == 200, second.text
 
-    with main_module.conn() as db:
+    with conn() as db:
         row = db.execute("SELECT status,revoked_at FROM agent_task_grants WHERE id=?",
                          (grant_id,)).fetchone()
         events = db.execute(
@@ -570,10 +546,9 @@ def test_active_grant_materialization_persists_expiry_audit_once():
 def test_agent_token_default_ttl_is_90_days_and_legacy_null_expiry_remains_valid(monkeypatch):
     from datetime import datetime, timedelta, timezone
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
     monkeypatch.delenv("DAEP_AGENT_TOKEN_TTL_DAYS", raising=False)
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     _, _, owner_token, _ = setup_project_task()
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
 
@@ -585,7 +560,7 @@ def test_agent_token_default_ttl_is_90_days_and_legacy_null_expiry_remains_valid
     created_body = created.json()
     assert created_body["expires_at"]
 
-    with main_module.conn() as db:
+    with conn() as db:
         issued = db.execute(
             "SELECT created_at,expires_at,status FROM agent_tokens WHERE id=?",
             (created_body["token_id"],),
@@ -602,7 +577,7 @@ def test_agent_token_default_ttl_is_90_days_and_legacy_null_expiry_remains_valid
     assert rotated.status_code == 200, rotated.text
     rotated_body = rotated.json()
     assert rotated_body["expires_at"]
-    with main_module.conn() as db:
+    with conn() as db:
         rotated_row = db.execute(
             "SELECT created_at,expires_at,status FROM agent_tokens WHERE id=?",
             (rotated_body["token_id"],),
@@ -620,7 +595,7 @@ def test_agent_token_default_ttl_is_90_days_and_legacy_null_expiry_remains_valid
 
     # Existing installations may contain non-expiring credentials issued
     # before the 90-day policy. NULL remains an explicit legacy-compatible value.
-    with main_module.conn() as db:
+    with conn() as db:
         db.execute(
             "UPDATE agent_tokens SET expires_at=NULL WHERE id=?",
             (rotated_body["token_id"],),
@@ -635,16 +610,15 @@ def test_agent_token_default_ttl_is_90_days_and_legacy_null_expiry_remains_valid
 def test_agent_token_ttl_can_be_overridden_by_positive_day_count(monkeypatch):
     from datetime import datetime, timedelta
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
     monkeypatch.setenv("DAEP_AGENT_TOKEN_TTL_DAYS", "30")
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     _, _, owner_token, _ = setup_project_task()
     created = client.post("/api/v1/agents",
                           headers={"Authorization": f"Bearer {owner_token}"},
                           json={"name": "Configurable Token TTL Agent"})
     assert created.status_code == 200, created.text
-    with main_module.conn() as db:
+    with conn() as db:
         row = db.execute(
             "SELECT created_at,expires_at FROM agent_tokens WHERE id=?",
             (created.json()["token_id"],),
@@ -657,9 +631,8 @@ def test_agent_token_ttl_can_be_overridden_by_positive_day_count(monkeypatch):
 
 def test_cross_function_agent_owner_and_task_assignee_can_share_grant_responsibilities():
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     project_id, developer_id, developer_token, task_id = setup_project_task()
     developer_headers = {"Authorization": f"Bearer {developer_token}"}
 
@@ -714,7 +687,7 @@ def test_cross_function_agent_owner_and_task_assignee_can_share_grant_responsibi
     agent_task_read = client.get(f"/api/v1/tasks/{task_id}", headers=agent_headers)
     assert agent_task_read.status_code == 200, agent_task_read.text
 
-    with main_module.conn() as db:
+    with conn() as db:
         row = db.execute(
             "SELECT owner_member_id,human_assignee_member_id,authorized_by_member_id "
             "FROM agent_task_grants WHERE id=?",
@@ -762,9 +735,8 @@ def test_cross_function_agent_owner_and_task_assignee_can_share_grant_responsibi
 
 def test_execution_grant_rejects_agent_without_active_project_binding():
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     _, _, developer_token, task_id = setup_project_task()
     developer_headers = {"Authorization": f"Bearer {developer_token}"}
     created = client.post("/api/v1/agents", headers=developer_headers, json={
@@ -785,9 +757,8 @@ def test_execution_grant_rejects_agent_without_active_project_binding():
 
 def test_execution_grant_is_revoked_when_task_assignee_account_is_disabled():
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     project_id, developer_id, developer_token, task_id = setup_project_task()
     developer_headers = {"Authorization": f"Bearer {developer_token}"}
 
@@ -817,7 +788,7 @@ def test_execution_grant_is_revoked_when_task_assignee_account_is_disabled():
     disabled = client.post(f"/api/v1/members/{developer_id}/disable", headers=ADMIN)
     assert disabled.status_code == 200, disabled.text
 
-    with main_module.conn() as db:
+    with conn() as db:
         row = db.execute(
             "SELECT status,revoke_reason,revoked_by_member_id FROM agent_task_grants WHERE id=?",
             (grant.json()["id"],),
@@ -829,9 +800,8 @@ def test_execution_grant_is_revoked_when_task_assignee_account_is_disabled():
 
 def test_agent_owner_can_review_own_artifacts_and_task_as_project_member():
     from app.api.agents.identity import ensure_agent_schema
-    import app.main as main_module
 
-    ensure_agent_schema(main_module.conn)
+    ensure_agent_schema(conn)
     project_id, developer_id, developer_token, task_id = setup_project_task()
     developer_headers = {"Authorization": f"Bearer {developer_token}"}
 
@@ -909,7 +879,7 @@ def test_agent_owner_can_review_own_artifacts_and_task_as_project_member():
     assert artifact_review.status_code == 200, artifact_review.text
     assert artifact_review.json()["authorization_source"] == "AGENT_OWNER"
 
-    with main_module.conn() as db:
+    with conn() as db:
         db.execute(
             "UPDATE tasks SET status='REVIEW',progress=100 WHERE id=?",
             (task_id,),

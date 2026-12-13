@@ -5,6 +5,23 @@ from app.main import app
 ROOT = Path(__file__).resolve().parents[1]
 client = TestClient(app)
 
+def test_app_factory_isolates_services_routes_and_origins(tmp_path):
+    from app.core.config import Settings
+    from app.main import create_app
+
+    origin = "https://example.test"
+    (tmp_path / "index.html").write_text("isolated frontend")
+    settings = Settings(web_dist=tmp_path, cors_origins=(origin,))
+    route_count = len(app.routes)
+    isolated = create_app(settings)
+    assert isolated.state.services.actor is not app.state.services.actor
+    assert isolated.state.services.workflow is not app.state.services.workflow
+    assert len(app.routes) == route_count
+    response = TestClient(isolated).get("/", headers={"Origin": origin})
+    assert response.text == "isolated frontend"
+    assert response.headers["access-control-allow-origin"] == origin
+
+
 def test_web2_is_the_only_frontend_and_old_web_tree_is_removed():
     assert (ROOT / "web2.0" / "src" / "main.ts").is_file()
     assert not (ROOT / "web").exists()
@@ -25,10 +42,23 @@ def test_root_serves_web2_build_or_reports_missing_build():
         assert response.status_code == 503
         assert response.json()["detail"] == "Web application assets are not built"
 
-def test_web2_assets_are_mounted_at_root_without_v2_prefix():
-    main = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
-    assert "app.mount('/assets'" in main and "'/v2/assets'" not in main
-    assert "@app.get('/v2/'" not in main and "@app.get('/v2/{path:path}'" not in main
+def test_web2_assets_are_mounted_at_root_without_v2_prefix(tmp_path):
+    from fastapi import FastAPI
+    from app.api.system.web import register_web_routes
+
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "app.js").write_text("test asset")
+    (tmp_path / "index.html").write_text("test index")
+    (tmp_path / "favicon.ico").write_bytes(b"icon")
+    web = FastAPI()
+    register_web_routes(web, tmp_path)
+    browser = TestClient(web)
+    assert browser.get("/assets/app.js").text == "test asset"
+    assert browser.get("/assets/missing.js").status_code == 404
+    assert browser.get("/v2/assets/app.js").status_code == 404
+    assert browser.get("/favicon.ico").content == b"icon"
+    assert browser.get("/projects/example").text == "test index"
+    assert browser.get("/api/unknown").status_code == 404
 
 def test_old_dashboard_and_v2_entrypoints_are_not_served():
     assert client.get("/v2/").status_code == 404

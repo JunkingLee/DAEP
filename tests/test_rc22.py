@@ -4,13 +4,13 @@ import tempfile
 import sqlite3
 
 from fastapi.testclient import TestClient
-import app.main as main_module
+from app.main import app
 
 if "client" in globals():
     pass
 
-main_module.init()
-client = TestClient(main_module.app)
+app.state.services.init()
+client = TestClient(app)
 ADMIN_TOKEN = os.environ["DAEP_ADMIN_TOKEN"]
 WORKER_TOKEN = os.environ["DAEP_WORKER_TOKEN"]
 ADMIN = {"Authorization": f"Bearer {ADMIN_TOKEN}"}

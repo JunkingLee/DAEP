@@ -84,7 +84,7 @@ def register_oidc_routes(app: FastAPI, *, conn, now, service_ctx):
         subject=str(claims.get('sub','')); email=str(claims.get('email',''))
         if not subject: raise HTTPException(401,'OIDC subject is missing')
         created=now(); raw=uuid.uuid4().hex+uuid.uuid4().hex; digest=hashlib.sha256(raw.encode()).hexdigest()
-        service_reset=_service_ctx.set(True)
+        service_reset=service_ctx.set(True)
         try:
             with conn() as c:
                 row=c.execute('SELECT id FROM members WHERE oidc_subject=?',(subject,)).fetchone()
@@ -99,7 +99,7 @@ def register_oidc_routes(app: FastAPI, *, conn, now, service_ctx):
                     if oidc_role not in ('developer','manager','reviewer'): oidc_role='developer'
                     c.execute("INSERT INTO members(id,name,role,token,created_at,tenant_id,token_status,token_created_at,oidc_subject,oidc_email) VALUES(?,?,?,?,?,?,?,?,?,?)",(member_id,name,oidc_role,digest,created,tenant_id,'ACTIVE',created,subject,email))
         finally:
-            _service_ctx.reset(service_reset)
+            service_ctx.reset(service_reset)
         response=JSONResponse({'member_id':member_id,'token':raw,'token_expires_at':None,'message':'OIDC authentication succeeded; store this API token securely. It is returned only once.'})
         response.delete_cookie('daep_oidc_state',path='/api/v1/auth/oidc/callback')
         return response

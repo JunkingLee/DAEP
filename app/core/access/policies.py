@@ -5,6 +5,8 @@ this module deliberately does not import app.main.
 """
 from fastapi import HTTPException
 
+from app.core.service_types import AccessPolicies
+
 
 def task_project(c, tid):
     """Resolve a task's project through its owning requirement."""
@@ -15,7 +17,7 @@ def task_project(c, tid):
     return row['project_id'] if row else None
 
 
-def build_access_policy_services(*, require_agent_task_grant):
+def build_access_policy_services(*, require_agent_task_grant) -> AccessPolicies:
     """Build access policies around the task-grant service boundary."""
 
     def is_admin(a):

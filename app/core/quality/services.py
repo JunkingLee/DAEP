@@ -3,7 +3,10 @@ import json
 import uuid
 from fastapi import HTTPException
 
-def build_task_quality_services(*, task_project, project_artifact_quality_policy, DEFAULT_ARTIFACT_QUALITY_POLICY, assess_artifact_quality, effective_artifact_quality_policy, now, event):
+from app.core.service_types import QualityServices
+
+
+def build_task_quality_services(*, task_project, project_artifact_quality_policy, DEFAULT_ARTIFACT_QUALITY_POLICY, assess_artifact_quality, effective_artifact_quality_policy, now, event) -> QualityServices:
     """Bind database/runtime dependencies without importing app.main."""
     def enforce_required_artifact_types(c, task_id, quality_report=None):
         if isinstance(quality_report,dict):

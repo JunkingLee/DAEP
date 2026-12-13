@@ -28,4 +28,5 @@ def test_access_policies_are_extracted_from_application_composition():
         "def require_task_access",
     ):
         assert marker not in MAIN
-    assert "build_access_policy_services" in MAIN
+    container = (ROOT / "app/core/container.py").read_text(encoding="utf-8")
+    assert "build_access_policy_services" in container

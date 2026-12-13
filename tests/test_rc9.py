@@ -40,7 +40,7 @@ def test_rc9_readiness_and_github_webhook_signature():
 
 
 def test_platform_admin_identity_is_scoped_to_platform_tenant():
-    from app.main import is_admin
+    is_admin = app.state.services.access["is_admin"]
 
     assert is_admin({'role': 'admin', 'tenant_id': 'tenant-default'}) is True
     assert is_admin({'role': 'admin', 'tenant_id': 'tenant-customer-a'}) is False

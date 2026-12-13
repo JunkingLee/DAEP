@@ -15,21 +15,22 @@ pytestmark = pytest.mark.skipif(
     reason='requires the PostgreSQL service configured by the migrations CI job',
 )
 
-import app.main as main
+from app.main import app
+from app.core.database import connection
 
 
 def test_postgres_runtime_and_api_crud():
-    assert main.DATABASE_URL.startswith(("postgresql://", "postgres://"))
-    assert main.PRIVILEGED_DATABASE_URL.startswith(("postgresql://", "postgres://"))
+    assert connection.DATABASE_URL.startswith(("postgresql://", "postgres://"))
+    assert connection.PRIVILEGED_DATABASE_URL.startswith(("postgresql://", "postgres://"))
 
     # The migration job has already upgraded the shared PostgreSQL schema.
     # Runtime coverage below verifies that the application uses those durable
     # tables directly; schema creation is owned by bootstrap + Alembic.
-    token = main.ADMIN_TOKEN
+    token = app.state.settings.admin_token
     headers = {"Authorization": f"Bearer {token}"}
     suffix = uuid.uuid4().hex[:10]
 
-    client = TestClient(main.app)
+    client = TestClient(app)
     health = client.get("/health")
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
@@ -113,7 +114,7 @@ def test_postgres_runtime_and_api_crud():
     assert requirement_response.status_code == 200, requirement_response.text
     requirement_id = requirement_response.json()["id"]
 
-    with main.conn() as db:
+    with connection.conn() as db:
         project = db.execute(
             "SELECT id FROM projects WHERE id=?", (project_id,)
         ).fetchone()
