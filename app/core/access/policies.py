@@ -6,6 +6,15 @@ this module deliberately does not import app.main.
 from fastapi import HTTPException
 
 
+def task_project(c, tid):
+    """Resolve a task's project through its owning requirement."""
+    row = c.execute(
+        'SELECT r.project_id FROM tasks t JOIN requirements r ON r.id=t.requirement_id WHERE t.id=?',
+        (tid,),
+    ).fetchone()
+    return row['project_id'] if row else None
+
+
 def build_access_policy_services(*, require_agent_task_grant):
     """Build access policies around the task-grant service boundary."""
 
@@ -63,13 +72,6 @@ def build_access_policy_services(*, require_agent_task_grant):
         ).fetchone()
         if not row or (row['role'] not in ('owner', 'manager') and row['work_function'] != 'product'):
             raise HTTPException(403, 'Project manager or product work function required')
-
-    def task_project(c, tid):
-        row = c.execute(
-            'SELECT r.project_id FROM tasks t JOIN requirements r ON r.id=t.requirement_id WHERE t.id=?',
-            (tid,),
-        ).fetchone()
-        return row['project_id'] if row else None
 
     def require_task_access(c, tid, a, assigned_only=False):
         project_id = task_project(c, tid)

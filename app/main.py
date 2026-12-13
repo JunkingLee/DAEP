@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse, RedirectResponse, JSONResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from app.core.access.policies import build_access_policy_services, task_project
 
 from app.core.quality.artifacts import assess_artifact_quality, DEFAULT_ARTIFACT_QUALITY_POLICY, QUALITY_POLICY_FIELDS
 from app.core.quality.policy import (
@@ -700,7 +701,9 @@ sync_work_package_parent = _work_package_services["sync_work_package_parent"]
 
 from app.agents.services.task_grants import build_task_grant_services
 
-from app.core.access.policies import build_access_policy_services
+_task_grant_services = build_task_grant_services(now=now, event=event, DATABASE_URL=DATABASE_URL)
+AGENT_TASK_GRANT_SCOPES = _task_grant_services["AGENT_TASK_GRANT_SCOPES"]
+require_agent_task_grant = _task_grant_services["require_agent_task_grant"]
 _access_policy_services = build_access_policy_services(
     require_agent_task_grant=require_agent_task_grant,
 )
@@ -708,13 +711,7 @@ is_admin = _access_policy_services["is_admin"]
 require_member_actor = _access_policy_services["require_member_actor"]
 require_project_planning_access = _access_policy_services["require_project_planning_access"]
 require_project_access = _access_policy_services["require_project_access"]
-task_project = _access_policy_services["task_project"]
 require_task_access = _access_policy_services["require_task_access"]
-
-
-_task_grant_services = build_task_grant_services(now=now, event=event, DATABASE_URL=DATABASE_URL)
-AGENT_TASK_GRANT_SCOPES = _task_grant_services["AGENT_TASK_GRANT_SCOPES"]
-require_agent_task_grant = _task_grant_services["require_agent_task_grant"]
 _grant_effective_status = _task_grant_services["_grant_effective_status"]
 _grant_task_context = _task_grant_services["_grant_task_context"]
 _lock_agent_policy_task = _task_grant_services["_lock_agent_policy_task"]
