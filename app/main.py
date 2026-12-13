@@ -4059,7 +4059,10 @@ register_workflow_configuration_routes(
 )
 
 
-register_oidc_routes(app, conn=conn, now=now, service_ctx=_service_ctx)
+_oidc_helpers = register_oidc_routes(app, conn=conn, now=now, service_ctx=_service_ctx)
+_oidc_state_record = _oidc_helpers['_oidc_state_record']
+_verify_oidc_browser_state = _oidc_helpers['_verify_oidc_browser_state']
+_consume_oidc_state = _oidc_helpers['_consume_oidc_state']
 
 @app.get('/{path:path}',include_in_schema=False)
 def web_app_spa(path: str):
