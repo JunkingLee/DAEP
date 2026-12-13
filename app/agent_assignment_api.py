@@ -4,9 +4,9 @@ from fastapi import HTTPException, Header
 from fastapi.responses import JSONResponse
 
 
-    def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, task_project,
-        require_project_access, is_admin, event, now, DATABASE_URL):
-        @app.post('/api/v1/tasks/{task_id}/agent-assignments')
+def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, task_project,
+    require_project_access, is_admin, event, now, DATABASE_URL):
+    @app.post('/api/v1/tasks/{task_id}/agent-assignments')
     def assign_task_to_agent(task_id:str, body:dict, authorization:str=Header(None)):
         a=actor(authorization)
         if a.get('actor_type')=='AGENT': raise HTTPException(403,'Only a project manager can assign an Agent')
@@ -122,7 +122,7 @@ from fastapi.responses import JSONResponse
             c.execute("""UPDATE agent_task_assignments SET updated_at=?
                 WHERE id=? AND agent_id=? AND status='ACCEPTED'""",(stamp,assignment_id,a['agent_id']))
             return {'id':assignment_id,'status':'ACCEPTED','last_heartbeat_at':stamp}
-    
+
     \n\n    @app.post('/api/v1/agent-assignments/{assignment_id}/recover')
     def recover_stale_agent_task_assignment(assignment_id:str,body:dict,authorization:str=Header(None)):
         a=actor(authorization)
@@ -166,14 +166,13 @@ from fastapi.responses import JSONResponse
                 'inactive_seconds':int(age_seconds),'reason':reason})
             return {'id':assignment_id,'status':'REVOKED','recovered':True,
                 'previous_status':row['status'],'inactive_seconds':int(age_seconds),'revoked_at':stamp}
-    
-    
-    
-    
 
-    def register_delegation_routes(app, conn, actor, require_member_actor, require_task_access,
-        require_project_access, task_project, begin_serialized_write, event, now, DATABASE_URL):
-        @app.post('/api/v1/tasks/{tid}/delegations')
+
+
+
+def register_delegation_routes(app, conn, actor, require_member_actor, require_task_access,
+    require_project_access, task_project, begin_serialized_write, event, now, DATABASE_URL):
+    @app.post('/api/v1/tasks/{tid}/delegations')
     def create_task_delegation(tid:str,b:DelegationIn,authorization:str=Header(None)):
         a=actor(authorization)
         require_member_actor(a)
@@ -282,5 +281,4 @@ from fastapi.responses import JSONResponse
                     row['status']='EXPIRED'
                 items.append(row)
             return {'project_id':pid,'count':len(items),'items':items}
-    
-    
+
