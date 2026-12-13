@@ -38,9 +38,9 @@ def main():
         "name": "SEC05 race agent", "description": "concurrency fixture"}))["agent"]
 
     # Task grants require an independently approved project binding first.
-    binding = _ok(admin.post(f"/api/v1/agents/{agent['id']}/project-bindings",
+    binding = _ok(admin.post(f"/api/v1/agents/{agent['id']}/projects",
         headers=owner_headers, json={"project_id": project["id"],
-        "role": "member", "work_function": "developer"}), expected=201)
+        "role": "member", "work_function": "developer"}))
     _ok(admin.post(f"/api/v1/agent-project-binding-requests/{binding['id']}/approve",
         headers=ADMIN, json={"review_note": "SEC05 concurrency fixture"}))
 
