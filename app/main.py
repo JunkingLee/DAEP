@@ -2059,12 +2059,6 @@ def project_workflow_config(c,pid):
             stage['next_keys']=[str(x).strip().upper() for x in next_keys if str(x).strip().upper() in keys]
     return cfg
 
-from app.workflow.api.configuration import register_workflow_configuration_routes
-register_workflow_configuration_routes(
-    app, conn, actor, require_project_access, now, is_admin, project_role,
-    validate_workflow_node_config, DEFAULT_PROJECT_WORKFLOW,
-)
-
 def active_workflow_run_stages(c,pid,tid,task_status=None):
     project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
     if not project: raise HTTPException(404,'Project not found')
@@ -4345,6 +4339,13 @@ from app.requirement_analysis_api import register_requirement_analysis_routes
 register_requirement_analysis_routes(app, conn, actor, require_project_access, event, now)
 from app.gitlab_evidence_api import register_gitlab_evidence_routes
 register_gitlab_evidence_routes(app, conn, actor, require_project_access, now, event, begin_serialized_write)
+
+
+from app.workflow.api.configuration import register_workflow_configuration_routes
+register_workflow_configuration_routes(
+    app, conn, actor, require_project_access, now, is_admin, project_role,
+    validate_workflow_node_config, DEFAULT_PROJECT_WORKFLOW,
+)
 
 
 @app.get('/{path:path}',include_in_schema=False)
