@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import Header, HTTPException
 
 def register_agent_grant_routes(
-    app, conn, actor, begin_serialized_write, require_project_access,
+    app, conn, actor, event, begin_serialized_write, require_project_access,
     DATABASE_URL, now, services,
 ):
     """Register Member and Agent grant endpoints using injected services."""
