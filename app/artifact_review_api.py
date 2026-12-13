@@ -12,7 +12,7 @@ def register_artifact_review_routes(
     event, enforce_required_artifact_types, enforce_task_quality_stage,
     enforce_task_risk_resolution, enforce_agent_execution_acceptance,
     active_workflow_run_stages, project_workflow_config, enforce_workflow_transition,
-    enforce_workflow_exit, enforce_workflow_stage, close_task_agent_grants,
+    enforce_workflow_exit, enforce_workflow_stage, _close_task_agent_grants,
     record_human_task_completion, record_task_review_rejection_stage,
     sync_work_package_parent, database_url, now,
 ):
@@ -145,7 +145,6 @@ def register_artifact_review_routes(
         }
 
     @app.post('/api/v1/tasks/{tid}/review')
-    @app.post('/api/v1/tasks/{tid}/review')
     def review_task(tid:str,b:dict,authorization:str=Header(None)):
         a=actor(authorization); decision=b.get('decision')
         if a.get('actor_type')=='AGENT': raise HTTPException(403,'Agent identities cannot review or approve work')
@@ -163,7 +162,7 @@ def register_artifact_review_routes(
                 if not row or row['role'] not in ('owner','manager','reviewer'): raise HTTPException(403,'Reviewer role required')
                 authorization_source='PROJECT_ROLE'
             task_sql='SELECT status FROM tasks WHERE id=?'
-            if DATABASE_URL.startswith(('postgresql://','postgres://')): task_sql += ' FOR UPDATE'
+            if database_url.startswith(('postgresql://','postgres://')): task_sql += ' FOR UPDATE'
             task=c.execute(task_sql,(tid,)).fetchone()
             if task['status']!='REVIEW': raise HTTPException(409,'Task is not awaiting review')
             latest_version=c.execute('SELECT * FROM artifact_versions WHERE task_id=? ORDER BY version_number DESC LIMIT 1',(tid,)).fetchone()
@@ -215,7 +214,6 @@ def register_artifact_review_routes(
                 'artifact_review_status':version_status}
 
     @app.post('/api/v1/work-packages/{package_id}/review')
-    @app.post('/api/v1/work-packages/{package_id}/review')
     def review_work_package(package_id:str,b:dict,authorization:str=Header(None)):
         a=actor(authorization)
         if a.get('actor_type')=='AGENT': raise HTTPException(403,'Agent identities cannot review or approve work packages')
@@ -225,7 +223,7 @@ def register_artifact_review_routes(
         with conn() as c:
             begin_serialized_write(c)
             package_sql='SELECT w.*,t.status AS task_status,t.progress FROM task_work_packages w JOIN tasks t ON t.id=w.child_task_id WHERE w.id=?'
-            if DATABASE_URL.startswith(('postgresql://','postgres://')): package_sql += ' FOR UPDATE'
+            if database_url.startswith(('postgresql://','postgres://')): package_sql += ' FOR UPDATE'
             package=c.execute(package_sql,(package_id,)).fetchone()
             if not package: raise HTTPException(404,'Work package not found')
             pid=package['project_id']
@@ -293,7 +291,6 @@ def register_artifact_review_routes(
                 'artifact_version_number':selected_version['version_number'] if selected_version else None}
 
     @app.get('/api/v1/tasks/{tid}/artifact-versions')
-    @app.get('/api/v1/tasks/{tid}/artifact-versions')
     def task_artifact_versions(tid:str,authorization:str=Header(None)):
         a=actor(authorization)
         with conn() as c:
@@ -328,11 +325,11 @@ def register_artifact_review_routes(
             version_task=c.execute('SELECT task_id FROM artifact_versions WHERE id=?',(version_id,)).fetchone()
             if not version_task: raise HTTPException(404,'Artifact version not found')
             task_lock_sql='SELECT id FROM tasks WHERE id=?'
-            if DATABASE_URL.startswith(('postgresql://','postgres://')): task_lock_sql += ' FOR UPDATE'
+            if database_url.startswith(('postgresql://','postgres://')): task_lock_sql += ' FOR UPDATE'
             c.execute(task_lock_sql,(version_task['task_id'],))
             version_sql="""SELECT v.*,a.uri,a.commit_sha,a.artifact_type,a.metadata FROM artifact_versions v
                 JOIN artifacts a ON a.id=v.artifact_id WHERE v.id=?"""
-            if DATABASE_URL.startswith(('postgresql://','postgres://')): version_sql += ' FOR UPDATE'
+            if database_url.startswith(('postgresql://','postgres://')): version_sql += ' FOR UPDATE'
             version=c.execute(version_sql,(version_id,)).fetchone()
             if not version: raise HTTPException(404,'Artifact version not found')
             pid=task_project(c,version['task_id'])
@@ -378,42 +375,3 @@ def register_artifact_review_routes(
             else:
                 require_task_access(c,tid,a)
             return [dict(x) for x in c.execute('SELECT * FROM artifacts WHERE task_id=? ORDER BY created_at',(tid,))]
-    def require_worker(authorization):
-        if not authorization or not authorization.startswith('Bearer '):
-            raise HTTPException(401,'Worker bearer token required')
-        supplied=authorization[7:]
-        supplied_digest=hashlib.sha256(supplied.encode()).digest()
-        # Prefer a per-instance credential. Its identity comes from the token hash,
-        # never from the request body's worker_id field.
-        lookup_reset=_service_ctx.set(True)
-        try:
-            with conn() as c:
-                registered=c.execute("""SELECT id AS worker_id,tenant_id,project_id,status,max_concurrency
-                    FROM workflow_workers WHERE token_hash=?""",(supplied_digest.hex(),)).fetchone()
-        finally:
-            _service_ctx.reset(lookup_reset)
-        if registered:
-            _service_ctx.set(True)
-            if registered['status']=='REVOKED':
-                raise HTTPException(401,'Worker credential has been revoked')
-            return dict(registered)
-        expected=os.getenv('DAEP_WORKER_TOKEN','')
-        if len(expected)<32: raise HTTPException(503,'Dedicated DAEP_WORKER_TOKEN is not configured')
-        expected_digest=hashlib.sha256(expected.encode()).digest()
-        if secrets.compare_digest(expected_digest,hashlib.sha256(ADMIN_TOKEN.encode()).digest()):
-            raise HTTPException(503,'Worker credential must be different from DAEP_ADMIN_TOKEN')
-        if not secrets.compare_digest(supplied_digest,expected_digest):
-            raise HTTPException(401,'Invalid worker credential')
-        # Legacy shared credentials remain temporarily supported for existing
-        # deployments; migrate Workers to per-instance credentials.
-        service_reset=_service_ctx.set(True)
-        try:
-            with conn() as c:
-                if c.execute('SELECT 1 FROM members WHERE token=? LIMIT 1',(expected_digest.hex(),)).fetchone():
-                    raise HTTPException(503,'Worker credential must be distinct from Member credentials')
-                if c.execute('SELECT 1 FROM agent_tokens WHERE token_hash=? LIMIT 1',(expected_digest.hex(),)).fetchone():
-                    raise HTTPException(503,'Worker credential must be distinct from Agent credentials')
-        finally:
-            _service_ctx.reset(service_reset)
-        _service_ctx.set(True)
-        return None
