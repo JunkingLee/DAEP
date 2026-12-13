@@ -73,6 +73,8 @@ def now(): return datetime.now(timezone.utc).isoformat()
 # First-class user-owned Agent identity / MCP token lifecycle.
 from app.api.agents.identity import register_agent_routes
 from app.api.auth.oidc import register_oidc_routes
+from app.api.auth.profile import register_profile_routes
+from app.api.auth.password import register_password_routes
 DATABASE_URL=os.getenv('DATABASE_URL','')
 PRIVILEGED_DATABASE_URL=os.getenv('DAEP_PRIVILEGED_DATABASE_URL','')
 _tenant_ctx=contextvars.ContextVar('daep_tenant_id',default='')
@@ -648,42 +650,6 @@ def logout(authorization:str=Header(None)):
         event(c,'member.logout',a['id'],None,{'member_id':a['id']},tenant_override=a.get('tenant_id','tenant-default'))
     return {'logged_out':True}
 
-@app.patch('/api/v1/me')
-def update_me(body:dict,authorization:str=Header(None)):
-    a=actor(authorization)
-    require_member_actor(a)
-    name=str(body.get('name','')).strip()
-    username=str(body.get('username','')).strip().lower()
-    if not name or len(name)>120: raise HTTPException(422,'Name is required and must be at most 120 characters')
-    if not re.fullmatch(r'[a-z0-9][a-z0-9._-]{1,119}',username): raise HTTPException(422,'Invalid username')
-    with conn() as c:
-        conflict=c.execute('SELECT id FROM members WHERE lower(username)=? AND id<>?',(username,a['id'])).fetchone()
-        if conflict: raise HTTPException(409,'Username already exists')
-        c.execute('UPDATE members SET name=?,username=? WHERE id=?',(name,username,a['id']))
-        event(c,'member.profile.updated',a['id'],None,{'member_id':a['id'],'name':name,'username':username},tenant_override=a.get('tenant_id','tenant-default'))
-    return {'id':a['id'],'name':name,'username':username,'role':a['role']}
-
-@app.post('/api/v1/auth/change-password')
-def change_password(body:dict,authorization:str=Header(None)):
-    a=actor(authorization)
-    require_member_actor(a)
-    current=str(body.get('current_password','')); new=str(body.get('new_password',''))
-    if len(new)<12 or len(new)>256 or not current: raise HTTPException(422,'Password must be 12-256 characters')
-    with conn() as c:
-        row=c.execute("SELECT password_hash FROM members WHERE id=?",(a['id'],)).fetchone()
-    if not row or not row['password_hash'] or not verify_password(current,row['password_hash']):
-        raise HTTPException(401,'Current password is incorrect')
-    with conn() as c: c.execute("UPDATE members SET password_hash=?,password_status='ACTIVE' WHERE id=?",(hash_password(new),a['id']))
-    access_token=issue_member_token(a['id'])
-    return {'changed':True,'access_token':access_token,'token_type':'bearer'}
-
-@app.get('/api/v1/me')
-def me(authorization:str=Header(None)):
-    a=actor(authorization)
-    require_member_actor(a)
-    with conn() as c:
-        row=c.execute('SELECT username FROM members WHERE id=?',(a['id'],)).fetchone()
-    return {k:a[k] for k in ('id','name','role')} | {'username': row['username'] if row else None}
 # Platform tenant/member administration routes are registered below.
 
 
@@ -2077,6 +2043,9 @@ register_task_regression_routes(
     begin_serialized_write, DATABASE_URL, now, assess_artifact_quality,
     artifact_quality_policy_snapshot, task_project, event,
 )
+
+register_profile_routes(app, conn, actor, require_member_actor, event)
+register_password_routes(app, conn, actor, require_member_actor, verify_password, hash_password, issue_member_token)
 
 _oidc_helpers = register_oidc_routes(app, conn=conn, now=now, service_ctx=_service_ctx)
 _oidc_state_record = _oidc_helpers['_oidc_state_record']
