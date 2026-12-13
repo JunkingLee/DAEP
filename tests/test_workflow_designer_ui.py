@@ -6,7 +6,7 @@ CANVAS = (ROOT / "web2.0" / "src" / "components" / "WorkflowCanvasEditor.vue").r
 EXECUTION = (ROOT / "web2.0" / "src" / "views" / "WorkflowExecutionView.vue").read_text(encoding="utf-8")
 TASK_DETAIL = (ROOT / "web2.0" / "src" / "components" / "modals" / "TaskDetailModal.vue").read_text(encoding="utf-8")
 MAIN = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
-MAIN_APP = MAIN + "\n" + (ROOT / "app" / "workflow" / "api" / "configuration.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "api" / "projects" / "members.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "workflow" / "engine" / "governance.py").read_text(encoding="utf-8") + (ROOT / "app" / "workflow" / "engine" / "governance.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "workflow" / "engine" / "transitions.py").read_text(encoding="utf-8") + "\n" + (ROOT / "app" / "core" / "quality" / "services.py").read_text(encoding="utf-8")
+MAIN_APP = "\n".join((MAIN, (ROOT / "app" / "workflow" / "api" / "configuration.py").read_text(encoding="utf-8"), (ROOT / "app" / "api" / "projects" / "members.py").read_text(encoding="utf-8"), (ROOT / "app" / "workflow" / "engine" / "governance.py").read_text(encoding="utf-8"), (ROOT / "app" / "workflow" / "engine" / "transitions.py").read_text(encoding="utf-8"), (ROOT / "app" / "core" / "quality" / "services.py").read_text(encoding="utf-8")))
 
 
 def test_workflow_designer_supports_stage_canvas_and_node_lifecycle():
@@ -18,17 +18,17 @@ def test_workflow_designer_supports_stage_canvas_and_node_lifecycle():
 
 def test_workflow_runtime_only_offers_configured_next_stages():
     assert "current_stage_key" in EXECUTION
-    assert "next_keys" in MAIN
-    assert "current_stage_key" in MAIN
-    assert "enforce_workflow_transition" in MAIN
+    assert "next_keys" in MAIN_APP
+    assert "current_stage_key" in MAIN_APP
+    assert "enforce_workflow_transition" in MAIN_APP
 
 
 def test_project_gate_designer_exposes_policy_fields_and_locked_system_gates():
     for marker in ("required_roles", "required_evidence", "required_all_tasks_done", "applies_to"):
-        assert marker in MAIN
+        assert marker in MAIN_APP
     assert "系统强制" in GOVERNANCE or "REVIEW_REQUIRED" in GOVERNANCE
-    assert "System governance gate cannot be disabled or weakened" in MAIN
-    assert "REVIEW_REQUIRED" in MAIN and "DELIVERY_EVIDENCE" in MAIN
+    assert "System governance gate cannot be disabled or weakened" in MAIN_APP
+    assert "REVIEW_REQUIRED" in MAIN_APP and "DELIVERY_EVIDENCE" in MAIN_APP
 
 
 def test_workflow_backend_keeps_project_scope_and_system_governance():
@@ -42,21 +42,21 @@ def test_workflow_backend_keeps_project_scope_and_system_governance():
         "task.workflow.transitioned",
         "project.workflow.updated",
     ):
-        assert marker in MAIN, marker
+        assert marker in MAIN_APP, marker
 
 
 def test_workflow_designer_supports_builtin_and_custom_template_catalog():
     for marker in ("流程模板库", "一键应用模板", "workflowTemplates", "workflowSectionTab", "templateCategory"):
         assert marker in GOVERNANCE
     for marker in ("WorkflowTemplateCreateIn", "workflow-templates", "validate_workflow_template_stages"):
-        assert marker in MAIN
+        assert marker in MAIN_APP
 
 
 def test_workflow_designer_supports_typed_node_configuration():
     for marker in ("AGENT", "SCRIPT", "CONDITION", "SUBWORKFLOW", "SYSTEM"):
         assert marker in CANVAS or marker in EXECUTION
-    assert "node_config" in MAIN
-    assert "validate_workflow_node_config" in MAIN
+    assert "node_config" in MAIN_APP
+    assert "validate_workflow_node_config" in MAIN_APP
 
 
 def test_workflow_execution_view_distinguishes_node_types_and_retry_lineage():
@@ -74,20 +74,20 @@ def test_workflow_stage_approval_target_is_project_scoped_human():
         "Workflow templates cannot bind an approval person",
         "requires the configured approver",
     ):
-        assert marker in MAIN
+        assert marker in MAIN_APP
     assert "指定项目成员" in GOVERNANCE
     assert "appState.projectMembers" in GOVERNANCE
 
 
 def test_workflow_approval_membership_is_preserved_on_project_member_removal():
-    assert "Cannot remove a project member who is directly configured as a Workflow approver" in MAIN
-    assert "Cannot remove the last project member for a Workflow approval role" in MAIN
+    assert "Cannot remove a project member who is directly configured as a Workflow approver" in MAIN_APP
+    assert "Cannot remove the last project member for a Workflow approval role" in MAIN_APP
 def test_workflow_transition_services_are_extracted_from_application_composition():
     transitions = (ROOT / "app" / "workflow" / "engine" / "transitions.py").read_text(encoding="utf-8")
     for marker in ("build_workflow_transition_services", "def transition_task_workflow", "def enforce_task_review_request", "def enforce_orchestrated_stage_exit", "task.workflow.transitioned"):
         assert marker in transitions
     for marker in ("def transition_task_workflow", "def enforce_task_review_request", "def enforce_orchestrated_stage_exit"):
-        assert marker not in MAIN_APP
+        assert marker not in MAIN
 
 def test_task_quality_services_are_extracted_from_application_composition():
     services = (ROOT / "app" / "core" / "quality" / "services.py").read_text(encoding="utf-8")
