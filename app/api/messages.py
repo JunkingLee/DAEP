@@ -3,6 +3,7 @@ from fastapi import Header, HTTPException
 from app.core.schemas import MessageIn
 
 def register_message_route(app, conn, actor, require_member_actor, require_task_access, task_project, require_project_access, is_admin, now, event):
+    @app.post('/api/v1/messages')
     def send_message(b:MessageIn,authorization:str=Header(None)):
         a=actor(authorization)
         require_member_actor(a)

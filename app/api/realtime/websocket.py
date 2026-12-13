@@ -2,6 +2,7 @@ import asyncio, hashlib
 from fastapi import WebSocket, WebSocketDisconnect
 
 def register_notification_websocket_route(app, conn, DATABASE_URL, now, auth_lookup_ctx, tenant_ctx, admin_ctx):
+    @app.websocket('/ws/v1')
     async def websocket_endpoint(ws:WebSocket,token:str='',after:int=0):
         # Best-effort online notification channel. The durable inbox remains the source of truth.
         lookup_reset=_auth_lookup_ctx.set(True)

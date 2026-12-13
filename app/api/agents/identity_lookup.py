@@ -1,6 +1,7 @@
 from fastapi import Header, HTTPException
 
 def register_bound_agent_identity_route(app, conn, actor, require_project_access):
+    @app.get('/api/v1/projects/{pid}/bound-agent-identities')
     def list_project_bound_agent_identities(pid:str,authorization:str=Header(None)):
         a=actor(authorization)
         if a.get('actor_type')!='MEMBER':

@@ -1,6 +1,7 @@
 from fastapi import Header, HTTPException
 
 def register_agent_my_tasks_route(app, conn, actor):
+    @app.get('/api/v1/agents/me/tasks')
     def list_my_agent_tasks(authorization:str=Header(None)):
         a=actor(authorization)
         if a.get('actor_type')!='AGENT': raise HTTPException(403,'Agent Token required')

@@ -3,6 +3,7 @@ from datetime import datetime, timezone, timedelta
 from fastapi import Header
 
 def register_collaboration_reminder_route(app, conn, require_worker, begin_serialized_write, event, enqueue_member_notification):
+    @app.post('/internal/v1/collaboration-grants/reminders/dispatch')
     def dispatch_collaboration_grant_reminders(authorization:str=Header(None)):
         require_worker(authorization)
         stamp=datetime.now(timezone.utc)

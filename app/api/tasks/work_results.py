@@ -3,6 +3,7 @@ from fastapi import Header, HTTPException
 from app.core.schemas import WorkResultIn
 
 def register_work_result_route(app, conn, actor, require_member_actor, begin_serialized_write, require_task_access, DATABASE_URL, task_project, active_workflow_run_stages, project_workflow_config, enforce_workflow_transition, enforce_orchestrated_stage_exit, now, record_task_review_stage, sync_work_package_parent, event):
+    @app.post('/api/v1/tasks/{tid}/work-result')
     def report_work_result(tid:str,b:WorkResultIn,authorization:str=Header(None)):
         a=actor(authorization)
         require_member_actor(a)

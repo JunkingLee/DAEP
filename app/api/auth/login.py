@@ -1,6 +1,7 @@
 from fastapi import HTTPException
 
 def register_password_login_route(app, conn, verify_password, issue_member_token):
+    @app.post('/api/v1/auth/login')
     def password_login(body:dict):
         username=str(body.get('username','')).strip().lower()
         password=str(body.get('password',''))
