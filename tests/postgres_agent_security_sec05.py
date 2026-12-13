@@ -37,6 +37,13 @@ def main():
     agent = _ok(admin.post("/api/v1/agents", headers=owner_headers, json={
         "name": "SEC05 race agent", "description": "concurrency fixture"}))["agent"]
 
+    # Task grants require an independently approved project binding first.
+    binding = _ok(admin.post(f"/api/v1/agents/{agent['id']}/project-bindings",
+        headers=owner_headers, json={"project_id": project["id"],
+        "role": "member", "work_function": "developer"}), expected=201)
+    _ok(admin.post(f"/api/v1/agent-project-binding-requests/{binding['id']}/approve",
+        headers=ADMIN, json={"review_note": "SEC05 concurrency fixture"}))
+
     barrier = threading.Barrier(3)
 
     # Start the app once so concurrent TestClient instances do not race through
