@@ -19,9 +19,11 @@ def test_web2_shell_has_required_information_architecture():
 
 
 def test_web2_has_role_workbenches_and_governance_controls():
-    for role in ("manager", "product", "developer", "tester", "reviewer"):
-        assert role in WORKBENCH
-    assert "effectiveRole" in WORKBENCH
+    assert "activePage: 'workbench'" in STORE
+    assert "canCreateWorkItems" in WORKBENCH
+    assert "currentWorkFunction" in WORKBENCH
+    assert "if (page === 'governance') return isReviewer.value" in STORE
+    assert "canAccessPage('governance')" in APP
     assert "loadGovernanceData" in GOVERNANCE
     assert "门禁配置 (Gates)" in GOVERNANCE
     assert "决策台账" in GOVERNANCE
@@ -33,7 +35,11 @@ def test_web2_has_agent_collaboration_surface():
 
 
 def test_web2_uses_responsive_component_layouts():
-    for source in (APP, WORKBENCH, GOVERNANCE, COLLAB):
+    styles = (ROOT / "web2.0" / "src" / "studio.css").read_text(encoding="utf-8")
+    assert "primary-nav" in APP and "agenda-grid" in WORKBENCH
+    assert "@media(max-width:860px)" in styles
+    assert ".primary-nav {position:fixed" in styles and "env(safe-area-inset-bottom)" in styles
+    for source in (GOVERNANCE, COLLAB):
         assert "flex" in source
         assert "lg:" in source or "md:" in source or "sm:" in source
 

@@ -7,6 +7,7 @@ from app.api.tasks.regressions import register_task_regression_routes
 from app.api.tasks.status import register_task_status_routes
 from app.api.tasks.work_packages import register_work_package_routes
 from app.api.tasks.work_results import register_work_result_route
+from app.api.tasks.workspace import register_workspace_routes
 from app.api.tasks.workflow import register_task_workflow_transition_route
 from app.core.access.policies import task_project
 from app.core.container import Services
@@ -38,6 +39,7 @@ from app.workflow.engine.transitions import (
 
 
 def register_tasks_api(app: FastAPI, services: Services):
+    register_workspace_routes(app, services)
     conn = services.conn
     actor = services.actor
     event = services.event

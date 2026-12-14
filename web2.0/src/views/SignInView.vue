@@ -25,42 +25,11 @@ async function handleSubmit() {
 </script>
 
 <template>
-  <main class="min-h-screen flex items-center justify-center p-6 bg-light-surface">
-    <section class="w-full max-w-[960px] bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden grid grid-cols-1 lg:grid-cols-12">
-      <div class="lg:col-span-5 bg-light-primary text-light-on-primary p-8 lg:p-10 flex flex-col justify-between gap-8">
-        <div class="flex flex-col gap-6">
-          <div class="flex items-center justify-between">
-            <div class="w-11 h-11 rounded-lg bg-light-surface-container-lowest flex items-center justify-center">
-              <img src="/logo/daep-mark.svg" alt="DAEP" class="w-8 h-8 object-contain" />
-            </div>
-            <span class="font-mono text-[12px] text-light-on-primary-container">1.0.0-rc9</span>
-          </div>
-          <div class="flex flex-col gap-2">
-            <h1 class="text-[36px] leading-[44px] font-semibold tracking-tight text-light-on-primary">DAEP</h1>
-            <p class="text-[15px] leading-[22px] font-medium text-light-on-primary-container">
-              Distributed Agentic Engineering Platform
-            </p>
-            <p class="text-[14px] leading-[22px] text-light-on-primary-container/90 pt-2">
-              Build Together · Deliver Better
-            </p>
-          </div>
-          <p class="text-[12px] text-light-on-primary-container/90 pt-2 border-t border-light-on-primary/15">
-            AI-Powered · Role-Based · Governance-Driven
-          </p>
-        </div>
-        <p class="text-[12px] text-light-on-primary-container/80">
-          以任务为中心的分布式智能体工程控制平面
-        </p>
-      </div>
-
-      <div class="lg:col-span-7 bg-light-surface-container-lowest p-8 lg:p-10 flex flex-col justify-center gap-6">
-        <header class="flex flex-col gap-1.5">
-          <h2 class="text-[24px] leading-[32px] font-semibold text-light-on-surface">欢迎进入 DAEP</h2>
-          <p class="text-[14px] leading-[22px] text-light-on-surface-variant">
-            使用 DAEP 账号登录，进入你的项目工作台。
-          </p>
-        </header>
-
+  <main class="welcome">
+    <section>
+      <img src="/logo/daep-mark.svg" alt="" width="56" height="56" />
+      <h1>登录 DAEP</h1>
+      <p>进入你的项目工作空间</p>
         <form class="flex flex-col gap-4" @submit.prevent="handleSubmit">
           <div class="flex flex-col gap-1.5">
             <label for="login-username" class="text-[13px] font-medium text-light-on-surface">账号</label>
@@ -104,7 +73,7 @@ async function handleSubmit() {
             class="px-3.5 py-2.5 rounded bg-light-error-container text-light-on-error-container text-[13px] flex items-center gap-2"
           >
             <span class="material-symbols-outlined text-[16px]" aria-hidden="true">error</span>
-            <span>{{ appState.authError }}</span>
+            <span>{{ appState.authError }}<small class="block mt-1">请使用账户密码登录。API / MCP 使用独立 Token。</small></span>
           </div>
 
           <button
@@ -117,12 +86,6 @@ async function handleSubmit() {
           </button>
         </form>
 
-        <footer class="pt-4 border-t border-light-outline-variant">
-          <p class="text-[13px] text-light-on-surface-variant">
-            账号由系统管理员创建。API / MCP 使用独立 Token，不作为 Web 登录方式。
-          </p>
-        </footer>
-      </div>
     </section>
   </main>
 </template>

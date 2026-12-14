@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, defineAsyncComponent, ref, onMounted, onUnmounted, nextTick, watch } from 'vue';
 import AdminAndProfileModals from './components/modals/AdminAndProfileModals.vue';
 import AgentAndGrantModals from './components/modals/AgentAndGrantModals.vue';
 import GovernanceModals from './components/modals/GovernanceModals.vue';
@@ -17,24 +17,81 @@ import {
   selectProject,
   showToast,
 } from './store/appStore';
+import './studio.css';
 import type { NavPageId } from './types';
-import AgentCollaborationView from './views/AgentCollaborationView.vue';
-import DependenciesView from './views/DependenciesView.vue';
-import ExceptionsInboxView from './views/ExceptionsInboxView.vue';
-import GovernanceView from './views/GovernanceView.vue';
-import MyAgentsView from './views/MyAgentsView.vue';
+const AgentCollaborationView = defineAsyncComponent(() => import('./views/AgentCollaborationView.vue'));
+const DependenciesView = defineAsyncComponent(() => import('./views/DependenciesView.vue'));
+const ExceptionsInboxView = defineAsyncComponent(() => import('./views/ExceptionsInboxView.vue'));
+const GovernanceView = defineAsyncComponent(() => import('./views/GovernanceView.vue'));
+const MyAgentsView = defineAsyncComponent(() => import('./views/MyAgentsView.vue'));
 import OverviewView from './views/OverviewView.vue';
-import PortfolioView from './views/PortfolioView.vue';
+const PortfolioView = defineAsyncComponent(() => import('./views/PortfolioView.vue'));
 import SignInView from './views/SignInView.vue';
-import UsersAdminView from './views/UsersAdminView.vue';
-import WorkKanbanView from './views/WorkKanbanView.vue';
-import WorkPackagesView from './views/WorkPackagesView.vue';
-import WorkbenchView from './views/WorkbenchView.vue';
-import RequirementAnalysisView from './views/RequirementAnalysisView.vue';
-import WorkflowExecutionView from './views/WorkflowExecutionView.vue';
+const UsersAdminView = defineAsyncComponent(() => import('./views/UsersAdminView.vue'));
+const WorkKanbanView = defineAsyncComponent(() => import('./views/WorkKanbanView.vue'));
+const WorkPackagesView = defineAsyncComponent(() => import('./views/WorkPackagesView.vue'));
+const WorkbenchView = defineAsyncComponent(() => import('./views/WorkbenchView.vue'));
+const RequirementAnalysisView = defineAsyncComponent(() => import('./views/RequirementAnalysisView.vue'));
+const WorkflowExecutionView = defineAsyncComponent(() => import('./views/WorkflowExecutionView.vue'));
 
-const mobileNavOpen = ref(false);
+const shortcutLabel = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
+const launcher = ref<HTMLDialogElement>();
+const query = ref('');
+const cursor = ref(0);
+const matches = computed(() => {
+  const pages = navGroups.value.flatMap(group => group.items.map(item => ({
+    label: item.label, icon: item.icon, group: group.label, go: () => handleNav(item.id),
+  })));
+  const projects = appState.projects.map(project => ({
+    label: project.name, icon: 'folder', group: '项目', go: () => selectProject(project.id),
+  }));
+  const term = query.value.trim().toLowerCase();
+  const tasks = appState.tasks.map(task => ({
+    label: task.title, icon: 'task_alt', group: '任务', go: () => { appState.activeTaskId = task.id; },
+  }));
+  return [...pages, ...projects, ...tasks].filter(item => item.label.toLowerCase().includes(term));
+});
+function openLauncher() {
+  if (!appState.me || document.querySelector('[aria-modal="true"]')) return;
+  query.value = '';
+  cursor.value = 0;
+  profileMenuOpen.value = false;
+  launcher.value?.showModal();
+  nextTick(() => launcher.value?.querySelector('input')?.focus());
+}
+function moveCursor(delta: number) {
+  const count = matches.value.length;
+  if (!count) return;
+  cursor.value = (cursor.value + delta + count) % count;
+  nextTick(() => launcher.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({block:'nearest'}));
+}
+function choose(index: number) {
+  const item = matches.value[index];
+  if (!item) return;
+  launcher.value?.close();
+  item.go();
+}
+function shortcut(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    profileMenuOpen.value = false;
+    moreOpen.value = false;
+  }
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && appState.me) {
+    event.preventDefault();
+    if (launcher.value?.open) launcher.value.close();
+    else openLauncher();
+  }
+}
+onMounted(() => window.addEventListener('keydown', shortcut));
+onUnmounted(() => window.removeEventListener('keydown', shortcut));
+watch(() => appState.activePage, () => window.scrollTo(0,0));
+
+
 const profileMenuOpen = ref(false);
+const moreOpen = ref(false);
+const shortNames: Partial<Record<NavPageId,string>> = {
+  overview:'总览', work:'看板', 'requirement-analysis':'需求', packages:'工作包',
+};
 const refreshing = ref(false);
 
 interface NavGroup {
@@ -86,12 +143,21 @@ const navGroups = computed<NavGroup[]>(() => {
   return groups;
 });
 
-const activePageLabel = computed(() => {
-  for (const g of navGroups.value) {
-    const found = g.items.find((x) => x.id === appState.activePage);
-    if (found) return found.label;
-  }
-  return '控制台';
+const destinations = [
+  {id:'workbench', label:'工作台', icon:'space_dashboard'},
+  {id:'overview', label:'项目', icon:'folder_open'},
+  {id:'agents', label:'Agent', icon:'auto_awesome'},
+  {id:'exceptions', label:'收件箱', icon:'inbox'},
+] as const;
+const sections: Partial<Record<NavPageId, NavPageId[]>> = {
+  overview: ['overview','work','requirement-analysis','packages','dependencies','workflow-executions','governance','portfolio'],
+  agents: ['agents','collaboration'],
+};
+const section = computed(() => destinations.find(d =>
+  d.id === appState.activePage || sections[d.id]?.includes(appState.activePage))?.id);
+const subnav = computed(() => {
+  const pages = navGroups.value.flatMap(g => g.items);
+  return (section.value && sections[section.value] || []).flatMap(id => pages.filter(item => item.id === id));
 });
 
 const searchPlaceholder = computed(() => {
@@ -114,8 +180,9 @@ const searchPlaceholder = computed(() => {
 });
 
 function handleNav(id: NavPageId) {
+  moreOpen.value = false;
   navigateTo(id);
-  mobileNavOpen.value = false;
+  profileMenuOpen.value = false;
 }
 
 async function handleRefresh() {
@@ -142,152 +209,26 @@ async function handleRefresh() {
   <SignInView v-else-if="!appState.me" />
 
   <!-- Authenticated Control Plane Shell -->
-  <div v-else class="min-h-screen flex bg-light-surface text-light-on-surface">
-    <!-- Desktop Sidebar (232px) -->
-    <aside class="hidden lg:flex lg:w-[232px] lg:flex-col lg:fixed lg:inset-y-0 bg-light-surface-container-lowest border-r border-light-outline-variant z-30">
-      <div class="h-14 px-4 border-b border-light-outline-variant flex items-center justify-between shrink-0">
-        <div class="flex items-center gap-2.5">
-          <img src="/logo/daep-mark.svg" alt="DAEP" class="w-7 h-7 object-contain shrink-0" />
-          <div>
-            <div class="text-[14px] font-semibold tracking-tight leading-none">DAEP</div>
-            <div class="text-[11px] text-light-on-surface-variant font-mono mt-0.5">Control Plane v2</div>
-          </div>
-        </div>
-      </div>
-
-      <nav class="flex-1 overflow-y-auto px-3 py-4 space-y-5" aria-label="主导航">
-        <div v-for="group in navGroups" :key="group.label" class="space-y-1">
-          <p class="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-light-outline">
-            {{ group.label }}
-          </p>
-          <button
-            v-for="item in group.items"
-            :key="item.id"
-            type="button"
-            class="w-full flex items-center justify-between gap-2 px-2.5 h-9 rounded text-[13px] font-medium transition-colors"
-            :class="
-              appState.activePage === item.id
-                ? 'bg-light-on-primary-container text-light-primary font-semibold'
-                : 'text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface'
-            "
-            @click="handleNav(item.id)"
-          >
-            <span class="flex items-center gap-2.5 min-w-0">
-              <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">{{ item.icon }}</span>
-              <span class="truncate">{{ item.label }}</span>
-            </span>
-            <span
-              v-if="item.badge"
-              class="px-1.5 py-0.5 rounded-sm bg-light-error-container text-light-on-error-container text-[10px] font-mono tabular-nums"
-            >
-              {{ item.badge }}
-            </span>
+  <div v-else class="shell min-h-screen text-light-on-surface">
+    <div class="workspace">
+      <header class="mast">
+        <div class="mast-inner">
+          <button class="brand" aria-label="DAEP 主页" @click="handleNav('workbench')">
+            <img src="/logo/daep-mark.svg" alt="" width="31" height="31" />DAEP
           </button>
-        </div>
-      </nav>
-
-      <!-- Bottom Agent Ownership Summary Card -->
-      <div class="p-3 border-t border-light-outline-variant bg-light-surface-container-low/40 shrink-0">
-        <button
-          type="button"
-          class="w-full text-left p-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-surface-container-low transition-colors space-y-2"
-          @click="handleNav('agents')"
-        >
-          <div class="flex items-center justify-between gap-2">
-            <span class="inline-flex items-center gap-1.5 text-[12px] font-semibold text-light-on-surface">
-              <span class="material-symbols-outlined text-[15px] text-light-primary" aria-hidden="true">smart_toy</span>
-              <span>Agent 资产</span>
-            </span>
-            <span class="text-[11px] text-light-on-surface-variant truncate max-w-[100px]">{{ roleDisplayLabel }}</span>
-          </div>
-          <div class="flex items-center justify-between text-[11px] text-light-on-surface-variant font-mono tabular-nums">
-            <span>名下: {{ appState.myAgents.length }}</span>
-            <span>授权: {{ appState.myTaskGrants.filter((g) => g.status === 'AUTHORIZED' || g.status === 'ACCEPTED').length }}</span>
-          </div>
-        </button>
-      </div>
-    </aside>
-
-    <!-- Mobile Drawer -->
-    <div v-if="mobileNavOpen" class="fixed inset-0 z-40 lg:hidden flex">
-      <div class="fixed inset-0 bg-light-on-surface/45" @click="mobileNavOpen = false" />
-      <aside class="relative w-[240px] max-w-[80vw] bg-light-surface-container-lowest border-r border-light-outline-variant flex flex-col z-10">
-        <div class="h-14 px-4 border-b border-light-outline-variant flex items-center justify-between">
-          <div class="flex items-center gap-2.5">
-            <img src="/logo/daep-mark.svg" alt="DAEP" class="w-7 h-7 object-contain shrink-0" />
-            <span class="font-semibold text-[14px]">DAEP Control Plane</span>
-          </div>
-          <button type="button" aria-label="关闭菜单" class="p-1" @click="mobileNavOpen = false">
-            <span class="material-symbols-outlined text-[20px]">close</span>
-          </button>
-        </div>
-        <nav class="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-          <div v-for="group in navGroups" :key="group.label" class="space-y-1">
-            <p class="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-light-outline">
-              {{ group.label }}
-            </p>
-            <button
-              v-for="item in group.items"
-              :key="item.id"
-              type="button"
-              class="w-full flex items-center justify-between gap-2 px-2.5 h-9 rounded text-[13px] font-medium"
-              :class="appState.activePage === item.id ? 'bg-light-on-primary-container text-light-primary' : 'text-light-on-surface-variant'"
-              @click="handleNav(item.id)"
-            >
-              <span class="flex items-center gap-2.5">
-                <span class="material-symbols-outlined text-[18px]">{{ item.icon }}</span>
-                <span>{{ item.label }}</span>
-              </span>
-              <span v-if="item.badge" class="px-1.5 py-0.5 rounded-sm bg-light-error-container text-light-on-error-container text-[10px] font-mono">
-                {{ item.badge }}
-              </span>
+          <nav class="primary-nav" aria-label="主导航">
+            <button v-for="dest in destinations" :key="dest.id" :aria-label="dest.label"
+              :aria-current="section === dest.id ? 'page' : undefined"
+              @click="handleNav(dest.id === 'overview' && !appState.selectedProjectId ? 'portfolio' : dest.id)">
+              <span class="material-symbols-outlined" aria-hidden="true">{{dest.icon}}</span>{{dest.label}}
+              <b v-if="dest.id === 'exceptions' && appState.unreadCount">{{appState.unreadCount}}</b>
             </button>
-          </div>
-        </nav>
-
-        <!-- Bottom Agent Ownership Summary Card (Mobile) -->
-        <div class="p-3 border-t border-light-outline-variant bg-light-surface-container-low/40 shrink-0">
-          <button
-            type="button"
-            class="w-full text-left p-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-surface-container-low transition-colors space-y-2"
-            @click="handleNav('agents')"
-          >
-            <div class="flex items-center justify-between gap-2">
-              <span class="inline-flex items-center gap-1.5 text-[12px] font-semibold text-light-on-surface">
-                <span class="material-symbols-outlined text-[15px] text-light-primary" aria-hidden="true">smart_toy</span>
-                <span>Agent 资产</span>
-              </span>
-              <span class="text-[11px] text-light-on-surface-variant truncate max-w-[100px]">{{ roleDisplayLabel }}</span>
-            </div>
-            <div class="flex items-center justify-between text-[11px] text-light-on-surface-variant font-mono tabular-nums">
-              <span>名下: {{ appState.myAgents.length }}</span>
-              <span>授权: {{ appState.myTaskGrants.filter((g) => g.status === 'AUTHORIZED' || g.status === 'ACCEPTED').length }}</span>
-            </div>
-          </button>
-        </div>
-      </aside>
-    </div>
-
-    <!-- Main Content Area -->
-    <div class="flex-1 lg:pl-[232px] flex flex-col min-w-0">
-      <!-- Top Bar (56px) -->
-      <header class="sticky top-0 z-20 h-14 bg-light-surface-container-lowest border-b border-light-outline-variant px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-3">
-        <div class="flex items-center gap-2 sm:gap-3 min-w-0">
-          <button
-            type="button"
-            aria-label="打开导航菜单"
-            class="lg:hidden inline-flex items-center justify-center w-9 h-9 rounded border border-light-outline-variant shrink-0"
-            @click="mobileNavOpen = true"
-          >
-            <span class="material-symbols-outlined text-[20px]">menu</span>
-          </button>
-
-          <!-- Project Switcher -->
-          <div class="flex items-center gap-2 min-w-0">
+          </nav>
+          <div class="mast-tools">
+            <label class="project-picker">
             <select
               :value="appState.selectedProjectId"
               aria-label="切换当前项目"
-              class="h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-low/60 text-[13px] font-medium max-w-[120px] sm:max-w-[200px] md:max-w-[260px] truncate"
               @change="selectProject(($event.target as HTMLSelectElement).value)"
             >
               <option v-if="!appState.projects.length" value="">暂无项目</option>
@@ -295,73 +236,22 @@ async function handleRefresh() {
                 {{ p.name }}{{ p.status === 'CLOSED' ? ' (已关闭)' : '' }}
               </option>
             </select>
-            <span class="hidden md:inline text-light-outline-variant">/</span>
-            <span class="hidden md:inline text-[13px] text-light-on-surface-variant truncate">{{ activePageLabel }}</span>
-          </div>
-        </div>
-
-        <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
-          <div class="relative flex-1 min-w-[110px] max-w-[170px] sm:max-w-none sm:flex-initial">
-            <span class="material-symbols-outlined text-[16px] text-light-outline absolute left-2.5 top-2 pointer-events-none" aria-hidden="true">search</span>
-            <input
-              v-model="appState.searchQuery"
-              type="text"
-              :placeholder="searchPlaceholder"
-              aria-label="全局搜索过滤"
-              class="h-8 pl-8 pr-7 rounded border border-light-outline-variant bg-light-surface-container-low/50 text-[12px] w-full sm:w-48 md:w-52 md:focus:w-64 transition-all focus:outline-none focus:border-light-primary"
-            />
-            <button
-              v-if="appState.searchQuery"
-              type="button"
-              aria-label="清空搜索"
-              class="absolute right-1.5 top-1.5 w-5 h-5 rounded flex items-center justify-center text-light-outline hover:text-light-on-surface"
-              @click="appState.searchQuery = ''"
-            >
-              <span class="material-symbols-outlined text-[14px]">close</span>
+              <span class="material-symbols-outlined" aria-hidden="true">unfold_more</span>
+            </label>
+            <button aria-label="快速前往" class="jump" @click="openLauncher">
+              <span class="material-symbols-outlined" aria-hidden="true">search</span><kbd>{{shortcutLabel}}</kbd>
             </button>
-          </div>
-
-          <button
-            type="button"
-            aria-label="刷新当前视图数据"
-            :disabled="refreshing"
-            class="inline-flex items-center justify-center w-8 h-8 rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-low disabled:opacity-60 shrink-0"
-            @click="handleRefresh"
-          >
-            <span class="material-symbols-outlined text-[17px]" :class="refreshing ? 'animate-spin' : ''">refresh</span>
-          </button>
-
-          <button
-            type="button"
-            aria-label="打开消息收件箱"
-            class="relative inline-flex items-center justify-center w-8 h-8 rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-low shrink-0"
-            @click="navigateTo('exceptions')"
-          >
-            <span class="material-symbols-outlined text-[17px]">mail</span>
-            <span
-              v-if="appState.unreadCount > 0"
-              class="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-sm bg-light-error text-light-on-error text-[10px] font-mono leading-4 text-center"
-            >
-              {{ appState.unreadCount }}
-            </span>
-          </button>
-
-          <div class="relative shrink-0">
-            <button
-              type="button"
-              class="h-8 pl-1.5 pr-2 sm:pr-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] font-medium flex items-center gap-1.5 sm:gap-2 hover:bg-light-surface-container-low"
-              @click="profileMenuOpen = !profileMenuOpen"
-            >
-              <span class="w-5 h-5 rounded bg-light-secondary-container text-light-on-secondary-container flex items-center justify-center text-[11px] font-semibold shrink-0">
+            <button aria-label="刷新当前视图数据" class="sync" :disabled="refreshing" @click="handleRefresh">
+              <span class="material-symbols-outlined" :class="{'animate-spin': refreshing}">refresh</span>
+            </button>
+            <div v-if="profileMenuOpen" class="fixed inset-0 z-30" @click="profileMenuOpen = false" />
+            <div class="relative shrink-0">
+              <button class="portrait" :aria-expanded="profileMenuOpen" :aria-label="appState.me.name" @click="profileMenuOpen = !profileMenuOpen">
                 {{ appState.me.name.slice(0, 1).toUpperCase() }}
-              </span>
-              <span class="hidden sm:inline max-w-[96px] truncate">{{ appState.me.name }}</span>
-              <span class="material-symbols-outlined text-[15px] text-light-on-surface-variant">expand_more</span>
-            </button>
+              </button>
             <div
               v-if="profileMenuOpen"
               class="absolute right-0 mt-1.5 w-52 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest py-1 z-40"
-              @mouseleave="profileMenuOpen = false"
             >
               <div class="px-3 py-2 border-b border-light-outline-variant">
                 <p class="text-[13px] font-semibold text-light-on-surface truncate">{{ appState.me.name }}</p>
@@ -369,6 +259,9 @@ async function handleRefresh() {
                   {{ roleDisplayLabel }}<span v-if="appState.me.username" class="font-mono"> · @{{ appState.me.username }}</span>
                 </p>
               </div>
+              <button v-if="isAdmin" class="w-full text-left px-3 py-2 text-[13px] hover:bg-light-surface-container-low flex items-center gap-2" @click="handleNav('users')">
+                <span class="material-symbols-outlined" aria-hidden="true">manage_accounts</span>用户与租户
+              </button>
               <button
                 type="button"
                 class="w-full text-left px-3 py-2 text-[12px] hover:bg-light-surface-container-low flex items-center gap-2"
@@ -388,10 +281,32 @@ async function handleRefresh() {
             </div>
           </div>
         </div>
-      </header>
 
+        </div>
+      </header>
+      <div v-if="appState.activePage !== 'workbench'" class="subbar">
+        <nav aria-label="当前区域">
+          <button v-for="item in subnav.slice(0,4)" :key="item.id" :title="item.label" :aria-label="item.label"
+            :aria-current="appState.activePage === item.id ? 'page' : undefined"
+            @click="handleNav(item.id)">{{shortNames[item.id] || item.label}}</button>
+          <template v-if="subnav.length>4">
+            <button :aria-expanded="moreOpen" class="more-link" @click="moreOpen=!moreOpen">
+              {{subnav.slice(4).find(item=>item.id === appState.activePage)?.label || '更多'}}
+              <span class="material-symbols-outlined" aria-hidden="true">expand_more</span>
+            </button>
+            <div v-if="moreOpen" class="fixed inset-0 z-30" @click="moreOpen=false" />
+            <div v-if="moreOpen" class="more-list">
+              <button v-for="item in subnav.slice(4)" :key="item.id" :aria-label="item.label"
+                :aria-current="appState.activePage === item.id ? 'page' : undefined" @click="handleNav(item.id)">
+                <span class="material-symbols-outlined" aria-hidden="true">{{item.icon}}</span>{{item.label}}
+              </button>
+            </div>
+          </template>
+        </nav>
+        <input type="search" aria-label="全局搜索过滤" v-model="appState.searchQuery" :placeholder="searchPlaceholder" />
+      </div>
       <!-- Workspace Canvas -->
-      <main class="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
+      <main class="canvas flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
         <OverviewView v-if="appState.activePage === 'overview'" />
         <PortfolioView v-else-if="appState.activePage === 'portfolio'" />
         <WorkbenchView v-else-if="appState.activePage === 'workbench'" />
@@ -408,6 +323,24 @@ async function handleRefresh() {
       </main>
     </div>
 
+    <dialog ref="launcher" class="finder" aria-label="快速前往" @click.self="launcher?.close()">
+      <div @keydown.down.prevent="moveCursor(1)" @keydown.up.prevent="moveCursor(-1)">
+        <div class="find-line">
+          <span class="material-symbols-outlined">search</span>
+          <input v-model="query" autofocus role="combobox" aria-controls="locations" aria-expanded="true"
+            :aria-activedescendant="matches.length ? 'location-'+cursor : undefined" aria-label="搜索任务、页面或项目"
+            placeholder="搜索任务、页面或项目" @input="cursor=0" @keydown.enter.prevent="!$event.isComposing && choose(cursor)" />
+          <button @click="launcher?.close()">取消</button>
+        </div>
+        <div id="locations" role="listbox">
+          <button v-for="(item,i) in matches" :id="'location-'+i" :key="i" role="option"
+            :aria-selected="cursor===i" tabindex="-1" @click="choose(i)">
+            <span class="material-symbols-outlined">{{item.icon}}</span>{{item.label}}<small>{{item.group}}</small>
+          </button>
+          <p v-if="!matches.length" class="p-6 text-center">没有匹配的任务、页面或项目</p>
+        </div>
+      </div>
+    </dialog>
     <!-- All Modals -->
     <TaskDetailModal />
     <RequirementAcceptanceModal />

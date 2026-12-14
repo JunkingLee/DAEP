@@ -13,7 +13,8 @@ TASK_CRUD = (ROOT / "app" / "api" / "tasks" / "crud.py").read_text(encoding="utf
 def test_dashboard_exposes_project_metrics_and_task_workbench():
     for marker in ("totalTasks", "doneTasks", "reviewTasks", "blockedTasks", "activeTasks", "appState.tasks"):
         assert marker in OVERVIEW
-    assert "focusTasks" in WORKBENCH
+    assert "/api/v1/me/workbench" in WORKBENCH
+    assert "appState.activeTaskId = item.id" in WORKBENCH
     assert "appState.tasks" in WORKBENCH
 
 

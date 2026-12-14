@@ -1,8 +1,9 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": ["vite/client", "node"],
     "outDir": "dist",
     "rootDir": ".",
     "strict": true,
@@ -11,5 +12,5 @@
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true
   },
-  "include": ["server.ts", "src/**/*.ts"]
+  "include": ["src/main.ts", "src/**/*.d.ts", "vite.config.ts"]
 }

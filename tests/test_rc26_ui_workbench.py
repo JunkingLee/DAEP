@@ -9,15 +9,14 @@ GOVERNANCE = (ROOT / "web2.0" / "src" / "views" / "GovernanceView.vue").read_tex
 def test_role_workbench_is_mounted_in_the_web2_shell():
     assert "id: 'workbench'" in APP
     assert "<WorkbenchView" in APP
-    assert "selectedRoleView" in WORKBENCH
-    assert "effectiveRole" in WORKBENCH
+    assert "/api/v1/me/workbench" in WORKBENCH
+    assert "selectedRoleView" not in WORKBENCH
 
 
-def test_workbench_switches_between_project_roles():
-    for role in ("manager", "product", "developer", "tester", "reviewer"):
-        assert f"'{role}'" in WORKBENCH
-    assert "roleLensLabel" in WORKBENCH
-    assert "currentProjectRole" in WORKBENCH
+def test_workbench_opens_tasks_and_results_in_place():
+    assert "appState.activeTaskId = item.id" in WORKBENCH
+    assert "appState.taskFocus = 'results'" in WORKBENCH
+    assert "canCreateWorkItems" in WORKBENCH
 
 
 def test_workbench_shows_personal_agent_and_collaboration_context():

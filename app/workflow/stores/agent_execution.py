@@ -197,7 +197,11 @@ def claim_execution_leases(c, *, worker_id: str, limit: int, lease_seconds: int,
              AND worker_id IS NULL AND lease_token IS NULL AND lease_expires_at IS NULL
              AND (available_at IS NULL OR available_at<=?)
              AND (lease_expires_at IS NULL OR lease_expires_at<=?)
-             AND dispatch_paused_at IS NULL"""
+             AND dispatch_paused_at IS NULL
+             AND (step_instance_id IS NULL OR EXISTS (
+                 SELECT 1 FROM workflow_step_instances s JOIN workflow_runs r ON r.id=s.workflow_run_id
+                 WHERE s.id=workflow_agent_executions.step_instance_id AND s.status IN ('READY','RUNNING')
+                   AND r.status='ACTIVE'))"""
     claim_args = [timestamp, timestamp]
     if tenant_id is not None:
         claim_sql += " AND tenant_id=?"
@@ -308,13 +312,26 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
         raise ValueError("unsupported Worker outcome")
     artifacts = artifacts or []
     owner = c.execute(
-        """SELECT project_id,task_id FROM workflow_agent_executions
+        """SELECT project_id,task_id,step_instance_id FROM workflow_agent_executions
            WHERE tenant_id=? AND id=? AND status='PLANNED' AND worker_outcome IS NULL
              AND worker_id=? AND lease_token=? AND lease_expires_at>?""",
         (tenant_id, execution_id, worker_id, lease_token, timestamp),
     ).fetchone()
     if not owner:
         return None
+    if owner["step_instance_id"]:
+        step = c.execute("""SELECT s.status,s.step_definition_snapshot_json,r.status AS run_status
+            FROM workflow_step_instances s JOIN workflow_runs r ON r.id=s.workflow_run_id
+            WHERE s.id=? AND s.tenant_id=? FOR UPDATE OF s""",
+            (owner["step_instance_id"], tenant_id)).fetchone()
+        if not step or step["status"] != "RUNNING" or step["run_status"] != "ACTIVE":
+            return None
+        config = json.loads(step["step_definition_snapshot_json"]).get("node_config") or {}
+        if outcome == "SUCCEEDED":
+            provided = {(a["artifact_key"], a["artifact_type"]) for a in artifacts}
+            for output in config.get("outputs", []):
+                if output.get("required") and (output["name"], output["artifact_type"]) not in provided:
+                    raise ValueError("Missing required output: " + output["name"])
     safe_result = {"summary": summary, "artifact_count": len(artifacts)}
     encoded = json.dumps(safe_result, sort_keys=True, separators=(",", ":"))
     failure_code = "WORKER_REPORTED_FAILURE" if outcome == "FAILED" else None
@@ -347,6 +364,12 @@ def report_execution_result(c, *, tenant_id: str, execution_id: str,
              artifact.get("commit_sha"),
              json.dumps(artifact.get("metadata") or {}, sort_keys=True, separators=(",", ":")),
              timestamp),
+        )
+        from app.workflow.runtime.service import create_artifact_revision
+        create_artifact_revision(
+            c, tenant_id=tenant_id, artifact_id=artifact_id, execution_id=execution_id,
+            step_instance_id=owner["step_instance_id"], uri=artifact["uri"],
+            commit_sha=artifact.get("commit_sha"), metadata=artifact.get("metadata") or {}, timestamp=timestamp,
         )
         _worker_event(
             c, execution_id, tenant_id, worker_id,
@@ -766,6 +789,8 @@ def create_or_get_orchestrated_execution(
         (tenant_id, workflow_run_id, stage_key),
     ).fetchone()
     step_instance_id = active_step["id"] if active_step else None
+    if step_instance_id:
+        idempotency_key = f"orchestrator:{workflow_run_id}:{step_instance_id}"
     plan_id = "wfaexec_" + uuid.uuid4().hex
     cursor = c.execute(
         """INSERT INTO workflow_agent_executions

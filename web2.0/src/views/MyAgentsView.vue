@@ -32,7 +32,7 @@ async function rotateToken(agentId: string) {
   <div class="flex flex-col gap-6">
     <header class="flex flex-col md:flex-row md:items-end justify-between gap-4">
       <div class="flex flex-col gap-1">
-        <h1 class="text-[24px] leading-[32px] font-semibold text-light-on-surface">我的 Agent 与 MCP 凭证</h1>
+        <h1 class="text-[24px] leading-[32px] font-semibold text-light-on-surface">我的 Agent</h1>
       </div>
       <div class="flex flex-wrap items-center gap-2.5 shrink-0">
         <button
@@ -47,11 +47,12 @@ async function rotateToken(agentId: string) {
           class="px-3.5 py-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px] font-medium text-light-on-surface hover:bg-light-surface-container-low whitespace-nowrap"
           @click="appState.modals.collabGrantAudit = true"
         >
-          授权审计日志
+          授权日志
         </button>
         <button
           type="button"
           class="px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+          v-if="appState.myAgents.length"
           @click="appState.modals.createAgent = true"
         >
           <span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
@@ -60,15 +61,14 @@ async function rotateToken(agentId: string) {
       </div>
     </header>
 
-    <!-- MCP Onboarding Guide -->
-    <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-3">
-      <h2 class="text-[14px] font-semibold text-light-on-surface">本机接入</h2>
+    <details class="setup-guide">
+      <summary>如何接入本机 Agent</summary>
       <ol class="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12px] text-light-on-surface-variant">
         <li class="flex items-center gap-2"><span class="flex size-6 shrink-0 items-center justify-center rounded-full bg-light-primary-container text-light-primary font-semibold">1</span>创建 Agent，保存一次性 Token</li>
         <li class="flex items-center gap-2"><span class="flex size-6 shrink-0 items-center justify-center rounded-full bg-light-primary-container text-light-primary font-semibold">2</span>复制 MCP 配置并设置本机 Adapter 路径</li>
         <li class="flex items-center gap-2"><span class="size-6 shrink-0 flex items-center justify-center rounded-full bg-light-primary-container text-light-primary font-semibold">3</span>申请接入项目，等待负责人批准</li>
       </ol>
-    </section>
+    </details>
 
     <!-- Empty State -->
     <div

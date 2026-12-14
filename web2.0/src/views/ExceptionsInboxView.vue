@@ -13,14 +13,30 @@ import {
   loadInbox,
   loadNotificationPreferences,
   refreshCurrentProject,
+  selectProject,
   showToast,
 } from '../store/appStore';
 
 type TabKey = 'exceptions' | 'inbox' | 'delivery' | 'preferences';
-const activeTab = ref<TabKey>('exceptions');
+const activeTab = ref<TabKey>('inbox');
 const scanning = ref(false);
 const savingPrefs = ref(false);
 const busyId = ref('');
+
+async function openMessageTask(id: string) {
+  try {
+    if (!appState.tasks.some(task => task.id === id)) {
+      const seq = appState.projectSelectionSeq;
+      const { project_id } = await api<{project_id:string}>('/api/v1/tasks/'+id+'/workspace');
+      if (seq !== appState.projectSelectionSeq || appState.activePage !== 'exceptions') return;
+      if (project_id !== appState.selectedProjectId) await selectProject(project_id);
+      if (appState.selectedProjectId !== project_id || appState.activePage !== 'exceptions') return;
+    }
+    appState.activeTaskId = id;
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '无法打开关联任务','error');
+  }
+}
 
 const prefForm = reactive({
   collaboration_grant_events: true,
@@ -268,14 +284,12 @@ function formatPayload(payload: unknown): string {
 <template>
   <div class="space-y-6">
     <!-- Top Header + Actions -->
-    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div class="flex items-center justify-between gap-4">
       <div>
         <h1 class="text-[20px] leading-[28px] font-semibold tracking-tight text-light-on-surface">
-          异常协调与通知收件箱
+          收件箱
         </h1>
-        <p class="text-[13px] text-light-on-surface-variant mt-0.5">
-          集中处理项目异常 Work Package、待认领任务、协作通知以及个人到期提醒偏好
-        </p>
+
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <button
@@ -284,26 +298,13 @@ function formatPayload(payload: unknown): string {
           @click="appState.modals.sendMessage = true"
         >
           <span class="material-symbols-outlined text-[16px]" aria-hidden="true">send</span>
-          <span>发送协作消息</span>
+          <span>写消息</span>
         </button>
       </div>
     </div>
 
     <!-- Tab Bar -->
-    <div class="flex flex-wrap items-center gap-1 border-b border-light-outline-variant pb-px">
-      <button
-        type="button"
-        class="inline-flex items-center gap-1.5 px-4 py-2.5 text-[13px] font-medium border-b-2 transition-colors"
-        :class="
-          activeTab === 'exceptions'
-            ? 'border-light-primary text-light-primary'
-            : 'border-transparent text-light-on-surface-variant hover:text-light-on-surface'
-        "
-        @click="activeTab = 'exceptions'"
-      >
-        <span class="material-symbols-outlined text-[16px]" aria-hidden="true">warning</span>
-        <span>异常协调中心</span>
-      </button>
+    <div class="mail-tabs">
       <button
         type="button"
         class="inline-flex items-center gap-1.5 px-4 py-2.5 text-[13px] font-medium border-b-2 transition-colors"
@@ -315,13 +316,26 @@ function formatPayload(payload: unknown): string {
         @click="activeTab = 'inbox'"
       >
         <span class="material-symbols-outlined text-[16px]" aria-hidden="true">inbox</span>
-        <span>消息收件箱</span>
+        <span>消息</span>
         <span
           v-if="appState.unreadCount > 0"
           class="px-1.5 py-0.5 rounded-sm bg-light-error-container text-light-on-error-container text-[11px] font-mono tabular-nums"
         >
           {{ appState.unreadCount }}
         </span>
+      </button>
+      <button
+        type="button"
+        class="inline-flex items-center gap-1.5 px-4 py-2.5 text-[13px] font-medium border-b-2 transition-colors"
+        :class="
+          activeTab === 'exceptions'
+            ? 'border-light-primary text-light-primary'
+            : 'border-transparent text-light-on-surface-variant hover:text-light-on-surface'
+        "
+        @click="activeTab = 'exceptions'"
+      >
+        <span class="material-symbols-outlined text-[16px]" aria-hidden="true">warning</span>
+        <span>异常</span>
       </button>
       <button
         type="button"
@@ -334,7 +348,7 @@ function formatPayload(payload: unknown): string {
         @click="activeTab = 'delivery'"
       >
         <span class="material-symbols-outlined text-[16px]" aria-hidden="true">outbox</span>
-        <span>投递与审计</span>
+        <span>投递</span>
       </button>
       <button
         type="button"
@@ -347,7 +361,7 @@ function formatPayload(payload: unknown): string {
         @click="activeTab = 'preferences'"
       >
         <span class="material-symbols-outlined text-[16px]" aria-hidden="true">tune</span>
-        <span>通知偏好与 SLA 策略</span>
+        <span>偏好</span>
       </button>
     </div>
 
@@ -634,7 +648,8 @@ function formatPayload(payload: unknown): string {
         v-if="!filteredNotifications.length"
         class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-8 text-center text-[13px] text-light-on-surface-variant"
       >
-        {{ qText ? '无匹配的通知消息。' : '当前筛选状态下暂无通知消息。' }}
+        <span class="material-symbols-outlined block text-light-primary mb-3" style="font-size:36px" aria-hidden="true">drafts</span>
+        <p>{{ qText ? '没有匹配的消息' : appState.inboxFilter === 'PENDING' ? '所有消息都已读完' : '这里暂时没有消息' }}</p>
       </div>
 
       <div v-else class="space-y-3">
@@ -661,10 +676,10 @@ function formatPayload(payload: unknown): string {
               <button
                 type="button"
                 class="inline-flex items-center gap-1 text-[12px] text-light-primary hover:underline font-mono"
-                @click="appState.activeTaskId = msg.task_id"
+                @click="openMessageTask(msg.task_id)"
               >
                 <span class="material-symbols-outlined text-[14px]" aria-hidden="true">open_in_new</span>
-                <span>查看关联任务 {{ msg.task_id }}</span>
+                <span>查看关联任务</span>
               </button>
             </div>
           </div>

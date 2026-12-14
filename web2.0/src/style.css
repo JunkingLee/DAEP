@@ -2,7 +2,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --color-success: #15803D;
+  --color-success: #157B48;
   --color-on-success: #FFFFFF;
   --color-success-container: #DCFCE7;
   --color-on-success-container: #166534;
@@ -12,12 +12,12 @@
   --color-warning-container: #FEF3C7;
   --color-on-warning-container: #92400E;
 
-  --color-light-primary: #2563EB;
+  --color-light-primary: #006BD6;
   --color-light-on-primary: #FFFFFF;
-  --color-light-primary-container: #1D4ED8;
-  --color-light-on-primary-container: #EFF6FF;
+  --color-light-primary-container: #005BBF;
+  --color-light-on-primary-container: #E3EFFF;
 
-  --color-light-secondary: #7C3AED;
+  --color-light-secondary: #6556CB;
   --color-light-on-secondary: #FFFFFF;
   --color-light-secondary-container: #F3E8FF;
   --color-light-on-secondary-container: #6B21A8;
@@ -32,37 +32,37 @@
   --color-light-error-container: #FFE4E6;
   --color-light-on-error-container: #BE123C;
 
-  --color-light-background: #F8FAFC;
-  --color-light-on-background: #1E293B;
-  --color-light-surface: #F8FAFC;
-  --color-light-surface-dim: #E2E8F0;
+  --color-light-background: #F6F6F8;
+  --color-light-on-background: #1D1D1F;
+  --color-light-surface: #F6F6F8;
+  --color-light-surface-dim: #E5E5EA;
   --color-light-surface-bright: #FFFFFF;
   --color-light-surface-container-lowest: #FFFFFF;
-  --color-light-surface-container-low: #F1F5F9;
-  --color-light-surface-container: #EEF2F6;
-  --color-light-surface-container-high: #E2E8F0;
+  --color-light-surface-container-low: #F3F4F7;
+  --color-light-surface-container: #ECECF1;
+  --color-light-surface-container-high: #E5E5EA;
   --color-light-surface-container-highest: #CBD5E1;
-  --color-light-on-surface: #1E293B;
-  --color-light-surface-variant: #E2E8F0;
-  --color-light-on-surface-variant: #475569;
-  --color-light-outline: #64748B;
-  --color-light-outline-variant: #E2E8F0;
-  --color-light-inverse-surface: #1E293B;
-  --color-light-inverse-on-surface: #F8FAFC;
+  --color-light-on-surface: #1D1D1F;
+  --color-light-surface-variant: #E5E5EA;
+  --color-light-on-surface-variant: #585860;
+  --color-light-outline: #696971;
+  --color-light-outline-variant: #E5E5EA;
+  --color-light-inverse-surface: #1D1D1F;
+  --color-light-inverse-on-surface: #F6F6F8;
   --color-light-inverse-primary: #93C5FD;
 
-  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
-  --font-headline: "Plus Jakarta Sans", system-ui, sans-serif;
-  --font-title: "Plus Jakarta Sans", system-ui, sans-serif;
-  --font-body: "Plus Jakarta Sans", system-ui, sans-serif;
-  --font-label: "Plus Jakarta Sans", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-display: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-headline: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-title: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-label: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: "SFMono-Regular", ui-monospace, monospace;
 
   --radius-sm: 6px;
   --radius-DEFAULT: 8px;
   --radius-md: 10px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
+  --radius-lg: 17px;
+  --radius-xl: 20px;
 }
 
 @layer base {
@@ -93,4 +93,111 @@
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
   }
+}
+
+@font-face {
+  font-family: "Material Rounded";
+  src: url("material-symbols/material-symbols-rounded.woff2") format("woff2");
+  font-display: block;
+}
+.material-symbols-outlined {
+  font-family:"Material Rounded";
+  font-variation-settings:"FILL" 0,"wght" 380,"opsz" 24;
+  white-space:nowrap;
+  font-style:normal;
+  display:inline-block;
+  direction:ltr;
+  text-transform:none;
+  letter-spacing:normal;
+  font-feature-settings:"liga";
+  vertical-align:middle;
+}
+body { -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility }
+button, input, select, textarea { transition:background-color .16s, box-shadow .16s, opacity .16s, transform .16s }
+button:active:not(:disabled) { transform:scale(.974) }
+button:disabled { cursor:default; opacity:.53 }
+:is(button, a, input, select, textarea, summary):focus-visible { outline:3px solid #007aff65; outline-offset:2px }
+:where(input,textarea,select):not([type=checkbox],[type=radio]) { accent-color:#007aff }
+input[type=checkbox],input[type=radio] { accent-color:#007aff }
+.shell { background:#f6f6f8 }
+.launch,.find-line,.finder [role=option] {display:flex;align-items:center;gap:10px}
+.finder {margin:12vh auto;width:min(560px,92vw);border-radius:22px;background:#fffffffa;color:#242429;box-shadow:0 26px 100px #13223c38}
+.finder::backdrop,.shell [aria-modal=true] {background:#15203740;backdrop-filter:blur(9px)}
+.find-line {padding:19px 22px;border-bottom:1px solid #0001;color:#006bd6}
+.find-line input {flex:1;min-width:0;font-size:17px;color:#1d1d1f;outline:none}
+.finder [role=listbox] {padding:9px;max-height:55dvh;overflow:auto}
+.finder [role=option] {width:100%;border-radius:11px;padding:12px 14px;font-size:14px;text-align:left}
+.finder [role=option]:hover {background:#f2f3f7}
+.finder [aria-selected=true],.finder [aria-selected=true]:hover {background:#006bd6;color:white}
+.finder [aria-selected=true] small {color:white}
+body:has(dialog[open], [aria-modal=true]) { overflow:hidden }
+.canvas {padding-top:12px;min-width:0}
+.canvas h1 {font-size:clamp(24px,2.3vw,32px);font-weight:680;letter-spacing:-.04em;line-height:1.25}
+.canvas h2 {letter-spacing:-.016em}
+.canvas :is(.rounded-lg,.rounded-xl).bg-light-surface-container-lowest {border-color:#1515260b;box-shadow:0 2px 8px #24263806,0 1px 2px #17193404}
+.canvas :is(.rounded-lg,.rounded-xl):has(>table) {overflow:auto}
+.canvas table th {font-weight:550;color:#646470}
+.canvas table tbody tr:hover {background-color:#006aff05}
+.shell button.rounded,.shell :is(input,select,textarea).rounded {border-radius:10px}
+.shell button.bg-light-primary {font-weight:550;border-radius:11px}
+.shell button.bg-light-primary:hover {background:#005cbf}
+.shell [aria-modal=true]>div {border:0;border-radius:23px;box-shadow:0 22px 80px #18172c28}
+.shell [aria-modal=true] header button {border:none;border-radius:50%;background:#ededf1}
+.shell [role=status].fixed {border-radius:16px;box-shadow:0 8px 30px #12162c18}
+.project-hero {padding:12px 0}
+.project-hero .w-12 {border-radius:15px;background:linear-gradient(140deg,#5ab8ff,#006bd6 63%,#305dc9);box-shadow:inset 0 1px 2px #fffa,0 4px 10px #176ed424}
+.metrics>div {position:relative;overflow:hidden}
+.metrics>div span:nth-child(2) {font-size:32px;letter-spacing:-.045em}
+.metrics>div:nth-child(2) span:nth-child(2) {color:#006bd6}
+.switcher {display:flex;align-self:flex-start;gap:2px;background:#e8e8ed;padding:4px;border-radius:13px}
+.switcher button {border-radius:10px;font-size:13px;color:#525259;padding:7px 17px}
+.switcher [aria-pressed=true] {background:white;color:#151517;box-shadow:0 1px 5px #1112;font-weight:600}
+.welcome {min-height:100dvh;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at 30% 16%,#d5e9ff,transparent 52%),radial-gradient(ellipse at 78% 79%,#e2e0ff,transparent 57%),#fafbff}
+.welcome section {width:min(405px,100%);padding:42px 36px;border-radius:30px;background:#ffffffdb;box-shadow:0 22px 80px #18366312,inset 0 1px 1px white}
+.welcome img {margin:0 auto 18px}
+.welcome h1 {font-size:29px;letter-spacing:-1px;text-align:center;font-weight:680}
+.welcome p {text-align:center;color:#686871;font-size:14px;margin:6px 0 28px}
+.welcome input,.welcome button[type=submit] {border-radius:13px;min-height:46px}
+.welcome button[type=submit] .material-symbols-outlined {display:none}
+@media(min-width:1024px){
+  .canvas {padding-inline:clamp(24px,3vw,54px);padding-bottom:48px}
+}
+@media(max-width:640px){
+  .canvas {padding:10px 14px 32px;overflow-wrap:anywhere}
+  .metrics {gap:10px}
+  .metrics>div {padding:15px}
+  .metrics>div span:nth-child(2) {font-size:25px}
+  .switcher {align-self:stretch}
+  .switcher button {flex:1;padding:8px 3px}
+  .shell [aria-modal=true] {align-items:end;padding:0}
+  .shell [aria-modal=true]>div {border-radius:22px 22px 0 0;max-height:94dvh;padding-bottom:env(safe-area-inset-bottom)}
+  .shell [aria-modal=true] :is(input,textarea,select),.welcome input {font-size:16px}
+  .shell [aria-modal=true] header,.shell [aria-modal=true] .p-6 {padding:16px}
+  .welcome section {padding:34px 22px}
+}
+@media(prefers-reduced-motion:no-preference){
+  .finder[open],.shell [aria-modal=true]>div,.canvas>div,.welcome section {animation:arrive .22s ease-out}
+  @keyframes arrive {from{opacity:0;translate:0 5px}to{opacity:1;translate:0 0}}
+}
+
+.distribution-bar {display:flex;overflow:hidden;border-radius:10px;height:10px;background:#eeeef1}
+.distribution-bar span {background:var(--stage)}
+.distribution-bar span,.distribution .grid>div,.lanes>section {--stage:#7a83ed}
+:is(.distribution-bar span,.distribution .grid>div,.lanes>section):nth-child(5n+2){--stage:#1682ed}
+:is(.distribution-bar span,.distribution .grid>div,.lanes>section):nth-child(5n+3){--stage:#ee6559}
+:is(.distribution-bar span,.distribution .grid>div,.lanes>section):nth-child(5n+4){--stage:#ef9b26}
+:is(.distribution-bar span,.distribution .grid>div,.lanes>section):nth-child(5n+5){--stage:#25ae76}
+.distribution .grid>div {padding:8px 0;border:0;background:none}
+.distribution .grid>div>span:first-child::before,.lanes h2::before {content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--stage)}
+.distribution .grid>div>span:last-child {font-family:inherit}
+.lanes>section {border-color:transparent;background:#eceef3;padding:10px}
+.lanes header {padding:6px}
+.lanes h2 {font-size:14px}
+.lanes article {border-radius:14px;border:1px solid #00000008;box-shadow:0 2px 4px #101a3008;transition:transform .18s,box-shadow .18s}
+.lanes article:focus-visible {outline:3px solid #007aff70}
+@media(hover:hover){
+  .lanes article:hover {transform:translateY(-2px);box-shadow:0 6px 18px #101a3012}
+}
+@media(max-width:640px) {
+  .lanes>section {min-height:auto}
 }

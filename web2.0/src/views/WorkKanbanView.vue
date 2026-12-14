@@ -136,6 +136,7 @@ const filteredRequirements = computed(() => {
 
     <!-- Dynamic Kanban Board -->
     <div
+      class="lanes"
       v-if="activeTab === 'kanban'"
       :class="
         lanes.length <= 5
@@ -173,6 +174,9 @@ const filteredRequirements = computed(() => {
             v-for="task in laneTasks(lane.key)"
             :key="task.id"
             class="bg-light-surface-container-lowest border border-light-outline-variant rounded p-3.5 flex flex-col gap-2.5 hover:border-light-primary cursor-pointer transition-colors duration-100"
+            tabindex="0"
+            @keydown.enter.self="appState.activeTaskId = task.id"
+            @keydown.space.self.prevent="appState.activeTaskId = task.id"
             @click="appState.activeTaskId = task.id"
           >
             <div class="flex items-start justify-between gap-2">

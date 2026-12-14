@@ -84,6 +84,9 @@ def test_task_timeline_distinguishes_agent_actor_identity():
 
 
 def test_product_workbench_exposes_supported_requirement_and_task_creation():
-    assert "effectiveRole" in WORKBENCH
+    assert "currentWorkFunction" in WORKBENCH
+    assert "appState.modals.createRequirement" in WORKBENCH
+    assert "appState.modals.createTask" in WORKBENCH
+    assert "appState.activeRequirementId" in WORKBENCH
     assert "product" in WORKBENCH
     assert "需求交付与验收队列" in WORKBENCH

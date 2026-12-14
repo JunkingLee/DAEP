@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted } from 'vue';
+import { ref, watch, nextTick } from 'vue';
 
 const props = withDefaults(
   defineProps<{
     open: boolean;
+    drawer?: boolean;
     title: string;
     subtitle?: string;
     maxWidthClass?: string;
@@ -18,20 +19,50 @@ const emit = defineEmits<{
   close: [];
 }>();
 
-function handleKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && props.open) {
-    emit('close');
+const dialog = ref<HTMLElement>();
+watch(dialog, (node, _, cleanup) => {
+  if (!node) return;
+  const previous = document.activeElement;
+  node.focus({preventScroll:true});
+  function handleKeydown(e: KeyboardEvent) {
+    const stack = document.querySelectorAll('[aria-modal="true"]');
+    if (stack[stack.length-1] !== node || e.defaultPrevented) return;
+    if (e.key === 'Escape' && !e.isComposing) {
+      e.preventDefault();
+      emit('close');
+    }
+    if (e.key !== 'Tab') return;
+    const controls = Array.from(node!.querySelectorAll<HTMLElement>(
+      'a[href],button,input,select,textarea,summary,[tabindex="0"]'
+    )).filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length);
+    const first = controls[0];
+    const last = controls[controls.length-1];
+    const active = document.activeElement;
+    if (active === node || !node!.contains(active) || active === (e.shiftKey ? first : last)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first)?.focus();
+    }
   }
-}
-
-onMounted(() => window.addEventListener('keydown', handleKeydown));
-onUnmounted(() => window.removeEventListener('keydown', handleKeydown));
+  window.addEventListener('keydown',handleKeydown);
+  cleanup(() => {
+    window.removeEventListener('keydown',handleKeydown);
+    nextTick(() => {
+      if (previous instanceof HTMLElement && previous.isConnected && document.activeElement === document.body) {
+        previous.focus({preventScroll:true});
+      }
+    });
+  });
+});
 </script>
 
 <template>
   <div
     v-if="open"
+    ref="dialog"
+    tabindex="-1"
     class="fixed inset-0 z-50 flex items-center justify-center bg-light-on-surface/45 p-4"
+    :class="{'task-drawer': drawer}"
+    :aria-label="title"
     role="dialog"
     aria-modal="true"
     @click.self="emit('close')"

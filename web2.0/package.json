@@ -13,6 +13,7 @@
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.11",
     "@vitejs/plugin-vue": "^6.1.1",
+    "material-symbols": "^0.51.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",

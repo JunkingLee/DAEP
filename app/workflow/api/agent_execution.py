@@ -919,11 +919,14 @@ def register_workflow_agent_execution_routes(
             ).fetchone()
             if not owner or (identity and (owner["tenant_id"] != identity["tenant_id"] or owner["project_id"] != identity["project_id"])):
                 raise HTTPException(409, "Execution lease is missing, expired, or owned by another Worker")
-            result = report_execution_result(
-                c, tenant_id=owner["tenant_id"], execution_id=execution_id,
-                worker_id=worker_id, lease_token=lease_token, outcome=outcome,
-                summary=summary, timestamp=stamp, artifacts=validated_artifacts,
-            )
+            try:
+                result = report_execution_result(
+                    c, tenant_id=owner["tenant_id"], execution_id=execution_id,
+                    worker_id=worker_id, lease_token=lease_token, outcome=outcome,
+                    summary=summary, timestamp=stamp, artifacts=validated_artifacts,
+                )
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
             if result is None:
                 raise HTTPException(409, "Execution lease is missing, expired, or owned by another Worker")
             result["orchestration"] = _completion_orchestration_decision(
@@ -2507,16 +2510,29 @@ def register_workflow_agent_execution_routes(
             if artifact["review_status"] != "PENDING":
                 raise HTTPException(409, "Agent execution artifact has already been reviewed")
             status = "APPROVED" if decision == "APPROVE" else "REJECTED"
-            updated = c.execute(
-                """UPDATE workflow_agent_execution_artifacts
-                   SET review_status=?,review_comment=?,reviewed_by_member_id=?,reviewed_at=?
-                   WHERE tenant_id=? AND project_id=? AND execution_id=? AND id=?
-                     AND review_status='PENDING'""",
-                (status, comment, current["id"], stamp, project["tenant_id"],
-                 project_id, execution_id, artifact_id),
-            )
-            if updated.rowcount != 1:
-                raise HTTPException(409, "Agent execution artifact review was already recorded")
+            revision = c.execute("""SELECT id FROM workflow_artifact_revisions
+                WHERE tenant_id=? AND artifact_id=? AND execution_id=?
+                ORDER BY revision_number DESC LIMIT 1""",(project["tenant_id"],artifact_id,execution_id)).fetchone()
+            if revision:
+                from app.workflow.runtime.service import record_agent_artifact_review
+                try:
+                    record_agent_artifact_review(
+                        c, tenant_id=project["tenant_id"], artifact_revision_id=revision["id"],
+                        artifact_id=artifact_id, reviewer_member_id=current["id"], decision=status,
+                        comment=comment, idempotency_key="legacy-review:"+revision["id"], timestamp=stamp)
+                except (ValueError, LookupError) as exc:
+                    raise HTTPException(409, str(exc)) from exc
+            else:
+                updated = c.execute(
+                    """UPDATE workflow_agent_execution_artifacts
+                       SET review_status=?,review_comment=?,reviewed_by_member_id=?,reviewed_at=?
+                       WHERE tenant_id=? AND project_id=? AND execution_id=? AND id=?
+                         AND review_status='PENDING'""",
+                    (status, comment, current["id"], stamp, project["tenant_id"],
+                     project_id, execution_id, artifact_id),
+                )
+                if updated.rowcount != 1:
+                    raise HTTPException(409, "Agent execution artifact review was already recorded")
 
             event_id = "wfaevt_" + uuid.uuid4().hex
             c.execute(

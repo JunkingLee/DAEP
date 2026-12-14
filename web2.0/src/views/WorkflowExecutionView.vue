@@ -107,17 +107,17 @@ interface EngineeringEvidenceHistory {
   artifact_id:string; items:EngineeringEvidenceSnapshot[]; latest:EngineeringEvidenceSnapshot|null;
 }
 interface ExecutionCenterModel {
-  workflow_run:{id:string;status:string;current_stage_key:string;current_step_instance_id:string|null;task_title:string};
+  workflow_run:{id:string;status:string;current_stage_key:string;current_step_instance_id:string|null;task_title:string;version_number:number|null;snapshot_integrity:string};
   steps:Array<{id:string;step_key:string;status:string;attempt_no:number;started_at:string|null;updated_at:string;completed_at:string|null;rework:{is_rework:boolean;of_step_instance_id:string|null};definition:Record<string,any>}>;
   agent_executions:Array<{id:string;step_instance_id:string|null;stage_key:string;profile_key:string;status:string;worker_outcome:string|null;retry_of_execution_id:string|null;attempt_count?:number;created_at:string}>;
   human_executions:Array<{id:string;step_instance_id:string;actor_member_id:string;actor_name?:string|null;status:string;outcome:string|null;started_at:string;completed_at?:string|null}>;
   artifacts:Array<{id:string;step_instance_id:string|null;title:string;artifact_type:string;review_status:string;uri:string;created_at:string}>;
   artifact_revisions:Array<{id:string;artifact_id:string;step_instance_id:string|null;revision_number:number;uri:string;created_at:string}>;
   agent_reviews:Array<{id:string;artifact_id:string;decision:string;reviewer_member_id:string;reviewer_name?:string|null;comment:string;created_at:string}>;
-  gates:Array<{id:string;step_instance_id:string|null;gate_key:string;status:string;opened_at:string;resolved_at:string|null}>;
+  gates:Array<{id:string;step_instance_id:string|null;gate_key:string;approvers:Array<{member_id:string}>;status:string;opened_at:string;resolved_at:string|null}>;
   gate_decisions:Array<{id:string;gate_instance_id:string;decision:string;decided_by_member_id:string;decided_by_name?:string|null;comment:string;created_at:string}>;
   interventions:Array<{id:string;step_instance_id:string;status:string;reason:string;created_by_member_id:string;created_by_name?:string|null;resolution_note?:string|null;resolved_by_member_id?:string|null;resolved_by_name?:string|null;created_at:string;resolved_at?:string|null}>;
-  branch_selections:Array<{id:string;selected_next_key:string;actor_member_id:string|null;created_at:string|null;sequence_no?:number;comment:string}>;
+  branch_selections:Array<{id:string;step_instance_id?:string;selected_next_key:string;actor_member_id:string|null;created_at:string|null;sequence_no?:number;comment:string}>;
   rework_links:Array<{from_step_instance_id:string;to_step_instance_id:string;from_step_key:string;to_step_key:string;kind:string;attempt_no:number}>;
   rework_chains:Array<string[]>;
   timeline:Array<{kind:string;id:string;at:string|null;title:string;status:string|null;step_instance_id:string|null;payload:Record<string,any>}>;
@@ -544,7 +544,9 @@ function eventDecisionLabel(ev:RunEvent){
   };
   return typeof decision==='string'?(labels[decision]||decision):'历史事件未记录决策快照';
 }
+let listRequest = 0;
 async function load(){
+  const sequence = ++listRequest;
   if(!projectId.value)return;
   loading.value=true;error.value='';
   try{
@@ -577,11 +579,17 @@ async function load(){
       api<WorkflowObservability>(`/api/v1/projects/${projectId.value}/workflow-runs/observability?days=${workerMetricsDays.value}`).catch(()=>workflowObservability.value),
       api<WorkflowQuality>(`/api/v1/projects/${projectId.value}/workflow-runs/quality?days=${workerMetricsDays.value}`).catch(()=>workflowQuality.value)
     ]);
-    summary.value=s;executionQueue.value=queue;await Promise.all([loadAudit(),loadWorkflowAlerts()]);leaseRecoveries.value=recovery.items||[];runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
+    if (sequence !== listRequest) return;
+    summary.value=s;
+    executionQueue.value=queue;
+    await Promise.all([loadAudit(),loadWorkflowAlerts()]);
+    if (sequence !== listRequest) return;
+    leaseRecoveries.value=recovery.items||[];runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
     interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];workerInstances.value=workers.items||[];workerMetrics.value=workerPerf;workflowObservability.value=workflowObs;workflowQuality.value=workflowQualityData;
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;}
+    if (!executionCenterLoading.value && !selected.value && runs.value.length && workspace.value === 'runs') void openRun(runs.value[0]);
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
-  finally{loading.value=false;}
+  finally{if(sequence===listRequest) loading.value=false;}
 }
 async function loadWorkflowAlerts(){
   if(!projectId.value||workflowAlertsLoading.value)return;
@@ -801,7 +809,7 @@ async function advanceWorkflowRun(){
     showToast('Workflow 已通过治理检查并推进到下一阶段','success');
     const currentRun=runs.value.find(item=>item.id===selected.value?.id);
     if(currentRun)await openRun(currentRun);
-    await loadRuns();
+    await load();
   }catch(e){showToast(e instanceof Error?e.message:'Workflow 自动推进失败，请刷新后重试','error');}
   finally{advancingWorkflow.value=false;}
 }
@@ -1080,7 +1088,11 @@ async function syncGitLabEvidence(artifactId:string){
   }catch(e){showToast(e instanceof Error?e.message:'GitLab 证据同步失败','error');}
   finally{syncingGitlabArtifactId.value='';}
 }
+let requestIndex = 0;
 async function openRun(run:RunItem){
+  const request = ++requestIndex;
+  const project = projectId.value;
+  workspace.value = 'runs';
   const runId=run.id;
   loadingExecutions.value=true;
   executionCenterLoading.value=true;
@@ -1101,6 +1113,14 @@ async function openRun(run:RunItem){
       allExecutions.push(...(page.items||[]));
       executionOffset+=page.items?.length||0;
       if(!page.has_more||!page.items?.length)break;
+    }
+    if (request !== requestIndex || project !== projectId.value) return;
+    focusedStep.value = '';
+    const entry = runs.value.find(item => item.id === runId);
+    if (entry) {
+      entry.status = detail.status;
+      entry.current_stage_key = detail.current_stage_key;
+      entry.updated_at = detail.updated_at;
     }
     selected.value=detail;
     executionCenter.value=center;
@@ -1143,7 +1163,7 @@ async function openRun(run:RunItem){
     loadingExecutionEvents.value={};
     orchestrationDecision.value=decision;
   }catch(e){showToast(e instanceof Error?e.message:'加载执行轨迹失败','error');}
-  finally{loadingExecutions.value=false;}
+  finally{if(request === requestIndex){loadingExecutions.value=false;executionCenterLoading.value=false;}}
 }
 async function reviewRuntimeArtifact(artifact:any, decision:'APPROVED'|'REJECTED'){
   if(!projectId.value||!selected.value||!artifact?.id)return;
@@ -1162,6 +1182,18 @@ async function decideRuntimeGate(gate:any, decision:'APPROVED'|'REJECTED'){
     showToast(decision==='APPROVED'?'Gate 已批准':'Gate 已驳回并进入配置的返工路径','success'); await openRun(runs.value.find(item=>item.id===selected.value?.id)||selected.value as any);
   }catch(e){showToast(e instanceof Error?e.message:'Gate 决策失败','error');}
 }
+async function executeRuntimeStep(stepId: string, kind: 'system'|'agent') {
+  const run = runs.value.find(item => item.id === selected.value?.id);
+  if (!run) return;
+  try {
+    await api(`/api/v1/projects/${projectId.value}/workflow-runs/${run.id}/steps/${stepId}/${kind}-execution`, {method:'POST'});
+    await openRun(run);
+    await load();
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '系统步骤执行失败', 'error');
+  }
+}
+
 async function startRuntimeHumanStep(step:any){
   if(!projectId.value||!selected.value)return;
   try{await api('/api/v1/projects/'+projectId.value+'/workflow-runs/'+selected.value.id+'/steps/'+step.id+'/human-execution',{method:'POST',body:JSON.stringify({actor_member_id:appState.me?.id||'',idempotency_key:'web2-human-'+step.id})});
@@ -1225,7 +1257,7 @@ async function loadMoreExecutionEvents(executionId:string){
   }catch(e){showToast(e instanceof Error?e.message:'加载后续执行事件失败','error');}
   finally{loadingExecutionEvents.value={...loadingExecutionEvents.value,[executionId]:false};}
 }
-watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{restartReason.value='';restartIdempotencyKey.value='';selected.value=null;executionCenter.value=null;executionCenterLoading.value=false;sdlcTrace.value=null;sdlcTraceLoading.value=false;selectedExecutions.value=[];taskHistoryExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
+watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{requestIndex++;restartReason.value='';restartIdempotencyKey.value='';selected.value=null;executionCenter.value=null;executionCenterLoading.value=false;sdlcTrace.value=null;sdlcTraceLoading.value=false;selectedExecutions.value=[];taskHistoryExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
 let viewReady=false;
 let consumingExecutionTarget=false;
 async function consumeExecutionTarget(target:{runId:string;executionId:string}|null){
@@ -1257,16 +1289,48 @@ onMounted(async()=>{
   viewReady=true;
   await consumeExecutionTarget(appState.workflowExecutionTarget);
 });
+
+const workspace = ref<'runs'|'operations'>('runs');
+const focusedStep = ref('');
+const inspected = computed(() => {
+  const model = executionCenter.value;
+  if (!model) return;
+  const pending = model.gates.find(g => g.status === 'WAITING');
+  const target = focusedStep.value || pending?.step_instance_id || model.workflow_run.current_step_instance_id;
+  return model.steps.find(step => step.id === target) || model.steps.at(-1);
+});
+const labels: Record<string,string> = {
+  READY:'待执行', RUNNING:'执行中', ACTIVE:'运行中', COMPLETED:'已完成', REJECTED:'已驳回',
+  FAILED:'失败', PAUSED:'已暂停', CANCELLED:'已终止', PENDING:'待处理',
+  SYSTEM:'系统', MANUAL:'人工', AGENT:'Agent', HUMAN:'人工'
+};
+const rail = ref<HTMLElement>();
+watch(inspected, async () => {
+  await nextTick();
+  const track = rail.value;
+  const node = track?.querySelector<HTMLElement>('[aria-pressed=true]');
+  if (track && node) track.scrollLeft = node.offsetLeft - (track.clientWidth - node.clientWidth) / 2;
+});
+async function refreshWorkspace() {
+  await load();
+  const run = runs.value.find(r => r.id === selected.value?.id);
+  if (run) await openRun(run);
+}
 </script>
 
+
 <template>
-  <section class="space-y-5">
-    <header class="flex flex-wrap items-start justify-between gap-3">
-      <div><p class="text-[11px] uppercase tracking-[.16em] text-light-on-surface-variant">Orchestration / Runtime</p>
-        <h1 class="text-2xl font-semibold mt-1">Workflow 执行中心</h1>
-        <p class="text-sm text-light-on-surface-variant mt-1">查看任务真实的 Workflow Run、当前阶段和阶段流转审计。</p></div>
-      <button class="h-9 px-3 rounded border border-light-outline-variant text-sm" :disabled="loading" @click="load">刷新数据</button>
+  <section class="station">
+    <header class="station-head">
+      <h1>执行中心</h1>
+      <nav aria-label="执行中心视图">
+        <button :aria-pressed="workspace==='runs'" @click="workspace='runs'">运行轨迹</button>
+        <button :aria-pressed="workspace==='operations'" @click="workspace='operations'">队列与监控</button>
+      </nav>
+      <button class="reload" :disabled="loading" @click="refreshWorkspace">{{loading?'同步中…':'↻  刷新'}}</button>
     </header>
+    <div v-if="error" role="alert" class="rounded-lg border border-light-error/30 bg-light-error-container/30 p-3 text-sm text-light-error">{{error}}</div>
+    <div v-show="workspace==='operations'" class="space-y-5">
     <section class="rounded-xl border border-light-outline-variant overflow-hidden">
       <div class="p-4 border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-2">
         <div><h2 class="text-sm font-semibold">Agent 执行队列</h2><p class="text-xs text-light-on-surface-variant mt-1">项目级实时快照 · {{executionQueue.as_of?formatTime(executionQueue.as_of):'尚未获取'}}</p></div>
@@ -1682,7 +1746,6 @@ onMounted(async()=>{
         </div>
       </div>
     </section>
-    <div v-if="error" role="alert" class="rounded-lg border border-light-error/30 bg-light-error-container/30 p-3 text-sm text-light-error">{{error}}</div>
     <section v-if="canReviewInterventions" class="rounded-xl border border-light-error/30 bg-light-surface-container-lowest overflow-hidden">
       <div class="p-4 border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-3">
         <div><h2 class="font-semibold text-sm">异常处理工作台</h2><p class="text-xs text-light-on-surface-variant mt-1">只汇总当前有效 Run 中尚未被新执行替代的异常，需要负责人逐项检查和决定。</p></div>
@@ -1815,63 +1878,127 @@ onMounted(async()=>{
           @click="stageFilter=stageFilter===s.stage_key?'':s.stage_key"><span class="font-medium">{{stageName(s.stage_key)}}</span><span class="ml-2 tabular-nums">{{s.count}}</span></button>
       </div><p v-else class="text-sm text-light-on-surface-variant">当前项目还没有可展示的 Workflow Run。新任务会在创建时建立执行实例；存量任务会在首次阶段流转时建立追踪基线。</p>
     </div>
-    <div class="grid xl:grid-cols-[minmax(0,1fr)_minmax(340px,.9fr)] gap-4 items-start">
-      <section class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest overflow-hidden">
-        <div class="p-4 border-b border-light-outline-variant space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-3"><h2 class="font-semibold text-sm">执行实例</h2>
-            <select v-model="statusFilter" class="h-9 rounded border border-light-outline-variant bg-transparent px-2 text-sm"><option value="">全部状态</option><option value="ACTIVE">执行中</option><option value="COMPLETED">已完成</option><option value="CANCELLED">已取消</option></select></div>
-          <input v-model="runSearch" maxlength="200" class="h-9 w-full rounded border border-light-outline-variant bg-transparent px-3 text-sm" placeholder="搜索 Run ID、Task ID、任务名称或需求名称" />
-          <p class="text-[11px] text-light-on-surface-variant">关键词与状态、当前阶段筛选组合生效；修改条件后从第一页重新查询。</p>
+    </div>
+    <div v-show="workspace==='runs'" class="desk">
+      <aside class="ledger">
+        <div class="tools">
+          <div><strong>运行实例</strong><span>{{runsTotal}}</span></div>
+          <input v-model="runSearch" type="search" placeholder="搜索任务、需求或 Run ID" aria-label="搜索运行实例" maxlength="200"/>
+          <div class="filters">
+            <button v-for="(title,key) in {'':'全部',ACTIVE:'运行中',COMPLETED:'已完成',CANCELLED:'已终止'}" :key="key" :aria-pressed="statusFilter===key" @click="statusFilter=key">{{title}}</button>
+          </div>
+          <button v-if="stageFilter" @click="stageFilter=''">{{stageFilter}} ×</button>
         </div>
-        <div v-if="loading" class="p-8 text-center text-sm text-light-on-surface-variant">正在加载…</div>
-        <div v-else-if="!runs.length" class="p-8 text-center text-sm text-light-on-surface-variant">没有符合条件的执行实例。</div>
-        <button v-for="run in runs" :key="run.id" class="w-full text-left p-4 border-b border-light-outline-variant/70 hover:bg-light-surface-container-low"
-          :class="selected?.id===run.id?'bg-light-primary/5':''" @click="openRun(run)">
-          <div class="flex justify-between items-start gap-3"><div class="min-w-0"><p class="font-medium text-sm truncate">{{run.task_title}}</p><p class="text-xs text-light-on-surface-variant mt-1 truncate">{{run.requirement_title}} · {{run.task_id}}</p></div>
-            <span class="shrink-0 text-[11px] px-2 py-1 rounded-full" :title="run.status==='ACTIVE'?'ACTIVE仅表示Run尚未结束，不代表Agent正在运行或有心跳':'Workflow Run状态'" :class="run.status==='COMPLETED'?'bg-light-tertiary-container text-light-on-tertiary-container':run.status==='ACTIVE'?'bg-light-primary/10 text-light-primary':'bg-light-surface-container text-light-on-surface-variant'">{{run.status==='ACTIVE'?'未结束':run.status==='COMPLETED'?'已完成':'已取消'}}</span></div>
-          <div class="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs"><span class="font-semibold text-light-primary">{{stageName(run.current_stage_key)}}</span><span class="text-light-on-surface-variant">开始 {{formatTime(run.started_at)}}</span><span class="text-light-on-surface-variant">更新 {{formatTime(run.updated_at)}}</span></div>
-        </button>
+        <div class="entries">
+          <p v-if="!runs.length" class="p-5 text-sm">{{loading?'正在读取实例…':'暂无匹配的运行实例'}}</p>
+          <button v-for="run in runs" :key="run.id" class="entry" :aria-pressed="selected?.id===run.id" @click="openRun(run)">
+            <span><i :data-state="run.status"></i>{{labels[run.status]}} <time>{{formatTime(run.updated_at)}}</time></span>
+            <strong>{{run.task_title}}</strong>
+            <small>{{run.requirement_title}} · {{run.current_stage_key}}</small>
+          </button>
         <div v-if="runsHasMore" class="p-3 border-t border-light-outline-variant text-center">
           <button class="h-9 px-4 rounded border border-light-outline-variant text-sm" :disabled="loadingMoreRuns" @click="loadMoreRuns">{{loadingMoreRuns?'正在加载…':'加载更多执行实例'}}</button>
           <p class="text-[11px] text-light-on-surface-variant mt-1">已显示 {{runs.length}} / {{runsTotal}} 条</p>
         </div>
-      </section>
-      <section class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4 min-h-64">
-        <template v-if="selected">
-          <div class="flex items-start justify-between gap-3"><div><p class="text-xs text-light-on-surface-variant">执行轨迹</p><h2 class="font-semibold mt-1">{{selected.task_title}}</h2><p class="text-xs text-light-on-surface-variant mt-1">Run {{selected.id}}</p></div><span class="text-xs text-light-primary">{{selectedStageName()}}</span></div>
-          <div v-if="selected.status!=='ACTIVE'&&isManager" class="mt-4 rounded-lg border border-light-outline-variant p-3">
-            <p class="text-sm font-medium">重新执行 Workflow</p>
-            <p class="text-xs text-light-on-surface-variant mt-1">创建全新的 Run，从原始快照首阶段开始；旧 Run 和审计事件不会被重置。需要填写原因。</p>
-            <p v-if="selected.parent_run_id" class="mt-2 text-[11px] text-light-on-surface-variant">父级 Run：{{selected.parent_run_id}}</p>
-            <div v-if="selected.child_runs?.length" class="mt-2 rounded-md bg-light-surface-container-low p-2">
-              <p class="text-[11px] font-medium">后续重启 Run（{{selected.child_runs.length}}）</p>
-              <div v-for="child in selected.child_runs" :key="child.id" class="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px]">
-                <span class="font-mono break-all">{{child.id}} · {{child.current_stage_key}} · {{child.status}}</span>
-                <button type="button" class="rounded border border-light-outline-variant px-2 py-1 text-[10px]" @click="openQueueRun(child.id)">打开</button>
+
+        </div>
+      </aside>
+      <main class="inspector">
+        <p v-if="executionCenterLoading" class="empty">正在读取执行轨迹…</p>
+        <template v-else-if="selected">
+          <div class="chart">
+            <div class="eyeline"><span>{{labels[selected.status]}}　 /　 {{selected.requirement_title}}</span><code>{{selected.id}}</code></div>
+            <h2>{{selected.task_title}}</h2>
+            <template v-if="executionCenter">
+              <p class="stamp">{{ executionCenter.workflow_run.version_number ? '工作流 v'+executionCenter.workflow_run.version_number : '项目快照' }} · {{executionCenter.workflow_run.snapshot_integrity}}</p>
+
+              <div ref="rail" class="rail" aria-label="实际运行路径">
+                <button v-for="(step,index) in executionCenter.steps" :key="step.id" :data-state="step.status" :aria-pressed="inspected?.id===step.id" @click="focusedStep=step.id">
+                  <small>{{step.rework.is_rework?'↶ 返工':labels[step.definition.node_type] || '步骤'}} · {{String(index+1).padStart(2,'0')}}</small>
+                  <b>{{step.status==='COMPLETED'?'✓':step.status==='REJECTED'?'×':step.status==='PAUSED'?'Ⅱ':'●'}}</b>
+                  <strong>{{step.definition.name||step.step_key}}</strong>
+                  <span>{{labels[step.status]||step.status}}</span>
+                </button>
               </div>
-            </div>
-            <p v-if="selected.restart_reason" class="mt-2 text-[11px] text-light-on-surface-variant">本 Run 重启原因：{{selected.restart_reason}}</p>
-            <textarea v-model="restartReason" rows="2" maxlength="1000" placeholder="填写重新执行原因（必填）" class="mt-3 w-full rounded-lg border border-light-outline-variant bg-transparent p-2 text-sm"></textarea>
-            <div class="mt-2 flex justify-end"><button class="h-9 px-3 rounded bg-light-primary text-white text-sm disabled:opacity-50" :disabled="restarting||!restartReason.trim()" @click="restartRun">{{restarting?'正在创建新 Run…':'创建新的 Workflow Run'}}</button></div>
+            </template>
+            <p v-else>执行轨迹读取失败，请刷新重试。</p>
           </div>
-          <div v-if="selected.status==='ACTIVE'&&isManager" class="mt-4 rounded-lg border border-light-outline-variant p-3">
-            <p class="text-sm font-medium">人工终止执行</p>
-            <p class="text-xs text-light-on-surface-variant mt-1">仅结束当前 Workflow Run，不会修改 Task 状态。终止原因将写入不可变执行轨迹。</p>
-            <textarea v-model="terminationReason" rows="2" maxlength="1000" placeholder="填写终止原因（必填）" class="mt-3 w-full rounded-lg border border-light-outline-variant bg-transparent p-2 text-sm"></textarea>
-            <div class="mt-2 flex justify-end"><button class="h-9 px-3 rounded bg-light-error text-white text-sm disabled:opacity-50" :disabled="terminating||!terminationReason.trim()" @click="terminateRun">{{terminating?'正在终止…':'确认终止 Run'}}</button></div>
-          </div>
-          <div class="mt-5 rounded-lg border border-light-outline-variant p-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div><h3 class="text-sm font-semibold">Workflow Runtime 执行中心</h3><p class="mt-1 text-[10px] text-light-on-surface-variant">Run → Step → Agent / Human → Artifact → Review → Gate → Rework</p></div>
-              <span class="text-[10px] text-light-on-surface-variant">{{executionCenterLoading?'加载中…':executionCenter?'统一运行模型':'暂无运行模型'}}</span>
+          <div v-if="executionCenter" class="facts">
+            <div class="focus" v-if="inspected">
+              <h3>步骤详情</h3>
+                  <div v-for="step in [inspected]" :key="'step-detail-'+step.id" class="rounded border border-light-outline-variant p-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div><p class="text-[11px] font-semibold">{{step.definition.name||step.step_key}}</p><p class="text-[10px] text-light-on-surface-variant">{{labels[step.definition.node_type] || step.definition.node_type}} · {{labels[step.status] || step.status}} · 第 {{step.attempt_no}} 次执行</p>
+                        <p v-if="step.definition.agent_id" class="text-xs">{{step.definition.agent_name}} · 负责人 {{step.definition.owner_name || step.definition.owner_member_id}}</p>
+                      </div>
+                      <div v-if="step.status==='READY'||step.status==='RUNNING'||step.status==='PAUSED'" class="flex flex-wrap gap-1">
+                        <button v-if="isManager && step.status!=='PAUSED'" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="interveneRuntimeStep(step,'pause')">暂停介入</button>
+                        <button v-else-if="isManager" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="interveneRuntimeStep(step,'resume')">恢复执行</button>
+                      </div>
+                      <div v-if="step.status==='COMPLETED' && Array.isArray(step.definition.next_keys) && step.definition.next_keys.length>1 && !step.definition.node_config?.gate?.enabled && !executionCenter.branch_selections.some(b=>b.step_instance_id===step.id) && executionCenter.workflow_run.status==='ACTIVE'" class="flex flex-wrap gap-1">
+                        <span class="text-[10px] text-light-on-surface-variant self-center">选择分支：</span>
+                        <template v-for="target in step.definition.next_keys" :key="'branch-'+step.id+'-'+target"><button v-if="isManager" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="selectRuntimeBranch(step,target)">{{target}}</button></template>
+                      </div>
+                      <button v-if="isManager && step.status==='READY' && step.definition.node_type==='SYSTEM' && step.id===executionCenter.workflow_run.current_step_instance_id" class="h-7 px-2 rounded bg-light-primary text-white text-xs" @click="executeRuntimeStep(step.id,'system')">执行系统步骤</button>
+                      <button v-if="isManager && step.status==='READY' && step.definition.node_type==='AGENT' && step.id===executionCenter.workflow_run.current_step_instance_id && !executionCenter.agent_executions.some(e => e.step_instance_id===step.id)" class="h-7 px-2 rounded bg-light-primary text-white text-xs" @click="executeRuntimeStep(step.id,'agent')">提交 Agent 执行</button>
+                      <button v-if="step.status==='READY' && (step.definition.node_type==='MANUAL'||step.definition.node_type==='HUMAN') && Array.isArray(step.definition.actor_member_ids) && step.definition.actor_member_ids.includes(appState.me?.id)" class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="startRuntimeHumanStep(step)">开始 Human Step</button>
+                    </div>
+                    <div v-for="human in executionCenter.human_executions.filter(item=>item.step_instance_id===step.id)" :key="human.id" class="mt-2 flex items-center justify-between gap-2 text-[10px]">
+                      <span>Human · {{human.actor_name||human.actor_member_id}} · {{human.status}}</span>
+                      <button v-if="human.status==='RUNNING' && human.actor_member_id===appState.me?.id" class="h-7 px-2 rounded border border-light-outline-variant" @click="completeRuntimeHumanStep(human)">完成 Human Step</button>
+                    </div>
+                  </div>
+
+              <p v-for="job in executionCenter.agent_executions.filter(j=>j.step_instance_id===inspected?.id)" :key="job.id">{{job.profile_key}} · {{job.worker_outcome || job.status}} · {{job.id}}</p>
             </div>
-            <div v-if="executionCenter" class="mt-3 space-y-3">
-              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">当前 Step</p><p class="text-xs font-semibold">{{executionCenter.workflow_run.current_step_instance_id||'—'}}</p></div>
-                <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">Step 实例</p><p class="text-xs font-semibold">{{executionCenter.steps.length}}</p></div>
-                <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">Agent 执行</p><p class="text-xs font-semibold">{{executionCenter.agent_executions.length}}</p></div>
-                <div class="rounded-md bg-light-surface-container-low p-2"><p class="text-[10px] text-light-on-surface-variant">Gate</p><p class="text-xs font-semibold">{{executionCenter.gates.length}}</p></div>
+              <div v-if="executionCenter.gates.some(g=>g.step_instance_id===inspected?.id)" class="rounded-md bg-light-surface-container-low p-3">
+                <p class="text-[11px] font-semibold mb-2">审批决策</p>
+                <div v-if="executionCenter.gates.length" class="space-y-2">
+                  <div v-for="gate in executionCenter.gates.filter(g=>g.step_instance_id===inspected?.id)" :key="'gate-action-'+gate.id" class="rounded border border-light-outline-variant p-2 flex flex-wrap items-center justify-between gap-2">
+                    <div><p class="text-[11px] font-medium">{{gate.gate_key}}</p><p class="text-[10px] text-light-on-surface-variant">{{gate.status}}</p>
+                      <p v-for="decision in executionCenter.gate_decisions.filter(d=>d.gate_instance_id===gate.id)" :key="decision.id" class="text-[10px]">{{decision.decided_by_name || decision.decided_by_member_id}} · {{decision.comment}}</p>
+                    </div>
+                    <div v-if="gate.status==='WAITING' && gate.approvers.some(a => a.member_id===appState.me?.id)" class="flex gap-1">
+                      <button class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="decideRuntimeGate(gate,'APPROVED')">批准</button>
+                      <button class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="decideRuntimeGate(gate,'REJECTED')">驳回返工</button>
+                    </div>
+                  </div>
+                </div>
+                <p v-else class="text-[10px] text-light-on-surface-variant">暂无 Gate。</p>
               </div>
+              <div v-if="executionCenter.artifacts.some(a=>a.step_instance_id===inspected?.id)" class="rounded-md bg-light-surface-container-low p-3">
+                <p class="text-[11px] font-semibold mb-2">产物与审核</p>
+                <div v-if="executionCenter.artifacts.length" class="space-y-2">
+                  <div v-for="artifact in executionCenter.artifacts.filter(a=>a.step_instance_id===inspected?.id)" :key="'artifact-action-'+artifact.id" class="rounded border border-light-outline-variant p-2 flex flex-wrap items-center justify-between gap-2">
+                    <div class="min-w-0"><p class="text-[11px] font-medium truncate">{{artifact.title}}</p><p class="text-[10px] text-light-on-surface-variant">{{artifact.review_status||'PENDING'}} · {{artifact.artifact_type}}</p>
+                      <p v-for="rev in executionCenter.artifact_revisions.filter(r=>r.artifact_id===artifact.id)" :key="rev.id" class="text-[10px] break-all">Revision {{rev.revision_number}} · {{rev.uri}}</p>
+                      <p v-for="review in executionCenter.agent_reviews.filter(r=>r.artifact_id===artifact.id)" :key="review.id" class="text-[10px]">{{review.reviewer_name || review.reviewer_member_id}} · {{review.decision}} {{review.comment}}</p>
+                    </div>
+                    <div v-if="(isManager||isReviewer) && (!artifact.review_status || artifact.review_status==='PENDING')" class="flex gap-1">
+                      <button class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="reviewRuntimeArtifact(artifact,'APPROVED')">通过</button>
+                      <button class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="reviewRuntimeArtifact(artifact,'REJECTED')">驳回</button>
+                    </div>
+                  </div>
+                </div>
+                <p v-else class="text-[10px] text-light-on-surface-variant">暂无 Artifact。</p>
+              </div>
+              <div class="rounded-md bg-light-surface-container-low p-3">
+                <p class="text-[11px] font-semibold mb-2">执行时间线</p>
+                <div v-if="executionCenter.timeline.length" class="space-y-2 max-h-80 overflow-auto">
+                  <div v-for="item in executionCenter.timeline" :key="item.kind+'-'+item.id" class="flex gap-2 text-[10px] border-l-2 border-light-outline-variant pl-3">
+                    <div class="min-w-0">
+                      <p class="font-medium">{{item.title}} <span v-if="item.status" class="text-light-primary">· {{item.status}}</span></p>
+                      <p class="text-light-on-surface-variant">{{item.at?formatTime(item.at):'—'}} · {{item.kind}}</p>
+                      <p v-if="item.payload.rework_of_step_instance_id" class="text-light-on-surface-variant">返工来源：{{item.payload.rework_of_step_instance_id}}</p>
+                      <p v-if="item.payload.reviewer_name||item.payload.decided_by_name||item.payload.actor_name" class="text-light-on-surface-variant">{{item.payload.reviewer_name||item.payload.decided_by_name||item.payload.actor_name}}</p>
+                    </div>
+                  </div>
+                </div>
+                <p v-else class="text-[10px] text-light-on-surface-variant">暂无 执行时间线记录。</p>
+              </div>
+
+            <details v-if="executionCenter.rework_links.length || executionCenter.branch_selections.length">
+              <summary>返工和分支记录</summary>
               <div class="rounded-md border border-light-outline-variant p-3">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -1909,71 +2036,34 @@ onMounted(async()=>{
                 </div>
                 <p v-else class="mt-2 text-[10px] text-light-on-surface-variant">当前 Run 尚未记录显式分支选择。</p>
               </div>
-              <div class="rounded-md bg-light-surface-container-low p-3">
-                <div class="flex items-center justify-between mb-2"><p class="text-[11px] font-semibold">Step / Actor / Artifact / Gate</p><span class="text-[10px] text-light-on-surface-variant">运行时操作</span></div>
-                <div class="space-y-2">
-                  <div v-for="step in executionCenter.steps" :key="'step-detail-'+step.id" class="rounded border border-light-outline-variant p-2">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <div><p class="text-[11px] font-semibold">{{step.definition.name||step.step_key}}</p><p class="text-[10px] text-light-on-surface-variant">{{step.status}} · attempt {{step.attempt_no}}</p></div>
-                      <div v-if="step.status==='READY'||step.status==='RUNNING'||step.status==='PAUSED'" class="flex flex-wrap gap-1">
-                        <button v-if="canReviewInterventions && step.status!=='PAUSED'" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="interveneRuntimeStep(step,'pause')">暂停介入</button>
-                        <button v-else-if="canReviewInterventions" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="interveneRuntimeStep(step,'resume')">恢复执行</button>
-                      </div>
-                      <div v-if="step.status==='COMPLETED' && Array.isArray(step.definition.next_keys) && step.definition.next_keys.length>1" class="flex flex-wrap gap-1">
-                        <span class="text-[10px] text-light-on-surface-variant self-center">选择分支：</span>
-                        <template v-for="target in step.definition.next_keys" :key="'branch-'+step.id+'-'+target"><button v-if="canReviewInterventions" class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="selectRuntimeBranch(step,target)">{{target}}</button></template>
-                      </div>
-                      <button v-if="step.status==='READY' && (step.definition.node_type==='MANUAL'||step.definition.node_type==='HUMAN') && Array.isArray(step.definition.actor_member_ids) && step.definition.actor_member_ids.includes(appState.me?.id)" class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="startRuntimeHumanStep(step)">开始 Human Step</button>
-                    </div>
-                    <div v-for="human in executionCenter.human_executions.filter(item=>item.step_instance_id===step.id)" :key="human.id" class="mt-2 flex items-center justify-between gap-2 text-[10px]">
-                      <span>Human · {{human.actor_name||human.actor_member_id}} · {{human.status}}</span>
-                      <button v-if="human.status==='RUNNING' && human.actor_member_id===appState.me?.id" class="h-7 px-2 rounded border border-light-outline-variant" @click="completeRuntimeHumanStep(human)">完成 Human Step</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div class="rounded-md bg-light-surface-container-low p-3">
-                <p class="text-[11px] font-semibold mb-2">Agent Artifact Review</p>
-                <div v-if="executionCenter.artifacts.length" class="space-y-2">
-                  <div v-for="artifact in executionCenter.artifacts" :key="'artifact-action-'+artifact.id" class="rounded border border-light-outline-variant p-2 flex flex-wrap items-center justify-between gap-2">
-                    <div class="min-w-0"><p class="text-[11px] font-medium truncate">{{artifact.title}}</p><p class="text-[10px] text-light-on-surface-variant">{{artifact.review_status||'PENDING'}} · {{artifact.artifact_type}}</p></div>
-                    <div v-if="(isManager||isReviewer) && (!artifact.review_status || artifact.review_status==='PENDING')" class="flex gap-1">
-                      <button class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="reviewRuntimeArtifact(artifact,'APPROVED')">通过</button>
-                      <button class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="reviewRuntimeArtifact(artifact,'REJECTED')">驳回</button>
-                    </div>
-                  </div>
-                </div>
-                <p v-else class="text-[10px] text-light-on-surface-variant">暂无 Artifact。</p>
-              </div>
-              <div class="rounded-md bg-light-surface-container-low p-3">
-                <p class="text-[11px] font-semibold mb-2">Gate Decision</p>
-                <div v-if="executionCenter.gates.length" class="space-y-2">
-                  <div v-for="gate in executionCenter.gates" :key="'gate-action-'+gate.id" class="rounded border border-light-outline-variant p-2 flex flex-wrap items-center justify-between gap-2">
-                    <div><p class="text-[11px] font-medium">{{gate.gate_key}}</p><p class="text-[10px] text-light-on-surface-variant">{{gate.status}}</p></div>
-                    <div v-if="(isManager||isReviewer) && gate.status==='WAITING'" class="flex gap-1">
-                      <button class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="decideRuntimeGate(gate,'APPROVED')">批准</button>
-                      <button class="h-7 px-2 rounded border border-light-outline-variant text-[10px]" @click="decideRuntimeGate(gate,'REJECTED')">驳回返工</button>
-                    </div>
-                  </div>
-                </div>
-                <p v-else class="text-[10px] text-light-on-surface-variant">暂无 Gate。</p>
-              </div>
-              <div class="rounded-md bg-light-surface-container-low p-3">
-                <p class="text-[11px] font-semibold mb-2">Runtime 时间线</p>
-                <div v-if="executionCenter.timeline.length" class="space-y-2 max-h-80 overflow-auto">
-                  <div v-for="item in executionCenter.timeline" :key="item.kind+'-'+item.id" class="flex gap-2 text-[10px] border-l-2 border-light-outline-variant pl-3">
-                    <div class="min-w-0">
-                      <p class="font-medium">{{item.title}} <span v-if="item.status" class="text-light-primary">· {{item.status}}</span></p>
-                      <p class="text-light-on-surface-variant">{{item.at?formatTime(item.at):'—'}} · {{item.kind}}</p>
-                      <p v-if="item.payload.rework_of_step_instance_id" class="text-light-on-surface-variant">返工来源：{{item.payload.rework_of_step_instance_id}}</p>
-                      <p v-if="item.payload.reviewer_name||item.payload.decided_by_name||item.payload.actor_name" class="text-light-on-surface-variant">{{item.payload.reviewer_name||item.payload.decided_by_name||item.payload.actor_name}}</p>
-                    </div>
-                  </div>
-                </div>
-                <p v-else class="text-[10px] text-light-on-surface-variant">暂无 Runtime 时间线记录。</p>
+
+            </details>
+          </div>
+          <details class="archive"><summary>运行控制与重启历史</summary>
+          <div v-if="selected.status!=='ACTIVE'&&isManager" class="mt-4 rounded-lg border border-light-outline-variant p-3">
+            <p class="text-sm font-medium">重新执行 Workflow</p>
+            <p class="text-xs text-light-on-surface-variant mt-1">创建全新的 Run，从原始快照首阶段开始；旧 Run 和审计事件不会被重置。需要填写原因。</p>
+            <p v-if="selected.parent_run_id" class="mt-2 text-[11px] text-light-on-surface-variant">父级 Run：{{selected.parent_run_id}}</p>
+            <div v-if="selected.child_runs?.length" class="mt-2 rounded-md bg-light-surface-container-low p-2">
+              <p class="text-[11px] font-medium">后续重启 Run（{{selected.child_runs.length}}）</p>
+              <div v-for="child in selected.child_runs" :key="child.id" class="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                <span class="font-mono break-all">{{child.id}} · {{child.current_stage_key}} · {{child.status}}</span>
+                <button type="button" class="rounded border border-light-outline-variant px-2 py-1 text-[10px]" @click="openQueueRun(child.id)">打开</button>
               </div>
             </div>
+            <p v-if="selected.restart_reason" class="mt-2 text-[11px] text-light-on-surface-variant">本 Run 重启原因：{{selected.restart_reason}}</p>
+            <textarea v-model="restartReason" rows="2" maxlength="1000" placeholder="填写重新执行原因（必填）" class="mt-3 w-full rounded-lg border border-light-outline-variant bg-transparent p-2 text-sm"></textarea>
+            <div class="mt-2 flex justify-end"><button class="h-9 px-3 rounded bg-light-primary text-white text-sm disabled:opacity-50" :disabled="restarting||!restartReason.trim()" @click="restartRun">{{restarting?'正在创建新 Run…':'创建新的 Workflow Run'}}</button></div>
           </div>
+          <div v-if="selected.status==='ACTIVE'&&isManager" class="mt-4 rounded-lg border border-light-outline-variant p-3">
+            <p class="text-sm font-medium">人工终止执行</p>
+            <p class="text-xs text-light-on-surface-variant mt-1">仅结束当前 Workflow Run，不会修改 Task 状态。终止原因将写入不可变执行轨迹。</p>
+            <textarea v-model="terminationReason" rows="2" maxlength="1000" placeholder="填写终止原因（必填）" class="mt-3 w-full rounded-lg border border-light-outline-variant bg-transparent p-2 text-sm"></textarea>
+            <div class="mt-2 flex justify-end"><button class="h-9 px-3 rounded bg-light-error text-white text-sm disabled:opacity-50" :disabled="terminating||!terminationReason.trim()" @click="terminateRun">{{terminating?'正在终止…':'确认终止 Run'}}</button></div>
+          </div>
+
+          </details>
+          <details class="archive"><summary>执行证据、审计与编排详情</summary>
           <div class="mt-5 rounded-lg border border-light-outline-variant p-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div><h3 class="text-sm font-semibold">SDLC 全链路追溯</h3><p class="mt-1 text-[10px] text-light-on-surface-variant">需求 → Task → Work Package → Agent Execution → Artifact → 人工审核</p></div>
@@ -2421,10 +2511,12 @@ onMounted(async()=>{
           </div>
           <div class="mt-5 p-3 rounded-lg bg-light-surface-container-low"><p class="text-xs font-semibold mb-2">Workflow 阶段快照</p><div class="flex flex-wrap gap-2"><span v-for="stage in selected.workflow_snapshot" :key="String(stage.key)" class="text-[11px] px-2 py-1 rounded border border-light-outline-variant">{{stage.name}} <span class="text-light-on-surface-variant">({{stage.key}})</span></span></div></div>
           <p class="text-[11px] text-light-on-surface-variant mt-3">Agent 节点执行记录独立展示于任务详情；只有配置并成功连接外部 Agent Runtime 后才会执行，Worker 回报成功仍须经过交付物人工审核，不代表业务验收完成。</p>
+
+          </details>
         </template>
-        <div v-else class="h-full min-h-56 flex items-center justify-center text-center text-sm text-light-on-surface-variant">选择左侧执行实例，查看阶段流转和审核轨迹。</div>
-      </section>
+        <div v-else class="empty"><h2>{{runs.length?'选择一个运行实例':'暂无执行轨迹'}}</h2><p>{{runs.length?'点击任务查看步骤和审批记录。':'创建任务后，工作流将在这里记录每一步。'}}</p></div>
+      </main>
     </div>
-    <p class="text-xs text-light-on-surface-variant">说明：历史任务在本功能启用前的阶段变化不会被伪造补录；执行轨迹从首次记录的 Workflow Run 开始。</p>
   </section>
 </template>
+<style scoped src="./workflow-station.css"></style>

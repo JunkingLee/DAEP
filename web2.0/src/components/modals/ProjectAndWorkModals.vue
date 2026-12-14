@@ -82,8 +82,21 @@ async function submitRequirement() {
   }
 }
 
-// Create Task
+import type { WorkflowVersion } from '../../types';
+const workflowVersions = ref<WorkflowVersion[]>([]);
+watch(() => appState.modals.createTask && appState.selectedProjectId, async project => {
+  workflowVersions.value = [];
+  taskForm.workflow_version_id = '';
+  if (!project) return;
+  try {
+    const data = await api<{items: WorkflowVersion[]}>(`/api/v1/projects/${project}/workflow-versions`);
+    if (project === appState.selectedProjectId) workflowVersions.value = data.items;
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '版本加载失败', 'error');
+  }
+});
 const taskForm = reactive({
+  workflow_version_id: '',
   requirement_id: '',
   title: '',
   description: '',
@@ -115,6 +128,7 @@ async function submitTask() {
       method: 'POST',
       body: JSON.stringify({
         requirement_id: taskForm.requirement_id,
+        workflow_version_id: taskForm.workflow_version_id || undefined,
         title: taskForm.title.trim(),
         description: taskForm.description.trim(),
         assignee_member_ids: taskForm.assignee_member_ids,
@@ -310,6 +324,12 @@ async function submitWorkPackage() {
           </select>
         </div>
         <div>
+          <label v-if="workflowVersions.length" class="block text-xs mb-3">工作流版本
+            <select v-model="taskForm.workflow_version_id" class="mt-1 w-full h-9 px-2 border rounded border-light-outline-variant">
+              <option value="">项目当前配置</option>
+              <option v-for="v in workflowVersions" :key="v.id" :value="v.id">v{{v.version_number}} · {{v.stages.map(s => s.name).join(' / ')}}</option>
+            </select>
+          </label>
           <label class="block text-[12px] font-medium text-light-on-surface mb-1">任务标题 *</label>
           <input
             v-model="taskForm.title"

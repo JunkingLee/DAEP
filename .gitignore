@@ -44,3 +44,4 @@ Thumbs.db
 # --- Local agent tooling config ---
 .claude/settings.local.json
 .claude/
+web2.0/node_modules/

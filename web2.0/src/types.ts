@@ -106,6 +106,7 @@ export interface TaskItem {
 export type WorkflowNodeType = 'MANUAL' | 'AGENT' | 'SCRIPT' | 'CONDITION' | 'SUBWORKFLOW' | 'SYSTEM';
 
 export interface WorkflowStage {
+  agent_id?: string;
   key: string;
   name: string;
   order: number;
@@ -135,7 +136,23 @@ export interface WorkflowConditionRule {
   value: string | number | boolean | null | Array<string | number | boolean>;
 }
 
+export interface WorkflowVersion {
+  id: string;
+  version_number: number;
+  published_at: string;
+  snapshot_sha256: string;
+  stages: WorkflowStage[];
+}
+
 export interface WorkflowNodeConfig {
+  actor_member_ids?: string[];
+  gate?: {
+    enabled: boolean;
+    key: string;
+    approver_member_ids: string[];
+    approved_next_key: string;
+    rejected_next_key: string;
+  } | null;
   config_version: 1;
   node_type: WorkflowNodeType;
   inputs: WorkflowArtifactDeclaration[];
@@ -313,7 +330,6 @@ export interface AgentTaskGrantItem {
   agent_id: string;
   agent_name?: string;
   owner_member_id: string;
-  owner_name?: string;
   owner_name?: string;
   human_assignee_member_id: string;
   authorized_by_member_id: string;

@@ -67,9 +67,9 @@ def transition_step_instance(c, *, tenant_id: str, step_instance_id: str,
     current = str(row["status"])
     allowed = {
         "PENDING": {"READY", "CANCELLED"},
-        "READY": {"RUNNING", "COMPLETED", "CANCELLED"},
+        "READY": {"RUNNING", "PAUSED", "COMPLETED", "CANCELLED"},
         "RUNNING": {"COMPLETED", "REJECTED", "FAILED", "CANCELLED", "PAUSED"},
-        "PAUSED": {"RUNNING", "CANCELLED"},
+        "PAUSED": {"READY", "RUNNING", "CANCELLED"},
         "COMPLETED": set(), "REJECTED": set(), "FAILED": set(), "CANCELLED": set(),
     }
     if to_status != current and to_status not in allowed.get(current, set()):
@@ -132,6 +132,8 @@ def decide_gate(c, *, tenant_id: str, gate_instance_id: str, decision: str,
         (tenant_id, idempotency_key, gate_instance_id),
     ).fetchone()
     if existing:
+        if (existing["decided_by_member_id"],existing["decision"],existing["comment"]) != (decided_by_member_id,decision,comment or ""):
+            raise ValueError("Gate decision idempotency key conflict")
         return dict(existing)
     if gate["status"] != "WAITING":
         raise ValueError(f"gate is already resolved: {gate['status']}")
@@ -145,6 +147,8 @@ def decide_gate(c, *, tenant_id: str, gate_instance_id: str, decision: str,
            WHERE project_id=? AND member_id=?""",
         (run["project_id"], decided_by_member_id),
     ).fetchone()
+    if run["status"] != "ACTIVE":
+        raise ValueError("Workflow run is closed")
     if not member:
         raise PermissionError("Gate approver must remain a current project member")
     decision_id = _id("wfgdec")
@@ -192,6 +196,10 @@ def _workflow_run(c, *, tenant_id: str, workflow_run_id: str, lock: bool = False
     row = c.execute(sql, (tenant_id, workflow_run_id)).fetchone()
     if not row:
         raise LookupError("workflow run not found")
+    if row.get("workflow_version_id"):
+        from app.workflow.stores.runs import workflow_snapshot_digest
+        if workflow_snapshot_digest(row["workflow_snapshot_json"]) != row["workflow_snapshot_sha256"]:
+            raise ValueError("Workflow version snapshot integrity check failed")
     return dict(row)
 
 
@@ -329,6 +337,8 @@ def advance_completed_step(c, *, tenant_id: str, workflow_run_id: str,
     ).fetchone()
     if not step:
         raise LookupError("step instance not found")
+    if step["workflow_run_id"] != workflow_run_id:
+        raise LookupError("Step does not belong to this run")
     if step["status"] != "COMPLETED":
         return {"step": dict(step), "advanced": False, "reason": "step_not_completed"}
     step_definition = _json_object(step["step_definition_snapshot_json"], "step definition snapshot is invalid")
@@ -391,28 +401,32 @@ def select_next_branch(c, *, tenant_id: str, workflow_run_id: str,
     ).fetchone()
     if not step:
         raise LookupError("step instance not found")
-    existing = c.execute(
-        """SELECT * FROM workflow_run_events
+    previous = c.execute(
+        """SELECT id,actor_member_id,to_stage_key,stage_snapshot_json,comment FROM workflow_run_events
            WHERE tenant_id=? AND workflow_run_id=? AND event_type='BRANCH_SELECTED'
-             AND comment LIKE ? AND comment LIKE ?
-           ORDER BY sequence_no DESC LIMIT 1""",
-        (tenant_id, workflow_run_id, "idempotency:"+idempotency_key+"%",
-         "%step:"+step_instance_id+"%"),
-    ).fetchone()
-    if existing:
-        return {"idempotent": True, "event_id": existing["id"], "selected_next_key": selected_next_key}
-    selected = c.execute(
-        """SELECT id,comment FROM workflow_run_events
-           WHERE tenant_id=? AND workflow_run_id=? AND event_type='BRANCH_SELECTED'
-             AND from_stage_key=? AND comment LIKE ?
-           ORDER BY sequence_no DESC,id DESC LIMIT 1""",
-        (tenant_id, workflow_run_id, step["step_key"], "%step:"+step_instance_id+"%"),
-    ).fetchone()
-    if selected:
+           AND from_stage_key=? ORDER BY sequence_no DESC""",
+        (tenant_id, workflow_run_id, step["step_key"]),
+    ).fetchall()
+    for event in previous:
+        snapshot = _json_object(event["stage_snapshot_json"], "Invalid branch event")
+        if snapshot.get("step_instance_id"):
+            if snapshot["step_instance_id"] != step_instance_id:
+                continue
+            same_key = snapshot.get("idempotency_key") == idempotency_key
+        else:
+            marker = " step:" + step_instance_id + " branch:"
+            if marker not in event["comment"]:
+                continue
+            same_key = event["comment"].startswith("idempotency:" + idempotency_key + marker)
+        if (same_key and event["actor_member_id"] == decided_by_member_id
+                and event["to_stage_key"] == selected_next_key.strip().upper()):
+            return {"idempotent": True, "event_id": event["id"], "selected_next_key": event["to_stage_key"]}
         raise ValueError("a branch has already been selected for this Step Instance")
     if step["status"] != "COMPLETED":
         raise ValueError("branch selection requires a completed Step Instance")
     definition = _json_object(step["step_definition_snapshot_json"], "step definition snapshot is invalid")
+    if _configured_gate(definition):
+        raise ValueError("This step requires a gate decision")
     candidates = [str(x).strip() for x in definition.get("next_keys", [])
                   if str(x).strip()] if isinstance(definition.get("next_keys"), list) else []
     requested_target = str(selected_next_key).strip()
@@ -429,7 +443,7 @@ def select_next_branch(c, *, tenant_id: str, workflow_run_id: str,
         c, run=run, event_type="BRANCH_SELECTED", actor_member_id=decided_by_member_id,
         actor_type="MEMBER",
         comment="idempotency:"+idempotency_key+" step:"+step_instance_id+" branch:"+target+" "+(comment or ""),
-        stage=nodes[target.upper()], timestamp=timestamp,
+        stage={**nodes[target.upper()], "step_instance_id": step_instance_id, "idempotency_key": idempotency_key}, timestamp=timestamp,
     )
     next_step = _activate_next_step(
         c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, source_step=dict(step),
@@ -447,6 +461,10 @@ def _continue_after_gate(c, *, tenant_id: str, gate: dict[str, Any],
         (tenant_id, gate["step_instance_id"]),
     ).fetchone() if gate.get("step_instance_id") else None
     source = dict(step_row) if step_row else {"id": gate["step_instance_id"], "step_key": run["current_stage_key"]}
+    if decision == "CANCELLED":
+        c.execute("UPDATE workflow_runs SET status='CANCELLED',updated_at=?,completed_at=? WHERE tenant_id=? AND id=? AND status='ACTIVE'",
+                  (timestamp,timestamp,tenant_id,run["id"]))
+        return {"advanced": False, "reason": "gate_cancelled"}
     target = definition.get("approved_next_key") if decision == "APPROVED" else definition.get("rejected_next_key")
     if target:
         return _activate_next_step(
@@ -471,12 +489,14 @@ def pause_step_instance(c, *, tenant_id: str, workflow_run_id: str, step_instanc
                       (tenant_id, workflow_run_id, step_instance_id)).fetchone()
     if not step:
         raise LookupError("step instance not found")
-    if step["status"] not in {"READY", "RUNNING"}:
-        raise ValueError("only READY or RUNNING Step Instances can be paused")
     existing = c.execute("SELECT * FROM workflow_step_interventions WHERE tenant_id=? AND idempotency_key=?",
                          (tenant_id, idempotency_key)).fetchone()
     if existing:
+        if existing["step_instance_id"] != step_instance_id or existing["created_by_member_id"] != member_id or existing["reason"] != reason.strip():
+            raise ValueError("Pause idempotency key conflict")
         return dict(existing)
+    if step["status"] not in {"READY", "RUNNING"}:
+        raise ValueError("only READY or RUNNING Step Instances can be paused")
     intervention_id = _id("wfint")
     c.execute("""INSERT INTO workflow_step_interventions
         (id,tenant_id,workflow_run_id,step_instance_id,status,reason,created_by_member_id,created_at,idempotency_key)
@@ -496,6 +516,12 @@ def resume_step_instance(c, *, tenant_id: str, workflow_run_id: str, step_instan
                       (tenant_id, workflow_run_id, step_instance_id)).fetchone()
     if not step:
         raise LookupError("step instance not found")
+    replay = c.execute("""SELECT * FROM workflow_step_interventions
+        WHERE tenant_id=? AND resume_key=?""", (tenant_id, idempotency_key)).fetchone()
+    if replay:
+        if replay["step_instance_id"] != step_instance_id or replay["resolved_by_member_id"] != member_id or replay["resolution_note"] != resolution_note.strip():
+            raise ValueError("Resume idempotency key conflict")
+        return dict(replay)
     if step["status"] != "PAUSED":
         raise ValueError("only PAUSED Step Instances can be resumed")
     intervention = c.execute("""SELECT * FROM workflow_step_interventions
@@ -504,15 +530,11 @@ def resume_step_instance(c, *, tenant_id: str, workflow_run_id: str, step_instan
         (tenant_id, step_instance_id)).fetchone()
     if not intervention:
         raise LookupError("open intervention not found")
-    existing = c.execute("SELECT * FROM workflow_step_interventions WHERE tenant_id=? AND idempotency_key=?",
-                         (tenant_id, idempotency_key)).fetchone()
-    if existing:
-        return dict(existing)
     c.execute("""UPDATE workflow_step_interventions SET status='RESOLVED',resolution_note=?,
-        resolved_by_member_id=?,resolved_at=? WHERE tenant_id=? AND id=?""",
-        (resolution_note.strip(),member_id,timestamp,tenant_id,intervention["id"]))
+        resolved_by_member_id=?,resolved_at=?,resume_key=? WHERE tenant_id=? AND id=?""",
+        (resolution_note.strip(),member_id,timestamp,idempotency_key,tenant_id,intervention["id"]))
     transition_step_instance(c, tenant_id=tenant_id, step_instance_id=step_instance_id,
-                             to_status="RUNNING", timestamp=timestamp)
+                             to_status="RUNNING" if step["started_at"] else "READY", timestamp=timestamp)
     return dict(c.execute("SELECT * FROM workflow_step_interventions WHERE tenant_id=? AND id=?",
                           (tenant_id, intervention["id"])).fetchone())
 
@@ -532,7 +554,10 @@ def create_human_execution(c, *, tenant_id: str, workflow_run_id: str,
     if step["status"] not in {"READY", "RUNNING"}:
         raise ValueError("human execution requires a READY or RUNNING Step Instance")
     definition = _json_object(step["step_definition_snapshot_json"], "step definition snapshot is invalid")
-    actor_ids = definition.get("actor_member_ids") or definition.get("human_actor_member_ids") or []
+    config = definition.get("node_config") or {}
+    if config.get("node_type", "MANUAL") != "MANUAL":
+        raise ValueError("Only manual steps accept human executions")
+    actor_ids = config.get("actor_member_ids") or definition.get("actor_member_ids") or definition.get("human_actor_member_ids") or []
     if actor_ids and actor_member_id not in {str(x) for x in actor_ids}:
         raise PermissionError("member is not configured as the Human Step actor")
     if not actor_ids:
@@ -552,10 +577,13 @@ def create_human_execution(c, *, tenant_id: str, workflow_run_id: str,
         (tenant_id, step_instance_id, idempotency_key),
     ).fetchone()
     if existing:
+        if existing["actor_member_id"] != actor_member_id:
+            raise PermissionError("Human execution belongs to another member")
         return dict(existing)
-    if step["status"] == "READY":
-        transition_step_instance(c, tenant_id=tenant_id, step_instance_id=step_instance_id,
-                                 to_status="RUNNING", timestamp=timestamp)
+    if step["status"] != "READY":
+        raise ValueError("This step already has a running execution")
+    transition_step_instance(c, tenant_id=tenant_id, step_instance_id=step_instance_id,
+                             to_status="RUNNING", timestamp=timestamp)
     execution_id = _id("wfhexec")
     c.execute(
         """INSERT INTO workflow_human_step_executions
@@ -621,8 +649,18 @@ def create_artifact_revision(c, *, tenant_id: str, artifact_id: str, execution_i
     ).fetchone()
     if not artifact:
         raise LookupError("artifact not found")
+    # Each rework execution owns a new artifact row. Number its revisions within
+    # the same run, stage and declared output so a rework never overwrites v1.
     row = c.execute(
-        "SELECT COALESCE(MAX(revision_number),0) AS n FROM workflow_artifact_revisions WHERE tenant_id=? AND artifact_id=?",
+        """SELECT COALESCE(MAX(r.revision_number),0) AS n
+           FROM workflow_agent_execution_artifacts current_artifact
+           JOIN workflow_agent_executions current_execution ON current_execution.id=current_artifact.execution_id
+           JOIN workflow_agent_executions prior ON prior.workflow_run_id=current_execution.workflow_run_id
+             AND prior.stage_key=current_execution.stage_key AND prior.tenant_id=current_execution.tenant_id
+           JOIN workflow_agent_execution_artifacts a ON a.execution_id=prior.id
+             AND a.artifact_key=current_artifact.artifact_key AND a.tenant_id=current_artifact.tenant_id
+           JOIN workflow_artifact_revisions r ON r.artifact_id=a.id AND r.tenant_id=a.tenant_id
+           WHERE current_artifact.tenant_id=? AND current_artifact.id=?""",
         (tenant_id, artifact_id),
     ).fetchone()
     revision_number = int(row["n"] or 0) + 1
@@ -646,17 +684,44 @@ def record_agent_artifact_review(c, *, tenant_id: str, artifact_revision_id: str
     """Record an immutable human review for one Artifact Revision."""
     if decision not in {"APPROVED", "REJECTED"}:
         raise ValueError("unsupported Agent artifact review decision")
+    artifact = c.execute(
+        "SELECT review_status FROM workflow_agent_execution_artifacts WHERE tenant_id=? AND id=? FOR UPDATE",
+        (tenant_id, artifact_id),
+    ).fetchone()
+    if not artifact:
+        raise LookupError("Artifact not found")
     existing = c.execute(
         "SELECT * FROM workflow_agent_artifact_reviews WHERE tenant_id=? AND idempotency_key=?",
         (tenant_id, idempotency_key),
     ).fetchone()
     if existing:
+        if (existing["artifact_revision_id"], existing["reviewer_member_id"], existing["decision"], existing["comment"]) != (
+            artifact_revision_id, reviewer_member_id, decision, comment or ""
+        ) or existing["artifact_id"] != artifact_id:
+            raise ValueError("Review idempotency key conflict")
         return dict(existing)
-    revision = c.execute(
-        "SELECT id,artifact_id FROM workflow_artifact_revisions WHERE tenant_id=? AND id=?",
-        (tenant_id, artifact_revision_id),
+    if decision == "REJECTED" and not comment.strip():
+        raise ValueError("A rejection reason is required")
+    owner = c.execute(
+        """SELECT e.superseded_by_execution_id,r.status AS run_status,s.status AS step_status
+           FROM workflow_agent_execution_artifacts a JOIN workflow_agent_executions e
+             ON e.id=a.execution_id AND e.tenant_id=a.tenant_id
+           JOIN workflow_runs r ON r.id=e.workflow_run_id AND r.tenant_id=e.tenant_id
+           LEFT JOIN workflow_step_instances s ON s.id=e.step_instance_id
+           WHERE a.id=? AND a.tenant_id=?""", (artifact_id,tenant_id)
     ).fetchone()
-    if not revision or revision["artifact_id"] != artifact_id:
+    if not owner or owner["superseded_by_execution_id"] or owner["run_status"] != "ACTIVE":
+        raise ValueError("Only current executions in active runs can be reviewed")
+    if owner["step_status"] is not None and owner["step_status"] != "RUNNING":
+        raise ValueError("Agent step is not running")
+    if artifact["review_status"] != "PENDING":
+        raise ValueError("Artifact already reviewed")
+    revision = c.execute(
+        """SELECT id,artifact_id FROM workflow_artifact_revisions WHERE tenant_id=? AND artifact_id=?
+           ORDER BY revision_number DESC LIMIT 1""",
+        (tenant_id, artifact_id),
+    ).fetchone()
+    if not revision or revision["id"] != artifact_revision_id:
         raise LookupError("artifact revision not found")
     review_id = _id("wfarev")
     c.execute(
@@ -698,10 +763,17 @@ def record_agent_artifact_review(c, *, tenant_id: str, artifact_revision_id: str
         ).fetchone()
         if step and step["status"] == "RUNNING":
             if decision == "REJECTED":
-                transition_step_instance(
+                rejected = transition_step_instance(
                     c, tenant_id=tenant_id, step_instance_id=step["id"],
                     to_status="REJECTED", timestamp=timestamp,
                 )
+                definition = _json_object(rejected["step_definition_snapshot_json"], "Invalid step snapshot")
+                if definition.get("reject_target_key"):
+                    _activate_next_step(
+                        c, tenant_id=tenant_id, workflow_run_id=execution["workflow_run_id"],
+                        source_step=rejected, target_key=definition["reject_target_key"],
+                        timestamp=timestamp, rework=True,
+                    )
             else:
                 artifact_counts = c.execute(
                     """SELECT
@@ -723,3 +795,67 @@ def record_agent_artifact_review(c, *, tenant_id: str, artifact_revision_id: str
                         step_instance_id=step["id"], timestamp=timestamp,
                     )
     return review
+
+
+def execute_system_step(c, *, tenant_id, project_id, workflow_run_id, step_instance_id, member_id, timestamp):
+    """A system checkpoint performs no external work. Its instance ID is its replay key."""
+    step = c.execute(
+        """SELECT s.* FROM workflow_step_instances s JOIN workflow_runs r
+           ON r.id=s.workflow_run_id AND r.tenant_id=s.tenant_id
+           WHERE s.tenant_id=? AND r.project_id=? AND r.id=? AND s.id=? FOR UPDATE OF s""",
+        (tenant_id, project_id, workflow_run_id, step_instance_id),
+    ).fetchone()
+    if not step:
+        raise LookupError("System step not found")
+    run = _workflow_run(c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, lock=True)
+    definition = _json_object(step["step_definition_snapshot_json"], "Invalid step snapshot")
+    if (definition.get("node_config") or {}).get("node_type") != "SYSTEM":
+        raise ValueError("Expected a SYSTEM step")
+    if step["status"] == "COMPLETED":
+        return dict(step)
+    if run["status"] != "ACTIVE" or step["status"] != "READY" or step["step_key"] != run["current_stage_key"]:
+        raise ValueError("System step is not ready")
+    completed = transition_step_instance(c, tenant_id=tenant_id, step_instance_id=step_instance_id,
+                                         to_status="COMPLETED", timestamp=timestamp)
+    _append_run_event(c, run=run, event_type="SYSTEM_STEP_COMPLETED", actor_type="SYSTEM",
+                      actor_member_id=member_id, comment="System checkpoint completed",
+                      stage={**definition, "step_instance_id": step_instance_id}, timestamp=timestamp)
+    advance_completed_step(c, tenant_id=tenant_id, workflow_run_id=workflow_run_id,
+                           step_instance_id=step_instance_id, timestamp=timestamp)
+    return completed
+
+
+def plan_step_execution(c, *, tenant_id, project_id, workflow_run_id, step_instance_id, member_id, timestamp):
+    """Use the existing Worker queue, with one plan per Step Instance (including rework)."""
+    from app.workflow.stores.agent_execution import create_or_get_orchestrated_execution
+
+    step = c.execute(
+        """SELECT * FROM workflow_step_instances
+           WHERE tenant_id=? AND workflow_run_id=? AND id=? FOR UPDATE""",
+        (tenant_id, workflow_run_id, step_instance_id),
+    ).fetchone()
+    run = _workflow_run(c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, lock=True)
+    if not step or run["project_id"] != project_id:
+        raise LookupError("Agent step not found")
+    if run["status"] != "ACTIVE" or step["status"] not in {"READY", "RUNNING"} or step["step_key"] != run["current_stage_key"]:
+        raise ValueError("Agent step is not active")
+    definition = _workflow_snapshot_nodes(run)[step["step_key"]]
+    config = definition["node_config"]
+    if run["workflow_version_id"] and not c.execute(
+        """SELECT 1 FROM agents a JOIN agent_project_bindings b ON b.agent_id=a.id AND b.tenant_id=a.tenant_id
+           JOIN members m ON m.id=a.owner_member_id AND m.tenant_id=a.tenant_id
+           WHERE b.project_id=? AND a.tenant_id=? AND a.id=? AND a.owner_member_id=?
+             AND a.status='ACTIVE' AND b.status='ACTIVE' AND m.password_status='ACTIVE'""",
+        (project_id,tenant_id,definition.get("agent_id"),definition.get("owner_member_id")),
+    ).fetchone():
+        raise ValueError("Published Agent or owner is no longer active in this project")
+    if config.get("node_type") != "AGENT":
+        raise ValueError("Expected an Agent step")
+    execution, created = create_or_get_orchestrated_execution(
+        c, tenant_id=tenant_id, project_id=project_id, task_id=run["task_id"],
+        workflow_run_id=workflow_run_id, stage_key=step["step_key"],
+        profile_key=config["agent_profile_key"], initiated_by_member_id=member_id,
+        timeout_seconds=config["timeout_seconds"], max_retries=config["max_retries"],
+        retry_delay_seconds=config["retry_delay_seconds"], timestamp=timestamp,
+    )
+    return {"id": execution["id"], "step_instance_id": step_instance_id, "created": created}

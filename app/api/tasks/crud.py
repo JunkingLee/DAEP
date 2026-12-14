@@ -94,11 +94,15 @@ def register_task_crud_routes(
             event(c,'task.created',a['id'],tid,{'title':b.title})
             from app.workflow.stores.runs import start_workflow_run
             project_row=c.execute('SELECT tenant_id FROM projects WHERE id=?',(req['project_id'],)).fetchone()
-            workflow_config=project_workflow_config(c,req['project_id'])
+            if b.workflow_version_id:
+                from app.workflow.runtime.versions import version_stages
+                stages = version_stages(c, project_row['tenant_id'], req['project_id'], b.workflow_version_id)
+            else:
+                stages = project_workflow_config(c,req['project_id']).get('stages',[])
             start_workflow_run(
                 c,tenant_id=project_row['tenant_id'],project_id=req['project_id'],task_id=tid,
                 actor_member_id=a['id'],actor_type='MEMBER',
-                stages=workflow_config.get('stages',[]),stamp=task_stamp)
+                stages=stages,stamp=task_stamp,workflow_version_id=b.workflow_version_id)
         return task_detail(tid,authorization)
     def task_detail(tid,authorization):
         a=actor(authorization)

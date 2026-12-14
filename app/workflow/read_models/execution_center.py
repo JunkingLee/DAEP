@@ -77,7 +77,8 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
                                     workflow_run_id: str) -> dict[str, Any]:
     """Build the authoritative read model for one Workflow Run."""
     run = c.execute(
-        """SELECT wr.id,wr.project_id,wr.task_id,wr.status,wr.current_stage_key,
+        """SELECT wr.id,wr.project_id,wr.task_id,wr.status,wr.current_stage_key,wr.workflow_version_id,
+                  (SELECT version_number FROM workflow_versions WHERE id=wr.workflow_version_id) AS version_number,
                   wr.workflow_snapshot_json,wr.workflow_snapshot_sha256,
                   wr.started_at,wr.updated_at,wr.completed_at,
                   wr.parent_run_id,wr.restart_idempotency_key,wr.restart_reason,
@@ -112,6 +113,9 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
         definition = _json(row["step_definition_snapshot_json"], {})
         if not isinstance(definition, dict):
             definition = {}
+        config = definition.get("node_config") or {}
+        definition.setdefault("node_type", config.get("node_type"))
+        definition.setdefault("actor_member_ids", config.get("actor_member_ids", []))
         steps.append({
             **_dict(row),
             "definition": definition,
@@ -141,6 +145,8 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
             (tenant_id, workflow_run_id, *step_ids),
         ).fetchall()
         agent_executions = [_dict(x) for x in agent_rows]
+        for execution in agent_executions:
+            execution.pop("lease_token", None)
 
         human_rows = c.execute(
             f"""SELECT h.*,m.name AS actor_name
@@ -215,6 +221,8 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
             (tenant_id, workflow_run_id),
         ).fetchall()
         gates = [_dict(x) for x in gate_rows]
+        for gate in gates:
+            gate["approvers"] = _json(gate["approver_snapshot_json"], [])
         gate_ids = [x["id"] for x in gate_rows]
         if gate_ids:
             marks_g = ",".join("?" for _ in gate_ids)
@@ -244,7 +252,7 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
             } for x in event_rows]
 
     run_events = c.execute(
-        """SELECT id,event_type,to_stage_key,stage_snapshot_json,created_at,sequence_no
+        """SELECT id,event_type,to_stage_key,stage_snapshot_json,actor_member_id,comment,created_at,sequence_no
            FROM workflow_run_events
            WHERE tenant_id=? AND project_id=? AND workflow_run_id=?
            ORDER BY sequence_no,id""",
@@ -255,12 +263,11 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
     for row in run_events:
         if row["event_type"] == "BRANCH_SELECTED":
             comment = row.get("comment") or ""
-            selected_key = None
-            if "branch:" in comment:
-                selected_key = comment.split("branch:", 1)[1].split()[0].strip().upper() or None
+            selection = _json(row["stage_snapshot_json"], {})
             branch_selections.append({
                 "id": row["id"],
-                "selected_next_key": selected_key or row.get("to_stage_key"),
+                "selected_next_key": row["to_stage_key"],
+                "step_instance_id": selection.get("step_instance_id"),
                 "actor_member_id": row.get("actor_member_id"),
                 "created_at": row.get("created_at"),
                 "sequence_no": row.get("sequence_no"),
@@ -375,7 +382,14 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
 
     timeline.sort(key=lambda x: (x["at"] or "", x["kind"], x["id"]))
 
-    active_steps = [x for x in steps if x["status"] in ("PENDING", "READY", "RUNNING")]
+    active_steps = [x for x in steps if run["status"] == "ACTIVE" and x["status"] in ("PENDING", "READY", "RUNNING", "PAUSED")]
+    from app.workflow.stores.runs import workflow_snapshot_digest
+    integrity = "UNVERIFIED"
+    if run["workflow_snapshot_sha256"]:
+        try:
+            integrity = "TRUSTED" if workflow_snapshot_digest(run["workflow_snapshot_json"]) == run["workflow_snapshot_sha256"] else "MISMATCH"
+        except (TypeError, ValueError):
+            integrity = "MISMATCH"
     current_step = next((x for x in active_steps if x["step_key"] == run["current_stage_key"]), None)
     if current_step is None and active_steps:
         current_step = active_steps[0]
@@ -386,7 +400,7 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
             **_dict(run),
             "workflow_snapshot": snapshot,
             "current_step_instance_id": current_step["id"] if current_step else None,
-            "snapshot_integrity": "TRUSTED" if run["workflow_snapshot_sha256"] else "UNVERIFIED",
+            "snapshot_integrity": integrity,
         },
         "steps": steps,
         "agent_executions": agent_executions,

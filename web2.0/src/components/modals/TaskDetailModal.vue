@@ -11,11 +11,71 @@ import {
   isReviewer,
   loadMyAgents,
   myBoundProjectAgents,
+  navigateTo,
   refreshCurrentProject,
   showToast,
 } from '../../store/appStore';
 
-type DetailTab = 'overview' | 'artifacts' | 'workpackages' | 'regressions' | 'collab';
+import { resultLabel, type TaskWorkspace, type AgentResult } from '../../workspace';
+
+const workspace = ref<TaskWorkspace>();
+const resultError = ref('');
+const reviewNote = ref('');
+const reviewing = ref<AgentResult>();
+const focusedResult = ref<string|null>(null);
+const results = computed(() => {
+  const list = workspace.value?.results || [];
+  const selected = list.find(item => item.id === focusedResult.value);
+  return selected ? [selected,...list.filter(item => item !== selected)] : list;
+});
+let detailSeq = 0;
+const assignee = ref('');
+async function assign() {
+  const tid = appState.activeTaskId;
+  if (!tid || !assignee.value || busy.value) return;
+  busy.value = true;
+  try {
+    await api('/api/v1/tasks/'+tid+'/initial-assignee', {
+      method:'POST', body:JSON.stringify({member_id:assignee.value}),
+    });
+    showToast('已分派任务','success');
+    if (tid === appState.activeTaskId) await Promise.all([loadAll(tid),refreshCurrentProject()]);
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '分派失败','error');
+  } finally {
+    busy.value = false;
+  }
+}
+
+function showRun(item: AgentResult) {
+  appState.workflowExecutionTarget = {runId:item.workflow_run_id,executionId:item.execution_id};
+  appState.activeTaskId = null;
+  navigateTo('workflow-executions');
+}
+async function decide(decision: 'APPROVED' | 'REJECTED') {
+  const item = reviewing.value;
+  const pid = workspace.value?.project_id;
+  if (busy.value || !pid || !item?.revision_id || item.task_id !== appState.activeTaskId) return;
+  busy.value = true;
+  try {
+    await api('/api/v1/projects/'+pid+'/workflow-runs/'+item.workflow_run_id+'/artifacts/review', {
+      method:'POST', body:JSON.stringify({
+        artifact_id:item.id, artifact_revision_id:item.revision_id, decision,
+        comment:reviewNote.value.trim(), idempotency_key:'workspace-'+(crypto.randomUUID?.() || crypto.getRandomValues(new Uint32Array(4)).join('-')),
+      }),
+    });
+    reviewing.value = undefined;
+    showToast(decision === 'APPROVED' ? '交付已通过' : '交付已退回', 'success');
+    if (appState.activeTaskId === item.task_id) await loadAll(item.task_id);
+    if (pid === appState.selectedProjectId) await refreshCurrentProject();
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '审核失败','error');
+  } finally {
+    busy.value = false;
+  }
+}
+
+type DetailTab = 'results' | 'overview' | 'artifacts' | 'workpackages' | 'regressions' | 'collab';
 
 const activeTab = ref<DetailTab>('overview');
 const loading = ref(false);
@@ -70,6 +130,8 @@ function timelineSummary(item: Record<string, unknown>): string {
   }
   if (item.kind === 'message') return String(item.title || '协作消息');
   if (item.kind === 'artifact') return '提交了交付物';
+  if (item.event_type === 'task.created') return '创建任务';
+  if (item.event_type === 'task.assigned') return '分派任务';
   return String(item.event_type || '任务事件');
 }
 
@@ -187,72 +249,110 @@ function canReviewArtifact(version: Record<string, unknown>): boolean {
   return myOwnedAgentIds.value.has(String(version.agent_id || ''));
 }
 
-async function loadAll(tid: string) {
-  loading.value = true;
+let panelSeq = 0;
+const panelPending = ref(false);
+const panelError = ref('');
+type Rows = {items: Record<string,unknown>[]};
+async function loadPanel(tid: string, tab: DetailTab) {
+  const seq = ++panelSeq;
+  const live = () => seq === panelSeq && tid === appState.activeTaskId && activeTab.value === tab;
+  panelError.value = '';
+  panelPending.value = true;
+  const base = '/api/v1/tasks/' + tid;
   try {
-    const [
-      tData,
-      avRes,
-      aqRes,
-      wpRes,
-      wsRes,
-      wtRes,
-      aaRes,
-      regRes,
-      csRes,
-      cmRes,
-      cpRes,
-      cgRes,
-      waeRes,
-    ] = await Promise.all([
+    if (tab === 'collab') {
+      if (!Array.isArray(task.value?.assignees) || task.value.assignees.length !== 1) {
+        panelError.value = '协作前需要指定一名任务负责人。';
+        return;
+      }
+      const [session, messages, proposals, grants] = await Promise.all([
+        api<Record<string,unknown>>(base+'/collaboration-session'),
+        api<Rows>(base+'/collaboration-messages'),
+        api<Rows>(base+'/collaboration-proposals'),
+        api<Rows>(base+'/collaboration-grants'),
+      ]);
+      if (!live()) return;
+      collabSession.value = session;
+      collabMessages.value = messages.items;
+      collabProposals.value = proposals.items;
+      collabGrants.value = grants.items;
+    } else if (tab === 'workpackages') {
+      const [packages,summary] = await Promise.all([
+        api<Record<string,unknown>[]>(base+'/work-packages'),
+        api<Record<string,unknown>>(base+'/work-summary'),
+      ]);
+      if (!live()) return;
+      workPackages.value = packages;
+      workSummary.value = summary;
+    } else if (tab === 'regressions') {
+      const data = await api<Rows>(base+'/regressions');
+      if (live()) regressions.value = data.items;
+    } else if (tab === 'artifacts') {
+      const data = await api<Record<string,unknown>>(base+'/artifact-quality').catch(() => null);
+      if (live()) artifactQuality.value = data;
+    }
+  } catch (err) {
+    if (live()) panelError.value = err instanceof Error ? err.message : '加载失败';
+  } finally {
+    if (live()) panelPending.value = false;
+  }
+}
+function showPanel(tab: DetailTab) {
+  activeTab.value = tab;
+  if (appState.activeTaskId) void loadPanel(appState.activeTaskId,tab);
+}
+
+async function loadAll(tid: string) {
+  if (appState.activeTaskId !== tid) return;
+  const seq = ++detailSeq;
+  loading.value = true;
+  resultError.value = '';
+  try {
+    const [context,tData,avRes,wtRes,aaRes,waeRes] = await Promise.all([
+      api<TaskWorkspace>(`/api/v1/tasks/${tid}/workspace`).catch(() => undefined),
       api<Record<string, unknown>>(`/api/v1/tasks/${tid}`),
-      api<{ items: Array<Record<string, unknown>> }>(`/api/v1/tasks/${tid}/artifact-versions`),
-      api<Record<string, unknown>>(`/api/v1/tasks/${tid}/artifact-quality`).catch(() => null),
-      api<Array<Record<string, unknown>>>(`/api/v1/tasks/${tid}/work-packages`).catch(() => []),
-      api<Record<string, unknown>>(`/api/v1/tasks/${tid}/work-summary`).catch(() => null),
-      api<{ items: Array<Record<string, unknown>> }>(`/api/v1/tasks/${tid}/work-timeline`).catch(() => ({ items: [] })),
-      api<{ items: Array<Record<string, unknown>> }>(`/api/v1/tasks/${tid}/agent-assignments`).catch(() => ({ items: [] })),
-      api<{ items: Array<Record<string, unknown>> }>(`/api/v1/tasks/${tid}/regressions`).catch(() => ({ items: [] })),
-      api<Record<string, unknown>>(`/api/v1/tasks/${tid}/collaboration-session`).catch(() => null),
-      api<{ items: Array<Record<string, unknown>> }>(`/api/v1/tasks/${tid}/collaboration-messages`).catch(() => ({ items: [] })),
-      api<{ items: Array<Record<string, unknown>> }>(`/api/v1/tasks/${tid}/collaboration-proposals`).catch(() => ({ items: [] })),
-      api<{ items: Array<Record<string, unknown>> }>(`/api/v1/tasks/${tid}/collaboration-grants`).catch(() => ({ items: [] })),
+      api<Rows>(`/api/v1/tasks/${tid}/artifact-versions`),
+      api<Rows>(`/api/v1/tasks/${tid}/work-timeline`).catch(() => ({items:[]})),
+      api<Rows>(`/api/v1/tasks/${tid}/agent-assignments`).catch(() => ({items:[]})),
       appState.selectedProjectId
-        ? api<{ items: Array<Record<string, unknown>> }>(
+        ? api<Rows>(
             `/api/v1/projects/${appState.selectedProjectId}/workflow-agent-executions?task_id=${encodeURIComponent(tid)}&limit=50&offset=0`,
           ).catch(() => ({ items: [] }))
         : Promise.resolve({ items: [] }),
     ]);
-
+    if (seq !== detailSeq || tid !== appState.activeTaskId) return;
+    workspace.value = context;
+    if (!context) resultError.value = '暂时无法读取交付记录';
     task.value = tData;
     progressForm.progress = Number(tData.progress ?? 0);
     selectedDeps.value = Array.isArray(tData.dependencies) ? tData.dependencies.map(String) : [];
     artifactVersions.value = avRes.items || [];
-    artifactQuality.value = aqRes;
-    workPackages.value = Array.isArray(wpRes) ? wpRes : [];
-    workSummary.value = wsRes;
     timelineItems.value = wtRes.items || [];
     agentAssignments.value = aaRes.items || [];
-    regressions.value = regRes.items || [];
-    collabSession.value = csRes;
-    collabMessages.value = cmRes.items || [];
-    collabProposals.value = cpRes.items || [];
-    collabGrants.value = cgRes.items || [];
     workflowAgentExecutions.value = waeRes.items || [];
+    void loadPanel(tid,activeTab.value);
     selectedExecutionId.value = '';
     executionEvents.value = [];
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '加载任务详情失败', 'error');
+    if (seq === detailSeq) showToast(err instanceof Error ? err.message : '加载任务详情失败', 'error');
   } finally {
-    loading.value = false;
+    if (seq === detailSeq) loading.value = false;
   }
 }
 
 watch(
   () => appState.activeTaskId,
   (tid) => {
+    detailSeq++;
+    assignee.value = '';
+    workspace.value = undefined;
+    reviewing.value = undefined;
+    task.value = null;
     if (tid) {
-      activeTab.value = 'overview';
+      activeTab.value = appState.taskFocus;
+      focusedResult.value = appState.focusedResultId;
+      appState.focusedResultId = null;
+      appState.taskFocus = 'overview';
       showManualProgress.value = false;
       showManualArtifact.value = false;
       loadAll(tid);
@@ -657,6 +757,7 @@ function toggleDep(depId: string) {
     :open="Boolean(appState.activeTaskId)"
     :title="String(task?.title || '任务详情与协作空间')"
     :subtitle="task ? `任务 ID: ${task.id} · 更新于 ${formatTime(String(task.updated_at || ''))}` : '正在加载…'"
+    drawer
     max-width-class="max-w-5xl"
     @close="appState.activeTaskId = null"
   >
@@ -664,6 +765,7 @@ function toggleDep(depId: string) {
       正在加载任务执行上下文与协作记录…
     </div>
 
+    <div v-else-if="!task" class="empty">任务加载失败<button v-if="appState.activeTaskId" @click="loadAll(appState.activeTaskId)">重试</button></div>
     <div v-else-if="task" class="space-y-5">
       <div
         v-if="isProjectClosed"
@@ -691,6 +793,7 @@ function toggleDep(depId: string) {
 
         <div v-if="!isProjectClosed" class="flex flex-wrap items-center gap-2">
           <button
+            v-if="Array.isArray(task.assignees) && task.assignees.length === 1 && task.assignees[0].id === appState.me?.id"
             type="button"
             class="h-8 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] font-medium hover:bg-light-surface-container-low"
             @click="appState.modals.executionGrant = true"
@@ -706,20 +809,29 @@ function toggleDep(depId: string) {
               appState.modals.createWorkPackage = true;
             "
           >
-            + 拆解 Work Package
+            拆分工作包
           </button>
         </div>
       </div>
 
-      <!-- Inner Tabs -->
-      <div class="flex flex-wrap gap-1 border-b border-light-outline-variant">
+      <form v-if="(activeTab === 'overview' || activeTab === 'collab') && isManager && !isProjectClosed && workspace?.task.unassigned && task.status !== 'DONE'"
+        class="result-banner flex-wrap" @submit.prevent="assign">
+        <label for="first-assignee">分派任务</label>
+        <select id="first-assignee" v-model="assignee" class="bg-white rounded-lg p-2 flex-1 min-w-0">
+          <option disabled value="">选择项目成员</option>
+          <option v-for="m in appState.projectMembers" :key="m.id" :value="m.id">{{m.name}}</option>
+        </select>
+        <button :disabled="busy || !assignee" class="text-light-primary px-2">确认分派</button>
+      </form>
+      <div class="detail-tabs">
         <button
           v-for="t in [
             { id: 'overview', label: '概览与进度' },
+            { id: 'results', label: `Agent 交付 (${workspace?.results.length || 0})` },
             { id: 'artifacts', label: `交付物与质量 (${artifactVersions.length})` },
-            { id: 'workpackages', label: `Work Packages (${workPackages.length})` },
-            { id: 'regressions', label: `回归测试 (${regressions.length})` },
-            { id: 'collab', label: `任务协作空间 (${collabMessages.length})` },
+            { id: 'workpackages', label: '工作包' },
+            { id: 'regressions', label: '回归测试' },
+            { id: 'collab', label: '任务协作空间' },
           ] as const"
           :key="t.id"
           type="button"
@@ -729,11 +841,49 @@ function toggleDep(depId: string) {
               ? 'border-light-primary text-light-primary'
               : 'border-transparent text-light-on-surface-variant hover:text-light-on-surface'
           "
-          @click="activeTab = t.id"
+          @click="showPanel(t.id)"
         >
           {{ t.label }}
         </button>
       </div>
+
+      <p v-if="panelPending" role="status" class="py-6 text-center">正在加载…</p>
+      <p v-else-if="panelError" role="alert">{{panelError}} <button v-if="activeTab !== 'collab' || !workspace?.task.unassigned" class="text-light-primary" @click="showPanel(activeTab)">重试</button></p>
+      <template v-else>
+      <section v-if="activeTab === 'results'" class="space-y-3">
+        <p v-if="resultError">{{resultError}} <button class="text-light-primary" @click="loadAll(String(task.id))">重试</button></p>
+        <p v-else-if="!workspace?.results.length" class="empty">这项任务暂时没有 Agent 交付。</p>
+        <article v-for="item in results" :key="item.id" class="review-card p-4 border border-light-outline-variant rounded-xl space-y-3">
+          <div class="flex justify-between gap-3">
+            <h3 class="font-semibold break-all">{{item.title}}</h3>
+            <span class="text-sm shrink-0">{{resultLabel(item.review_status)}}</span>
+          </div>
+          <p class="text-sm text-light-on-surface-variant">{{item.profile_key}} · {{formatTime(item.created_at)}} <span v-if="item.revision_number">· 版本 {{item.revision_number}}</span></p>
+          <div v-if="item.uri" class="break-all text-sm">
+            <a v-if="/^https?:\/\//i.test(item.uri)" :href="item.uri" target="_blank" rel="noopener noreferrer" class="text-light-primary underline">{{item.uri}}</a>
+            <code v-else>{{item.uri}}</code>
+          </div>
+          <p v-if="item.commit_sha" class="font-mono text-xs break-all">{{item.commit_sha}}</p>
+          <button class="text-sm text-light-primary" @click="showRun(item)">查看执行轨迹</button>
+          <p v-if="item.review_comment" class="text-sm">{{item.review_comment}}</p>
+          <template v-if="isReviewer && !isProjectClosed && item.review_status === 'PENDING' && item.revision_id">
+            <button v-if="reviewing?.id !== item.id" class="text-light-primary" @click="reviewing=item;reviewNote=''">审核此版本</button>
+            <div v-else class="space-y-3">
+              <textarea v-model="reviewNote" aria-label="审核意见" placeholder="填写审核意见" class="border rounded-lg w-full p-3"></textarea>
+              <div class="flex gap-4">
+                <button :disabled="busy || !reviewNote.trim()" class="bg-light-primary text-white px-4 py-2" @click="decide('APPROVED')">确认通过</button>
+                <button :disabled="busy || !reviewNote.trim()" class="text-light-error" @click="decide('REJECTED')">退回修改</button>
+                <button :disabled="busy" @click="reviewing=undefined">取消</button>
+              </div>
+            </div>
+          </template>
+        </article>
+      </section>
+      <button v-if="activeTab === 'overview' && workspace?.results.length" class="result-banner" @click="showPanel('results')">
+        <span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span>
+        {{workspace.results.length}} 份 Agent 交付 · {{workspace.results[0].title}}
+        <span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>
+      </button>
 
       <!-- Tab 1: Overview & Progress & Review & Dependencies -->
       <div v-if="activeTab === 'overview'" class="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -748,14 +898,14 @@ function toggleDep(depId: string) {
           <!-- Execution Monitoring & Human Intervention -->
           <section class="p-4 rounded-lg border border-light-outline-variant space-y-3">
             <div class="flex items-center justify-between gap-2">
-              <h3 class="text-[14px] font-semibold text-light-on-surface">执行监督与人工干预</h3>
+              <h3 class="text-[14px] font-semibold text-light-on-surface">执行进度</h3>
               <button
                 v-if="!isProjectClosed"
                 type="button"
                 class="text-[12px] text-light-primary hover:underline"
                 @click="showManualProgress = !showManualProgress"
               >
-                {{ showManualProgress ? '收起人工进度调整' : '人工兜底调整进度' }}
+                {{ showManualProgress ? '收起人工进度调整' : '调整进度' }}
               </button>
             </div>
             <p class="text-[12px] text-light-on-surface-variant">
@@ -801,7 +951,7 @@ function toggleDep(depId: string) {
             </div>
           </section>
 
-          <!-- Workflow Agent Execution Observability -->
+          <details class="fold"><summary>执行记录</summary><!-- Workflow Agent Execution Observability -->
           <section class="p-4 rounded-lg border border-light-outline-variant space-y-3 lg:col-span-2">
             <div class="flex items-center justify-between gap-2">
               <div>
@@ -862,7 +1012,7 @@ function toggleDep(depId: string) {
                 </li>
               </ol>
             </div>
-          </section>
+          </section></details>
 
           <!-- Review & Workflow Transition -->
           <section class="p-4 rounded-lg border border-light-outline-variant space-y-3">
@@ -934,7 +1084,7 @@ function toggleDep(depId: string) {
         </div>
 
         <div class="space-y-4">
-          <!-- Agent Task Assignment -->
+          <details class="fold"><summary>指派 Agent</summary><!-- Agent Task Assignment -->
           <section class="p-4 rounded-lg border border-light-outline-variant space-y-3">
             <div class="flex items-center justify-between">
               <h3 class="text-[14px] font-semibold text-light-on-surface">Agent 任务指派</h3>
@@ -984,9 +1134,9 @@ function toggleDep(depId: string) {
                 </div>
               </li>
             </ul>
-          </section>
+          </section></details>
 
-          <!-- Dependencies Editor -->
+          <details class="fold"><summary>前置依赖</summary><!-- Dependencies Editor -->
           <section class="p-4 rounded-lg border border-light-outline-variant space-y-2.5">
             <div class="flex items-center justify-between">
               <h3 class="text-[14px] font-semibold text-light-on-surface">前置依赖任务</h3>
@@ -1020,7 +1170,7 @@ function toggleDep(depId: string) {
                 <span class="font-mono text-[11px] text-light-on-surface-variant shrink-0">{{ ot.status }}</span>
               </label>
             </div>
-          </section>
+          </section></details>
 
           <!-- Task Event Timeline -->
           <section class="p-4 rounded-lg border border-light-outline-variant space-y-3">
@@ -1478,6 +1628,7 @@ function toggleDep(depId: string) {
           </div>
         </div>
       </div>
+      </template>
     </div>
   </ModalShell>
 </template>

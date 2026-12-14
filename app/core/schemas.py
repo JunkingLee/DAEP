@@ -16,6 +16,7 @@ class RequirementIn(BaseModel):
     acceptance_criteria:list[str]=Field(default_factory=list)
 
 class TaskIn(BaseModel):
+    workflow_version_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
     requirement_id:str
     title:str=Field(min_length=1,max_length=200)
     description:str=Field(default='',max_length=10000)
@@ -90,6 +91,8 @@ class ProjectDecisionIn(BaseModel):
     due_at:Optional[str]=Field(default=None,max_length=40)
 
 class WorkflowStageIn(BaseModel):
+    agent_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    reject_target_key: Optional[str] = Field(default=None, min_length=1, max_length=80)
     name:str=Field(min_length=1,max_length=120)
     key:str=Field(min_length=1,max_length=80)
     order:int=Field(ge=1,le=100)

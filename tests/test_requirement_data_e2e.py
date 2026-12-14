@@ -43,7 +43,7 @@ def test_requirement_acceptance_criteria_survives_api_to_browser_rendering(daep_
             page.locator("#login-username").fill(ADMIN_USERNAME)
             page.locator("#login-password").fill(ADMIN_PASSWORD)
             page.get_by_role("button", name="登录并进入平台").click()
-            expect(page.get_by_role("button", name="项目总览")).to_be_visible(timeout=20000)
+            expect(page.get_by_role("button", name="工作台", exact=True)).to_be_visible(timeout=20000)
 
             setup = page.evaluate(
                 """async (criteria) => {
@@ -98,7 +98,7 @@ def test_requirement_acceptance_criteria_survives_api_to_browser_rendering(daep_
             # The project was created after the app loaded its project list.
             # Reload so the normal session bootstrap fetches the newly created project.
             page.reload(wait_until="networkidle")
-            expect(page.get_by_role("button", name="项目总览")).to_be_visible(timeout=20000)
+            expect(page.get_by_role("button", name="工作台", exact=True)).to_be_visible(timeout=20000)
 
             # Switch to the project through the real application control.
             project_switcher = page.get_by_role("combobox", name="切换当前项目")
@@ -106,6 +106,7 @@ def test_requirement_acceptance_criteria_survives_api_to_browser_rendering(daep_
             expect(project_option).to_have_count(1, timeout=10000)
             project_switcher.select_option(setup["projectId"])
 
+            page.get_by_role("button", name="项目", exact=True).click()
             page.get_by_role("button", name="工作与看板").click()
             expect(page.get_by_role("heading", name="工作与任务看板")).to_be_visible(timeout=20000)
             page.get_by_role("button", name=re.compile(r"需求列表与验收")).click()
@@ -125,6 +126,7 @@ def test_requirement_acceptance_criteria_survives_api_to_browser_rendering(daep_
             page.reload(wait_until="networkidle")
             project_switcher = page.get_by_role("combobox", name="切换当前项目")
             project_switcher.select_option(setup["projectId"])
+            page.get_by_role("button", name="项目", exact=True).click()
             page.get_by_role("button", name="工作与看板").click()
             expect(page.get_by_role("heading", name="工作与任务看板")).to_be_visible(timeout=20000)
             page.get_by_role("button", name=re.compile(r"需求列表与验收")).click()

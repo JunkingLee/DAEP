@@ -1,6 +1,7 @@
 """Project-scoped Workflow execution center read APIs."""
 from __future__ import annotations
 import json
+from app.workflow.runtime.service import create_step_instance, execute_system_step, plan_step_execution
 from app.workflow.stores.runs import workflow_snapshot_digest
 from fastapi import Header, HTTPException
 from pydantic import BaseModel, Field
@@ -101,7 +102,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             total = c.execute(f"SELECT COUNT(*) AS n {joins} WHERE {where}", tuple(args)).fetchone()["n"]
             rows = c.execute(f"""SELECT wr.id,wr.project_id,wr.task_id,t.title AS task_title,
                 r.id AS requirement_id,r.title AS requirement_title,wr.status,wr.current_stage_key,
-                wr.started_at,wr.updated_at,wr.completed_at
+                wr.started_at,wr.updated_at,wr.completed_at,wr.workflow_version_id
                 {joins}
                 WHERE {where} ORDER BY wr.updated_at DESC,wr.id LIMIT ? OFFSET ?""",
                 tuple(args)+(limit,offset)).fetchall()
@@ -126,11 +127,42 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 raise HTTPException(404, str(exc)) from exc
 
 
+    @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/steps/{step_instance_id}/agent-execution")
+    def plan_agent_step(project_id: str, run_id: str, step_instance_id: str, authorization: str = Header(None)):
+        with conn() as c:
+            member, tenant_id = project_context(c, project_id, authorization)
+            require_project_access(c, project_id, member, write=True)
+            try:
+                return plan_step_execution(c, tenant_id=tenant_id, project_id=project_id,
+                    workflow_run_id=run_id, step_instance_id=step_instance_id,
+                    member_id=member["id"], timestamp=now())
+            except LookupError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/steps/{step_instance_id}/system-execution")
+    def run_system_step(project_id: str, run_id: str, step_instance_id: str, authorization: str = Header(None)):
+        with conn() as c:
+            member, tenant_id = project_context(c, project_id, authorization)
+            require_project_access(c, project_id, member, write=True)
+            try:
+                return execute_system_step(c, tenant_id=tenant_id, project_id=project_id,
+                    workflow_run_id=run_id, step_instance_id=step_instance_id,
+                    member_id=member["id"], timestamp=now())
+            except LookupError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+
     @app.post("/api/v1/projects/{project_id}/workflow-runs/{run_id}/steps/{step_instance_id}/human-execution")
     def start_human_execution(project_id: str, run_id: str, step_instance_id: str,
                               body: HumanStepExecutionIn, authorization: str = Header(None)):
         with conn() as c:
             current, tenant_id = project_context(c, project_id, authorization)
+            if not c.execute("SELECT 1 FROM workflow_runs WHERE tenant_id=? AND project_id=? AND id=? AND status='ACTIVE'",
+                             (tenant_id, project_id, run_id)).fetchone():
+                raise HTTPException(404, "Active workflow run not found")
             if str(body.actor_member_id) != str(current["id"]):
                 raise HTTPException(403, "Human Step actor must be the authenticated member")
             try:
@@ -152,7 +184,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 """SELECT e.id
                    FROM workflow_human_step_executions e
                    JOIN workflow_runs wr ON wr.id=e.workflow_run_id AND wr.tenant_id=e.tenant_id
-                   WHERE e.tenant_id=? AND e.id=? AND e.workflow_run_id=? AND wr.project_id=?""",
+                   WHERE e.tenant_id=? AND e.id=? AND e.workflow_run_id=? AND wr.project_id=? AND wr.status='ACTIVE'""",
                 (tenant_id, execution_id, run_id, project_id),
             ).fetchone()
             if not ownership:
@@ -171,6 +203,10 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                             body: WorkflowStepPauseIn, authorization: str = Header(None)):
         with conn() as c:
             current, tenant_id = project_context(c, project_id, authorization)
+            require_project_access(c, project_id, current, write=True)
+            if not c.execute("SELECT 1 FROM workflow_runs WHERE tenant_id=? AND project_id=? AND id=? AND status='ACTIVE'",
+                             (tenant_id, project_id, run_id)).fetchone():
+                raise HTTPException(404, "Active Workflow Run not found")
             try:
                 result = pause_step_instance(c, tenant_id=tenant_id, workflow_run_id=run_id,
                     step_instance_id=step_instance_id, member_id=current["id"],
@@ -184,6 +220,10 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                              body: WorkflowStepResumeIn, authorization: str = Header(None)):
         with conn() as c:
             current, tenant_id = project_context(c, project_id, authorization)
+            require_project_access(c, project_id, current, write=True)
+            if not c.execute("SELECT 1 FROM workflow_runs WHERE tenant_id=? AND project_id=? AND id=? AND status='ACTIVE'",
+                             (tenant_id, project_id, run_id)).fetchone():
+                raise HTTPException(404, "Active Workflow Run not found")
             try:
                 result = resume_step_instance(c, tenant_id=tenant_id, workflow_run_id=run_id,
                     step_instance_id=step_instance_id, member_id=current["id"],
@@ -198,6 +238,10 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                                 authorization: str = Header(None)):
         with conn() as c:
             current, tenant_id = project_context(c, project_id, authorization)
+            require_project_access(c, project_id, current, write=True)
+            if not c.execute("SELECT 1 FROM workflow_runs WHERE tenant_id=? AND project_id=? AND id=? AND status='ACTIVE'",
+                             (tenant_id, project_id, run_id)).fetchone():
+                raise HTTPException(404, "Active Workflow Run not found")
             try:
                 result = select_next_branch(
                     c, tenant_id=tenant_id, workflow_run_id=run_id,
@@ -236,6 +280,11 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             ).fetchone()
             if not artifact:
                 raise HTTPException(404, "Artifact not found in Workflow Run")
+            if current.get("role") != "admin" and not c.execute(
+                """SELECT 1 FROM project_members WHERE project_id=? AND member_id=?
+                   AND role IN ('owner','manager','reviewer')""", (project_id, current["id"])
+            ).fetchone():
+                raise HTTPException(403, "Reviewer role required")
             revision = c.execute(
                 """SELECT ar.id,ar.artifact_id,ar.execution_id,ar.step_instance_id
                    FROM workflow_artifact_revisions ar
@@ -995,12 +1044,14 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             current, tenant_id = project_context(c, project_id, authorization)
             require_project_access(c, project_id, current, write=True)
             run = c.execute(
-                """SELECT id,task_id,status,current_stage_key,workflow_snapshot_json,workflow_snapshot_sha256
+                """SELECT id,task_id,status,current_stage_key,workflow_version_id,workflow_snapshot_json,workflow_snapshot_sha256
                    FROM workflow_runs WHERE tenant_id=? AND project_id=? AND id=?""",
                 (tenant_id, project_id, run_id),
             ).fetchone()
             if not run:
                 raise HTTPException(404, "Workflow Run not found")
+            if run["workflow_version_id"]:
+                raise HTTPException(409, "Use the active step or gate for a published workflow")
             if run["status"] != "ACTIVE":
                 raise HTTPException(409, "Workflow Run is not active")
             if run["current_stage_key"] != expected_stage.strip():
@@ -1238,6 +1289,15 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 (stamp, stamp, tenant_id, project_id, run_id))
             if changed.rowcount != 1:
                 raise HTTPException(409, "Workflow Run changed concurrently; refresh and retry")
+            c.execute("""UPDATE workflow_step_instances SET status='CANCELLED',updated_at=?,completed_at=?
+                WHERE tenant_id=? AND workflow_run_id=? AND status IN ('READY','RUNNING','PAUSED','PENDING')""",
+                (stamp,stamp,tenant_id,run_id))
+            c.execute("""UPDATE workflow_gate_instances SET status='CANCELLED',resolved_at=?
+                WHERE tenant_id=? AND workflow_run_id=? AND status='WAITING'""",(stamp,tenant_id,run_id))
+            c.execute("""UPDATE workflow_human_step_executions SET status='CANCELLED',updated_at=?,completed_at=?
+                WHERE tenant_id=? AND workflow_run_id=? AND status='RUNNING'""",(stamp,stamp,tenant_id,run_id))
+            c.execute("""UPDATE workflow_step_interventions SET status='CANCELLED',resolved_at=?
+                WHERE tenant_id=? AND workflow_run_id=? AND status='OPEN'""",(stamp,tenant_id,run_id))
             try:
                 snapshot = json.loads(row["workflow_snapshot_json"] or "[]")
             except (TypeError, ValueError):
@@ -1270,7 +1330,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
         with conn() as c:
             current, tenant_id = project_context(c, project_id, authorization)
             require_project_access(c, project_id, current, write=True)
-            parent = c.execute("""SELECT id,task_id,status,workflow_snapshot_json,workflow_snapshot_sha256
+            parent = c.execute("""SELECT id,task_id,status,workflow_snapshot_json,workflow_snapshot_sha256,workflow_version_id
                 FROM workflow_runs WHERE tenant_id=? AND project_id=? AND id=?""",
                 (tenant_id, project_id, run_id)).fetchone()
             if not parent:
@@ -1344,7 +1404,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 )""", (parent["task_id"], project_id, tenant_id)).fetchone()
             if not task_row:
                 raise HTTPException(404, "Workflow Run task not found")
-            if stage_key in ("DONE", "CANCELLED", "CLOSED", "ARCHIVED"):
+            if not parent["workflow_version_id"] and stage_key in ("DONE", "CANCELLED", "CLOSED", "ARCHIVED"):
                 raise HTTPException(409, detail={
                     "code": "WORKFLOW_RUN_INVALID_INITIAL_STAGE",
                     "message": "Restart snapshot cannot start from a terminal stage",
@@ -1354,11 +1414,11 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
             new_id = "wfr_" + __import__("uuid").uuid4().hex[:16]
             inserted = c.execute("""INSERT INTO workflow_runs
                 (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
-                 workflow_snapshot_sha256,started_at,updated_at,parent_run_id,restart_idempotency_key,restart_reason)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
+                 workflow_snapshot_sha256,started_at,updated_at,parent_run_id,restart_idempotency_key,restart_reason,workflow_version_id)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
                 (new_id,tenant_id,project_id,parent["task_id"],"ACTIVE",stage_key,
                  parent["workflow_snapshot_json"],parent["workflow_snapshot_sha256"],stamp,stamp,
-                 run_id,key,reason.strip()))
+                 run_id,key,reason.strip(),parent["workflow_version_id"]))
             if inserted.rowcount != 1:
                 prior = c.execute("""SELECT id,parent_run_id,status,current_stage_key FROM workflow_runs
                     WHERE tenant_id=? AND project_id=? AND task_id=? AND restart_idempotency_key=?""",
@@ -1375,6 +1435,8 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                     "active_workflow_run_id":active["id"] if active else None,
                     "message":"Task already has an ACTIVE Workflow Run",
                 })
+            create_step_instance(c, tenant_id=tenant_id, workflow_run_id=new_id, step_key=stage_key,
+                                 step_definition=initial, timestamp=stamp, status="READY", attempt_no=1)
             # The new Run becomes the source of truth for the Task's workflow stage.
             # Reset progress because prior delivery evidence belongs to the parent attempt.
             c.execute("""UPDATE tasks SET status=?,progress=?,updated_at=?

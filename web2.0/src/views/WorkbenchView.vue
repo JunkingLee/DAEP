@@ -1,344 +1,180 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { formatTime, taskStatusMeta } from '../api';
-import StatusTag from '../components/StatusTag.vue';
-import {
-  appState,
-  currentProject,
-  currentProjectRole,
-  currentWorkFunction,
-  isManager,
-  isProjectClosed,
-  navigateTo,
-  roleDisplayLabel,
-} from '../store/appStore';
+import { api, appState, canCreateWorkItems, currentWorkFunction, isProjectClosed, navigateTo } from '../store/appStore';
+import { resultLabel, type Workbench } from '../workspace';
 
-type RoleLens = 'auto' | 'manager' | 'product' | 'developer' | 'tester' | 'reviewer';
-const selectedRoleView = ref<RoleLens>('auto');
-
-const effectiveRole = computed<Exclude<RoleLens, 'auto'>>(() => {
-  if (selectedRoleView.value !== 'auto') return selectedRoleView.value;
-  if (isManager.value) return 'manager';
-  if (currentProjectRole.value === 'reviewer') return 'reviewer';
-  if (currentWorkFunction.value === 'product') return 'product';
-  if (currentWorkFunction.value === 'tester') return 'tester';
-  return 'developer';
-});
-
-const roleLensLabel = computed(() => {
-  const map: Record<Exclude<RoleLens, 'auto'>, string> = {
-    manager: '项目管理视角 · 聚焦卡点、待审与未认领任务',
-    product: '产品交付视角 · 聚焦需求拆解与验收标准达成',
-    developer: '研发执行视角 · 聚焦指派给我的待办与在研任务',
-    tester: '测试验证视角 · 聚焦待验证任务与未闭环质量风险',
-    reviewer: '质量审核视角 · 聚焦待评审放行任务与 Work Package',
-  };
-  return map[effectiveRole.value];
-});
-
+const today = new Intl.DateTimeFormat('zh-CN', { month:'long', day:'numeric', weekday:'long' }).format(new Date());
+const feed = ref<Workbench>();
+const pending = ref(false);
+const error = ref('');
+const filter = ref('all');
 const queryText = computed(() => appState.searchQuery.trim().toLowerCase());
-
-const myAssignedTasks = computed(() =>
-  appState.tasks.filter((t) => (t.assignees || []).some((a) => a.id === appState.me?.id))
-);
-
-const riskTaskIds = computed(() => {
-  const set = new Set<string>();
-  for (const r of appState.qualityRisks) {
-    if (r.task_id && ['OPEN', 'IN_PROGRESS'].includes(r.status)) {
-      set.add(r.task_id);
+const productQueue = computed(() => {
+  if (currentWorkFunction.value !== 'product') return [];
+  const progress = new Map<string,{done:number,total:number}>();
+  for (const task of appState.tasks) {
+    const stats = progress.get(task.requirement_id) || {done:0,total:0};
+    stats.total++;
+    if (task.status === 'DONE') stats.done++;
+    progress.set(task.requirement_id,stats);
+  }
+  return appState.requirements.filter(req => req.status !== 'ACCEPTED').map(req => {
+    const stats = progress.get(req.id);
+    return {req, stats, ready: Boolean(stats && stats.done === stats.total)};
+  }).sort((a,b) => Number(b.ready) - Number(a.ready));
+});
+const reasons = {blocked:'需处理',review:'待审核',unassigned:'待分派',mine:'我负责'};
+const counts = computed(() => feed.value?.counts || {all:0,mine:0,blocked:0,review:0,unassigned:0});
+const filters = computed(() => [
+  {id:'all', label:'全部', count:counts.value.all},
+  ...Object.entries(reasons).map(([id,label]) => ({
+    id,label,count:counts.value[id as keyof typeof reasons],
+  })).filter(f => f.count && f.count < counts.value.all),
+]);
+const visible = computed(() => feed.value?.items || []);
+const waiting = computed(() => counts.value.review + counts.value.blocked);
+let sequence = 0;
+async function reload(append = false) {
+  const request = ++sequence;
+  const pid = appState.selectedProjectId;
+  error.value = '';
+  if (feed.value?.project_id !== pid) {
+    feed.value = undefined;
+    filter.value = 'all';
+  }
+  pending.value = Boolean(pid);
+  if (!pid) return;
+  try {
+    const params = new URLSearchParams({
+      project_id:pid, scope:filter.value, q:queryText.value, offset:String(append ? visible.value.length : 0),
+    });
+    const data = await api<Workbench>('/api/v1/me/workbench?' + params);
+    if (request !== sequence || pid !== appState.selectedProjectId) return;
+    if (append) {
+      const ids = new Set(visible.value.map(item => item.id));
+      data.items = visible.value.concat(data.items.filter(item => !ids.has(item.id)));
     }
+    feed.value = data;
+    if (!filters.value.some(f => f.id === filter.value)) filter.value = 'all';
+  } catch (err) {
+    if (request === sequence) error.value = err instanceof Error ? err.message : '暂时无法读取待办';
+  } finally {
+    if (request === sequence) pending.value = false;
   }
-  return set;
+}
+watch([() => appState.projectSelectionSeq,() => appState.selectedProjectId,filter],() => reload(),{immediate:true});
+watch(queryText,(_,__,cleanup) => {
+  sequence++;
+  pending.value = true;
+  const timeout = window.setTimeout(() => reload(),200);
+  cleanup(() => window.clearTimeout(timeout));
 });
-
-const focusTasks = computed(() => {
-  let list = appState.tasks;
-  if (effectiveRole.value === 'manager') {
-    list = appState.tasks.filter(
-      (t) =>
-        ['BLOCKED', 'REVIEW', 'IN_PROGRESS'].includes(t.status) ||
-        !(t.assignees || []).length
-    );
-  } else if (effectiveRole.value === 'reviewer') {
-    list = appState.tasks.filter((t) => t.status === 'REVIEW');
-  } else if (effectiveRole.value === 'tester') {
-    list = appState.tasks.filter(
-      (t) => ['REVIEW', 'BLOCKED'].includes(t.status) || riskTaskIds.value.has(t.id)
-    );
-  } else if (effectiveRole.value === 'developer') {
-    const mine = myAssignedTasks.value.filter((t) => t.status !== 'DONE');
-    list = mine.length ? mine : myAssignedTasks.value;
-  }
-
-  if (!queryText.value) return list;
-  return list.filter(
-    (t) =>
-      t.title.toLowerCase().includes(queryText.value) ||
-      t.id.toLowerCase().includes(queryText.value)
-  );
-});
-
-const focusRequirements = computed(() => {
-  if (!queryText.value) return appState.requirements;
-  return appState.requirements.filter(
-    (r) =>
-      r.title.toLowerCase().includes(queryText.value) ||
-      r.id.toLowerCase().includes(queryText.value)
-  );
-});
-
-const filteredMyAgents = computed(() => {
-  if (!queryText.value) return appState.myAgents;
-  return appState.myAgents.filter(
-    (ag) =>
-      ag.name.toLowerCase().includes(queryText.value) ||
-      ag.id.toLowerCase().includes(queryText.value)
-  );
-});
-
+function create() {
+  if (!appState.selectedProjectId) appState.modals.createProject = true;
+  else if (!appState.requirements.length) appState.modals.createRequirement = true;
+  else appState.modals.createTask = true;
+}
+function openResult(id: string, resultId: string) {
+  appState.focusedResultId = resultId;
+  appState.taskFocus = 'results';
+  appState.activeTaskId = id;
+}
 function filterActiveGrants(grants: typeof appState.myTaskGrants) {
-  const list = grants.filter((g) => ['AUTHORIZED', 'ACCEPTED'].includes(g.status));
-  if (!queryText.value) return list;
-  return list.filter(
-    (g) =>
-      (g.agent_name || g.agent_id).toLowerCase().includes(queryText.value) ||
-      (g.task_title || g.task_id).toLowerCase().includes(queryText.value)
-  );
+  return grants.filter((g) => ['AUTHORIZED', 'ACCEPTED'].includes(g.status));
 }
 
 const activeExecutionGrants = computed(() => filterActiveGrants(appState.myTaskGrants));
 const issuedExecutionGrants = computed(() => filterActiveGrants(appState.myIssuedTaskGrants));
 
-const reviewPackagesCount = computed(() =>
-  appState.workHealthItems.filter((wp) => wp.task_status === 'REVIEW' || wp.risk_state === 'IN_REVIEW').length
-);
 </script>
 
 <template>
-  <div class="flex flex-col gap-6">
-    <!-- Header & Role Switcher Tabs -->
-    <header class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-      <div class="flex flex-col gap-1">
-        <h1 class="text-[24px] leading-[32px] font-semibold text-light-on-surface">
-          我的工作台 · {{ appState.me?.name || '成员' }}
-        </h1>
-        <p class="text-[14px] text-light-on-surface-variant">
-          当前身份：{{ roleDisplayLabel }} · 项目：{{ currentProject?.name || '未选择项目' }}
-        </p>
-      </div>
-
-      <div class="inline-flex flex-wrap items-center gap-1 p-1 rounded bg-light-surface-container-low border border-light-outline-variant">
-        <button
-          v-for="tab in ([
-            ['auto', '当前视角'],
-            ['manager', '项目管理'],
-            ['product', '产品'],
-            ['developer', '开发'],
-            ['tester', '测试'],
-            ['reviewer', '审核'],
-          ] as const)"
-          :key="tab[0]"
-          type="button"
-          class="px-3 py-1.5 rounded-sm text-[12px] font-medium transition-colors duration-100 whitespace-nowrap"
-          :class="selectedRoleView === tab[0] ? 'bg-light-surface-container-lowest text-light-primary' : 'text-light-on-surface-variant hover:text-light-on-surface'"
-          @click="selectedRoleView = tab[0]"
-        >
-          {{ tab[1] }}
-        </button>
-      </div>
+  <div class="agenda">
+    <header class="daybreak">
+      <p class="date">{{ today }}</p>
+      <h1>我的工作台</h1>
+      <p v-if="!appState.selectedProjectId">创建第一个项目，开始团队协作。</p>
+      <p v-else-if="error">暂时无法更新项目动态</p>
+      <p v-else-if="!feed">正在整理待办…</p>
+      <p v-else-if="counts.all"><strong>{{counts.all}}</strong> 项待办 · {{ waiting ? waiting + ' 项需优先处理' : counts.mine + ' 项由我负责' }}</p>
+      <p v-else>当前项目暂无待办，今天可以从容安排。</p>
+      <button v-if="!appState.selectedProjectId || (canCreateWorkItems && !isProjectClosed)" class="primary-action" @click="create">
+        <span class="material-symbols-outlined" aria-hidden="true">add</span>
+        {{ !appState.selectedProjectId ? '新建项目' : !appState.requirements.length ? '新建需求' : '新建任务' }}
+      </button>
+      <button v-else class="primary-action" @click="navigateTo('work')">查看看板<span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span></button>
     </header>
-
-    <!-- Role KPI Strip -->
-    <section class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-      <div class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-1">
-        <span class="text-[13px] text-light-on-surface-variant">指派给我的任务</span>
-        <span class="text-[26px] font-semibold text-light-on-surface tabular-nums">{{ myAssignedTasks.length }}</span>
-        <span class="text-[12px] text-light-on-surface-variant">当前项目任务总数 {{ appState.tasks.length }}</span>
-      </div>
-      <div class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-1">
-        <span class="text-[13px] text-light-on-surface-variant">待审核 / 需协调</span>
-        <span class="text-[26px] font-semibold text-light-on-surface tabular-nums">
-          {{ appState.tasks.filter((t) => t.status === 'REVIEW' || t.status === 'BLOCKED').length }}
-        </span>
-        <span class="text-[12px] text-light-on-surface-variant">
-          含待审工作包 {{ reviewPackagesCount }} 个 · 开放风险 {{ riskTaskIds.size }} 项
-        </span>
-      </div>
-      <div class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-1">
-        <span class="text-[13px] text-light-on-surface-variant">我的本地 Agent</span>
-        <span class="text-[26px] font-semibold text-light-on-surface tabular-nums">{{ appState.myAgents.length }}</span>
-        <span class="text-[12px] text-light-on-surface-variant">
-          活跃身份 {{ appState.myAgents.filter((a) => a.status === 'ACTIVE').length }} 个
-        </span>
-      </div>
-      <div class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-1">
-        <span class="text-[13px] text-light-on-surface-variant">有效 Execution Grant</span>
-        <span class="text-[26px] font-semibold text-light-on-surface tabular-nums">{{ activeExecutionGrants.length }}</span>
-        <span class="text-[12px] text-light-on-surface-variant">含协作授权 {{ appState.myCollaborationGrants.length }} 条</span>
-      </div>
-    </section>
-
-    <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-      <!-- Left 7 Cols: Role-specific Focus Queue -->
-      <section class="xl:col-span-7 bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden">
-        <header class="px-5 py-4 border-b border-light-outline-variant flex items-center justify-between gap-3">
-          <div>
-            <h2 class="text-[18px] font-semibold text-light-on-surface">
-              {{ effectiveRole === 'product' ? '需求交付与验收队列' : effectiveRole === 'reviewer' ? '待审核放行队列' : effectiveRole === 'tester' ? '验证与质量风险队列' : effectiveRole === 'manager' ? '项目异常与关键任务' : '我的开发执行队列' }}
-            </h2>
-            <p class="text-[13px] text-light-on-surface-variant">{{ roleLensLabel }}</p>
-          </div>
-          <button
-            type="button"
-            class="px-3 py-1.5 rounded border border-light-outline-variant text-[12px] font-medium text-light-on-surface hover:bg-light-surface-container-low whitespace-nowrap"
-            @click="navigateTo(effectiveRole === 'reviewer' ? 'packages' : 'work')"
-          >
-            {{ effectiveRole === 'reviewer' ? '查看 Work Package' : '打开看板' }}
-          </button>
+    <div class="agenda-grid">
+      <section class="sheet queue" :aria-busy="pending">
+        <header class="sheet-head">
+          <h2>待办事项</h2>
+          <label><span class="material-symbols-outlined" aria-hidden="true">search</span>
+            <input type="search" maxlength="200" aria-label="筛选待办" v-model="appState.searchQuery" placeholder="搜索待办"/>
+          </label>
         </header>
-
-        <!-- Product Lens: Requirements & Acceptance -->
-        <template v-if="effectiveRole === 'product'">
-          <div v-if="!focusRequirements.length" class="p-8 text-center text-[14px] text-light-on-surface-variant">
-            {{ queryText ? '没有匹配的需求条目。' : '当前项目暂无需求；可在“工作与看板”中创建结构化需求。' }}
-          </div>
-          <div v-else class="divide-y divide-light-outline-variant">
-            <div
-              v-for="req in focusRequirements"
-              :key="req.id"
-              class="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-light-surface-container-low cursor-pointer transition-colors duration-100"
-              @click="appState.activeRequirementId = req.id"
-            >
-              <div class="min-w-0 flex flex-col gap-1">
-                <div class="text-[14px] font-medium text-light-on-surface truncate">{{ req.title }}</div>
-                <div class="text-[12px] text-light-on-surface-variant flex items-center gap-2">
-                  <span class="font-mono">{{ req.id }}</span>
-                  <span aria-hidden="true">·</span>
-                  <span class="tabular-nums">验收标准 {{ req.acceptance_criteria.length }} 条</span>
-                  <span aria-hidden="true">·</span>
-                  <span class="tabular-nums">关联任务 {{ appState.tasks.filter((t) => t.requirement_id === req.id).length }} 个</span>
-                </div>
-              </div>
-              <StatusTag
-                :label="req.status === 'ACCEPTED' ? '已验收' : req.status === 'REJECTED' ? '已退回' : '交付中'"
-                :tone="req.status === 'ACCEPTED' ? 'success' : req.status === 'REJECTED' ? 'error' : 'primary'"
-                :icon="req.status === 'ACCEPTED' ? 'verified' : req.status === 'REJECTED' ? 'cancel' : 'schedule'"
-              />
-            </div>
-          </div>
-        </template>
-
-        <!-- Other Role Lenses: Tailored Task Queues -->
-        <template v-else>
-          <div v-if="!focusTasks.length" class="p-8 text-center text-[14px] text-light-on-surface-variant">
-            {{
-              effectiveRole === 'reviewer'
-                ? '当前没有待审核（REVIEW）状态的任务。'
-                : effectiveRole === 'tester'
-                  ? '当前没有待验证或关联开放质量风险的任务。'
-                  : '当前视角下暂无匹配任务。前往“工作与看板”查看项目全部任务。'
-            }}
-          </div>
-          <div v-else class="divide-y divide-light-outline-variant">
-            <div
-              v-for="t in focusTasks"
-              :key="t.id"
-              class="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-light-surface-container-low cursor-pointer transition-colors duration-100"
-              @click="appState.activeTaskId = t.id"
-            >
-              <div class="min-w-0 flex flex-col gap-1">
-                <div class="flex items-center gap-2">
-                  <span class="text-[14px] font-medium text-light-on-surface truncate">{{ t.title }}</span>
-                  <StatusTag
-                    v-if="effectiveRole === 'manager' && !(t.assignees || []).length"
-                    label="未认领"
-                    tone="warning"
-                  />
-                  <StatusTag
-                    v-if="effectiveRole === 'tester' && riskTaskIds.has(t.id)"
-                    label="存在质量风险"
-                    tone="error"
-                  />
-                </div>
-                <div class="text-[12px] text-light-on-surface-variant flex items-center gap-2">
-                  <span class="font-mono">{{ t.id }}</span>
-                  <span aria-hidden="true">·</span>
-                  <span class="tabular-nums">进度 {{ t.progress }}%</span>
-                  <span aria-hidden="true">·</span>
-                  <span class="font-mono tabular-nums">{{ formatTime(t.updated_at) }}</span>
-                </div>
-              </div>
-              <StatusTag
-                :label="taskStatusMeta(t.status, appState.workflow?.stages).label"
-                :tone="taskStatusMeta(t.status, appState.workflow?.stages).tone"
-                :icon="taskStatusMeta(t.status, appState.workflow?.stages).icon"
-              />
-            </div>
-          </div>
-        </template>
+        <div v-if="filters.length>1" class="scope">
+          <button v-for="f in filters" :key="f.id" :aria-pressed="filter === f.id" @click="filter=f.id">{{f.label}} <span>{{f.count}}</span></button>
+        </div>
+        <div v-if="error" role="alert" class="empty">{{error}}<button @click="reload()">重新加载</button></div>
+        <div v-else-if="pending && !feed" class="empty" role="status">正在更新…</div>
+        <div v-else-if="!visible.length" class="empty">
+          <span class="material-symbols-outlined" aria-hidden="true">{{queryText ? 'search_off' : 'task_alt'}}</span>
+          {{ queryText ? '没有匹配的待办' : '暂无待办事项' }}
+          <button v-if="queryText" @click="appState.searchQuery=''">清除搜索</button>
+          <button v-else @click="navigateTo(appState.selectedProjectId ? 'work' : 'portfolio')">{{appState.selectedProjectId ? '查看全部任务' : '浏览项目'}}</button>
+        </div>
+        <button v-for="item in visible" v-else :key="item.id" class="agenda-row" :data-reason="item.reason"
+          @click="appState.activeTaskId = item.id">
+          <span class="progress-ring" :style="{'--progress':item.progress+'%'}" :aria-label="'进度 '+item.progress+'%'"></span>
+          <span class="row-copy"><strong>{{item.title}}</strong>
+            <small>{{item.requirement}}<template v-if="item.profile_key"> · {{item.profile_key}}</template></small>
+          </span>
+          <span class="reason">{{item.reason === 'mine' ? taskStatusMeta(item.status,appState.workflow?.stages).label : reasons[item.reason]}}</span>
+          <span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>
+        </button>
+        <button v-if="!error && feed?.has_more" class="w-full text-light-primary text-sm py-4" :disabled="pending" @click="reload(true)">
+          {{ pending ? '正在加载…' : '加载更多 · ' + visible.length + ' / ' + feed.total }}
+        </button>
       </section>
-
-      <!-- Right 5 Cols: Local Agents & Grants -->
-      <div class="xl:col-span-5 flex flex-col gap-6">
-        <!-- My Local Agents & MCP Credentials -->
-        <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-4">
-          <header class="flex items-center justify-between gap-2">
-            <div>
-              <h2 class="text-[18px] font-semibold text-light-on-surface">我的本地 Agent 与 MCP 凭证</h2>
-              <p class="text-[12px] text-light-on-surface-variant">管理个人 Agent 身份、一次性 Token 与项目绑定</p>
-            </div>
-            <button
-              type="button"
-              class="px-3 py-1.5 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container text-[12px] font-medium whitespace-nowrap shrink-0"
-              @click="navigateTo('agents')"
-            >
-              管理全部 Agent
-            </button>
-          </header>
-
-          <div v-if="!filteredMyAgents.length" class="p-4 rounded bg-light-surface-container-low border border-light-outline-variant flex flex-col gap-2">
-            <p class="text-[13px] text-light-on-surface-variant">
-              {{ queryText ? '没有匹配的本地 Agent。' : '你尚未创建本地 Agent 身份。' }}
-            </p>
-            <button
-              v-if="!queryText"
-              type="button"
-              class="self-start px-3 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] font-medium text-light-primary hover:bg-light-on-primary-container"
-              @click="appState.modals.createAgent = true"
-            >
-              创建 Agent 并获取 MCP Token
-            </button>
+      <aside class="rail">
+        <section class="sheet">
+          <header class="sheet-head"><h2>Agent 交付</h2><span class="material-symbols-outlined sparkle" aria-hidden="true">auto_awesome</span></header>
+          <button v-for="result in feed?.results" :key="result.id" class="delivery" @click="openResult(result.task_id,result.id)">
+            <span class="row-copy"><strong>{{result.title}}</strong><small>{{result.profile_key}} · {{formatTime(result.created_at).slice(5)}}</small></span>
+            <small>{{resultLabel(result.review_status)}}</small>
+          </button>
+          <div v-if="!feed?.results.length" class="quiet">
+            <p>{{ error ? '暂时无法更新交付记录' : pending ? '正在更新…' : '暂无交付记录' }}</p>
+            <span>Agent 提交的最新成果会显示在这里。</span>
           </div>
-          <div v-else class="flex flex-col gap-2.5">
-            <div
-              v-for="ag in filteredMyAgents.slice(0, 4)"
-              :key="ag.id"
-              class="p-3 rounded border border-light-outline-variant bg-light-surface-container-low flex items-center justify-between gap-3"
-            >
-              <div class="min-w-0">
-                <div class="text-[14px] font-medium text-light-on-surface truncate">{{ ag.name }}</div>
-                <div class="text-[12px] text-light-on-surface-variant font-mono truncate">
-                  {{ ag.id }} · 绑定 {{ ag.projects.length }} 项目
-                </div>
-              </div>
-              <div class="flex items-center gap-2 shrink-0">
-                <StatusTag
-                  :label="ag.status === 'ACTIVE' ? '可用' : '已停用'"
-                  :tone="ag.status === 'ACTIVE' ? 'success' : 'neutral'"
-                />
-                <button
-                  type="button"
-                  class="px-2.5 py-1 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] text-light-on-surface hover:bg-light-surface-container"
-                  @click="appState.modals.agentDetailId = ag.id"
-                >
-                  管理
-                </button>
-              </div>
-            </div>
+          <button class="rail-link" @click="navigateTo('agents')"><span class="material-symbols-outlined" aria-hidden="true">smart_toy</span>我的本地 Agent <b>{{appState.myAgents.length}}</b><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
+        </section>
+        <section v-if="currentWorkFunction === 'product'" class="sheet">
+          <header class="sheet-head">
+            <h2>需求交付与验收队列</h2>
+            <button v-if="!isProjectClosed && appState.requirements.length" class="text-light-primary text-sm" @click="appState.modals.createRequirement=true">新建需求</button>
+          </header>
+          <p v-if="!productQueue.length" class="quiet">没有待验收的需求</p>
+          <div class="max-h-72 overflow-y-auto">
+            <button v-for="{req,stats,ready} in productQueue" :key="req.id" class="delivery"
+              @click="appState.activeRequirementId=req.id">
+              <span class="row-copy"><strong>{{req.title}}</strong>
+                <small>{{stats ? '已完成 ' + stats.done + ' / ' + stats.total + ' 项任务' : '尚未拆分任务'}}</small>
+              </span>
+              <small>{{ready ? '查看验收报告' : '查看进展'}}</small>
+            </button>
           </div>
         </section>
-
+        <section class="sheet shortcuts">
+          <button class="rail-link" @click="navigateTo('work')"><span class="material-symbols-outlined" aria-hidden="true">view_kanban</span>项目看板<span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
+          <button class="rail-link" @click="appState.modals.collabGrantInbox = true"><span class="material-symbols-outlined" aria-hidden="true">group</span>协作授权 <b>{{appState.myCollaborationGrants.length}}</b><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
+          <button class="rail-link" @click="navigateTo('exceptions')"><span class="material-symbols-outlined" aria-hidden="true">inbox</span>未读消息 <b>{{appState.unreadCount}}</b><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
+        </section>
+      </aside>
+    </div>
+    <details class="grants">
+      <summary>执行授权 · 收到 {{activeExecutionGrants.length}} 项，已签发 {{issuedExecutionGrants.length}} 项</summary>
         <!-- Execution Grant: three identities are intentionally separated -->
         <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-5">
           <header class="flex items-center justify-between gap-2">
@@ -369,11 +205,11 @@ const reviewPackagesCount = computed(() =>
               <span class="text-[11px] text-light-on-surface-variant">Owner 视角 · {{ activeExecutionGrants.length }} 条</span>
             </div>
             <div v-if="!activeExecutionGrants.length" class="text-[13px] text-light-on-surface-variant py-2">
-              {{ queryText ? '无匹配的生效授权。' : '我的 Agent 暂无生效中的任务执行授权。' }}
+              我的 Agent 暂无生效中的任务执行授权。
             </div>
             <div v-else class="flex flex-col gap-2.5">
               <div
-                v-for="g in activeExecutionGrants.slice(0, 5)"
+                v-for="g in activeExecutionGrants"
                 :key="g.id"
                 class="p-3 rounded border border-light-outline-variant flex items-center justify-between gap-3"
               >
@@ -399,11 +235,11 @@ const reviewPackagesCount = computed(() =>
               <span class="text-[11px] text-light-on-surface-variant">Issuer 视角 · {{ issuedExecutionGrants.length }} 条</span>
             </div>
             <div v-if="!issuedExecutionGrants.length" class="text-[13px] text-light-on-surface-variant py-2">
-              {{ queryText ? '无匹配的生效授权。' : '我尚未签发生效中的任务执行授权。' }}
+              我尚未签发生效中的任务执行授权。
             </div>
             <div v-else class="flex flex-col gap-2.5">
               <div
-                v-for="g in issuedExecutionGrants.slice(0, 5)"
+                v-for="g in issuedExecutionGrants"
                 :key="g.id"
                 class="p-3 rounded border border-light-outline-variant flex items-center justify-between gap-3"
               >
@@ -424,7 +260,6 @@ const reviewPackagesCount = computed(() =>
             </div>
           </div>
         </section>
-      </div>
-    </div>
+    </details>
   </div>
 </template>

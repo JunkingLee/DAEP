@@ -10,6 +10,7 @@ import {
   currentProjectRole,
   isAdmin,
   isManager,
+  isReviewer,
   loadProjects,
   navigateTo,
   selectProject,
@@ -309,6 +310,8 @@ async function submitLifecycle() {
     lifecycleBusy.value = false;
   }
 }
+const overviewTab = ref('项目进展');
+watch(() => appState.selectedProjectId, () => { overviewTab.value = '项目进展'; });
 </script>
 
 <template>
@@ -339,7 +342,7 @@ async function submitLifecycle() {
 
   <div v-else class="flex flex-col gap-6">
     <!-- Project Hero Header -->
-    <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+    <section class="project-hero flex flex-col xl:flex-row lg:items-center justify-between gap-4">
       <div class="flex items-start gap-4 min-w-0">
         <div class="w-12 h-12 rounded-lg bg-light-primary text-light-on-primary flex items-center justify-center text-[18px] font-semibold shrink-0">
           {{ currentProject.name.slice(0, 1).toUpperCase() }}
@@ -347,18 +350,16 @@ async function submitLifecycle() {
         <div class="min-w-0 flex flex-col gap-1">
           <div class="flex flex-wrap items-center gap-2.5">
             <h1 class="text-[24px] leading-[32px] font-semibold text-light-on-surface truncate">
-              项目总览 · {{ currentProject.name }}
+              {{ currentProject.name }}
             </h1>
             <StatusTag
-              :label="closed ? '已收口 (CLOSED)' : '进行中 (ACTIVE)'"
+              :label="closed ? '已收口' : '进行中'"
               :tone="closed ? 'warning' : 'success'"
               :icon="closed ? 'lock' : 'check_circle'"
             />
           </div>
           <p class="text-[13px] text-light-on-surface-variant flex flex-wrap items-center gap-2">
-            <span class="font-mono">{{ currentProject.id }}</span>
-            <span aria-hidden="true">·</span>
-            <span>{{ currentProject.description || '当前项目已接入 DAEP 控制平面治理与交付链路' }}</span>
+            <span>{{ currentProject.description || '项目总览' }}</span>
             <span aria-hidden="true">·</span>
             <span class="tabular-nums">健康度 {{ appState.workHealthScore ?? '—' }}</span>
           </p>
@@ -448,7 +449,7 @@ async function submitLifecycle() {
     </section>
 
     <!-- 4-Column KPI Row -->
-    <section class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+    <section class="metrics grid grid-cols-2 xl:grid-cols-4 gap-4">
       <div class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-1.5">
         <span class="text-[13px] text-light-on-surface-variant">需求总数</span>
         <span class="text-[28px] leading-[34px] font-semibold text-light-on-surface tabular-nums">{{ appState.requirements.length }}</span>
@@ -467,15 +468,18 @@ async function submitLifecycle() {
         <span class="text-[12px] text-light-on-surface-variant tabular-nums">待审 {{ reviewTasks }} · 阻塞 {{ blockedTasks }}</span>
       </div>
       <div class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-1.5">
-        <span class="text-[13px] text-light-on-surface-variant">风险 Work Package</span>
+        <span class="text-[13px] text-light-on-surface-variant">风险工作包</span>
         <span class="text-[28px] leading-[34px] font-semibold text-light-on-surface tabular-nums">{{ atRiskPackages }}</span>
         <span class="text-[12px] text-light-on-surface-variant tabular-nums">共 {{ appState.workHealthItems.length }} 个活跃工作包</span>
       </div>
     </section>
 
 
+    <nav class="switcher" aria-label="项目总览分区">
+      <button v-for="tab in isReviewer ? ['项目进展','问题闭环','交付质量'] : ['项目进展','问题闭环']" :key="tab" :aria-pressed="overviewTab===tab" @click="overviewTab=tab">{{tab}}</button>
+    </nav>
     <!-- Project Issue Closure Workbench -->
-    <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-4">
+    <section v-show="overviewTab === '问题闭环'"  class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-4">
       <header class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 class="text-[18px] font-semibold text-light-on-surface">问题闭环工作台</h2>
@@ -542,7 +546,7 @@ async function submitLifecycle() {
     </section>
 
     <!-- Project Workflow Delivery Quality -->
-    <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-4">
+    <section v-if="isReviewer && overviewTab === '交付质量'"  class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-4">
       <header class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 class="text-[18px] font-semibold text-light-on-surface">项目级 Agent 交付质量</h2>
@@ -626,7 +630,7 @@ async function submitLifecycle() {
     </section>
 
     <!-- 2-Column Split -->
-    <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+    <div v-show="overviewTab === '项目进展'"  class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
       <!-- Left 8 Cols -->
       <div class="xl:col-span-8 flex flex-col gap-6">
         <!-- Delivery Progress & Stage Breakdown -->
@@ -645,7 +649,7 @@ async function submitLifecycle() {
 
           <div class="flex flex-col gap-2">
             <div class="flex items-center justify-between text-[13px]">
-              <span class="text-light-on-surface-variant">整体交付加权进度</span>
+              <span class="text-light-on-surface-variant">整体进度</span>
               <span class="font-mono font-medium text-light-on-surface tabular-nums">{{ avgProgress }}%</span>
             </div>
             <div class="h-2 rounded-full bg-light-surface-container-low overflow-hidden">
@@ -653,15 +657,20 @@ async function submitLifecycle() {
             </div>
           </div>
 
-          <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2">
-            <div
-              v-for="stage in statusDistribution"
-              :key="stage.key"
-              class="p-3 rounded bg-light-surface-container-low border border-light-outline-variant flex flex-col gap-1"
-            >
-              <span class="text-[12px] text-light-on-surface-variant">{{ stage.label }}</span>
-              <span class="text-[20px] font-semibold text-light-on-surface tabular-nums">{{ stage.count }}</span>
-              <span class="font-mono text-[11px] text-light-on-surface-variant tabular-nums">{{ stage.pct }}%</span>
+          <div class="distribution">
+            <div class="distribution-bar" aria-hidden="true">
+              <span v-for="stage in statusDistribution" :key="stage.key" :style="{flexGrow:stage.count}" />
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2">
+              <div
+                v-for="stage in statusDistribution"
+                :key="stage.key"
+                class="p-3 rounded bg-light-surface-container-low border border-light-outline-variant flex flex-col gap-1"
+              >
+                <span class="text-[12px] text-light-on-surface-variant">{{ stage.label }}</span>
+                <span class="text-[20px] font-semibold text-light-on-surface tabular-nums">{{ stage.count }}</span>
+                <span class="font-mono text-[11px] text-light-on-surface-variant tabular-nums">{{ stage.pct }}%</span>
+              </div>
             </div>
           </div>
         </section>

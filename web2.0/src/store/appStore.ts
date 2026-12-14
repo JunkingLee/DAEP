@@ -86,6 +86,8 @@ interface AppState {
   tenants: TenantItem[];
 
   // Modals state
+  focusedResultId: string | null;
+  taskFocus: 'overview' | 'results';
   activeTaskId: string | null;
   activeRequirementId: string | null;
   modals: {
@@ -123,7 +125,7 @@ export const appState = reactive<AppState>({
   booting: true,
   authError: '',
   me: null,
-  activePage: 'overview',
+  activePage: 'workbench',
   searchQuery: '',
   workflowExecutionTarget: null,
   toast: { visible: false, message: '', tone: 'neutral' },
@@ -181,6 +183,8 @@ export const appState = reactive<AppState>({
   users: [],
   tenants: [],
 
+  focusedResultId: null,
+  taskFocus: 'overview',
   activeTaskId: null,
   activeRequirementId: null,
   modals: {
@@ -413,6 +417,38 @@ function connectWebSocket() {
   }
 }
 
+function clearProjectContext() {
+  appState.activeTaskId = null;
+  appState.activeRequirementId = null;
+  appState.focusedResultId = null;
+  appState.taskFocus = 'overview';
+  appState.workflowExecutionTarget = null;
+  appState.projectMembers = [];
+  appState.requirements = [];
+  appState.tasks = [];
+  appState.projectAgents = [];
+  appState.projectBoundAgents = [];
+  appState.delegations = [];
+  appState.workHealthScore = null;
+  appState.workHealthItems = [];
+  appState.governanceSummary = null;
+  appState.coordinationData = {
+    exception_packages: [], unclaimed_tasks: [], pending_reviews: [], pending_delegations: [],
+  };
+  appState.workflow = null;
+  appState.gates = {};
+  appState.qualityPolicy = {
+    require_commit_sha:false, min_coverage_percent:null, max_failed_tests:null,
+    require_test_report:false, required_artifact_types:[], stage_overrides:{},
+  };
+  appState.qualityDashboard = null;
+  appState.qualityRisks = [];
+  appState.decisions = [];
+  appState.approvals = [];
+  appState.auditEvents = [];
+  appState.searchQuery = '';
+}
+
 export function clearSession(authErr = '') {
   appState.authSessionSeq += 1;
   appState.projectSelectionSeq += 1;
@@ -421,13 +457,16 @@ export function clearSession(authErr = '') {
   stopWebSocket();
   closeAllModals();
   appState.me = null;
+  appState.activePage = 'workbench';
+  clearProjectContext();
   appState.projects = [];
   appState.selectedProjectId = '';
-  appState.projectMembers = [];
-  appState.requirements = [];
-  appState.tasks = [];
   appState.myAgents = [];
-  appState.projectBoundAgents = [];
+  appState.workflowTemplates = [];
+  appState.notificationDelivery = [];
+  appState.notificationAudit = [];
+  appState.notificationPrefs = null;
+  appState.inboxFilter = 'PENDING';
   appState.myTaskGrants = [];
   appState.myIssuedTaskGrants = [];
   appState.myCollaborationGrants = [];
@@ -506,7 +545,11 @@ export async function loadProjects() {
 export async function selectProject(projectId: string) {
   if (!projectId) return;
   const seq = ++appState.projectSelectionSeq;
-  appState.selectedProjectId = projectId;
+  if (appState.selectedProjectId !== projectId) {
+    clearProjectContext();
+    appState.selectedProjectId = projectId;
+    if (!canAccessPage(appState.activePage)) navigateTo('workbench');
+  }
   await Promise.all([
     loadProjectMembers(projectId, seq),
     loadRequirements(projectId, seq),
@@ -695,6 +738,7 @@ export function navigateTo(page: NavPageId) {
     showToast('当前角色无权访问该页面', 'error');
     return;
   }
+  if (appState.activePage !== page) appState.searchQuery = '';
   appState.activePage = page;
   if (page === 'agents') loadMyAgents().catch(() => {});
   if (page === 'exceptions') {

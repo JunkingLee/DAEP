@@ -32,7 +32,7 @@ def test_cross_function_execution_grant_is_visible_in_both_workbench_views(daep_
             admin.locator("#login-username").fill(ADMIN_USERNAME)
             admin.locator("#login-password").fill(ADMIN_PASSWORD)
             admin.get_by_role("button", name="登录并进入平台").click()
-            expect(admin.get_by_role("button", name="项目总览")).to_be_visible(timeout=20000)
+            expect(admin.get_by_role("button", name="工作台", exact=True)).to_be_visible(timeout=20000)
 
             setup = admin.evaluate("""async () => {
                 const adminToken = localStorage.getItem('daep.web.access_token');
@@ -99,8 +99,8 @@ def test_cross_function_execution_grant_is_visible_in_both_workbench_views(daep_
                     token,
                 )
                 page.reload(wait_until="networkidle")
-                expect(page.get_by_role("button", name="我的工作台")).to_be_visible(timeout=20000)
-                page.get_by_role("button", name="我的工作台").click()
+                expect(page.get_by_role("button", name="工作台", exact=True)).to_be_visible(timeout=20000)
+                page.locator(".grants summary").click()
                 expect(page.get_by_role("heading", name=re.compile("我的工作台"))).to_be_visible(timeout=20000)
                 expect(page.get_by_text("Execution Grant 授权关系")).to_be_visible(timeout=20000)
 
@@ -110,7 +110,15 @@ def test_cross_function_execution_grant_is_visible_in_both_workbench_views(daep_
             expect(owner.get_by_text("我签发的授权")).to_be_visible()
             expect(owner.get_by_text("我尚未签发生效中的任务执行授权。")).to_be_visible()
 
+            expect(owner.get_by_role("heading", name="需求交付与验收队列")).to_be_visible()
+            expect(owner.get_by_role("button", name="新建需求", exact=True)).to_be_visible()
+            expect(owner.locator(".agenda-row")).to_have_count(0)
             open_workbench(issuer, setup["issuerToken"])
+            expect(issuer.get_by_role("heading", name="需求交付与验收队列")).to_have_count(0)
+            issuer.locator(".agenda-row").filter(has_text="Cross-function Grant E2E Task").click()
+            expect(issuer.get_by_role("dialog", name="Cross-function Grant E2E Task")).to_be_visible()
+            issuer.keyboard.press("Escape")
+            expect(issuer.get_by_role("dialog")).to_have_count(0)
             expect(issuer.get_by_text("我签发的授权")).to_be_visible()
             expect(issuer.get_by_text("BA Owned E2E Agent → Cross-function Grant E2E Task")).to_be_visible()
             expect(issuer.get_by_text("Agent Owner：E2E Business Analyst")).to_be_visible()

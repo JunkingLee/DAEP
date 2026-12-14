@@ -20,7 +20,7 @@ def _next_event_sequence(c, tenant_id, run_id):
 
 
 def start_workflow_run(c, *, tenant_id, project_id, task_id, actor_member_id,
-                       actor_type, stages, stamp):
+                       actor_type, stages, stamp, workflow_version_id=None):
     """Create the initial run at task creation; safe to call more than once."""
     existing = c.execute(
         "SELECT id FROM workflow_runs WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE' ORDER BY started_at DESC LIMIT 1",
@@ -36,10 +36,10 @@ def start_workflow_run(c, *, tenant_id, project_id, task_id, actor_member_id,
     snapshot_json = json.dumps(stages, ensure_ascii=False)
     c.execute("""INSERT INTO workflow_runs
         (id,tenant_id,project_id,task_id,status,current_stage_key,workflow_snapshot_json,
-         workflow_snapshot_sha256,started_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?)""",
+         workflow_snapshot_sha256,started_at,updated_at,workflow_version_id)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
         (run_id,tenant_id,project_id,task_id,"ACTIVE",stage_key,
-         snapshot_json,workflow_snapshot_digest(snapshot_json),stamp,stamp))
+         snapshot_json,workflow_snapshot_digest(snapshot_json),stamp,stamp,workflow_version_id))
     c.execute("""INSERT INTO workflow_run_events
         (id,tenant_id,workflow_run_id,project_id,task_id,event_type,from_stage_key,to_stage_key,
          actor_member_id,actor_type,comment,stage_snapshot_json,created_at,sequence_no)

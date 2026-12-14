@@ -3,11 +3,36 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from app.workflow.runtime.versions import publish_version
 from fastapi import Header, HTTPException
 from app.core.schemas import WorkflowConfigIn, WorkflowTemplateCreateIn, WorkflowTemplateUpdateIn, GateConfigIn
 
 def register_workflow_configuration_routes(app, conn, actor, require_member_actor, require_project_access, now,
                                             is_admin, project_role, validate_workflow_node_config, default_project_workflow, event):
+    @app.post("/api/v1/projects/{pid}/workflow-versions")
+    def publish_workflow(pid: str, body: WorkflowConfigIn, authorization: str = Header(None)):
+        member = actor(authorization)
+        require_member_actor(member)
+        with conn() as c:
+            require_project_access(c, pid, member, write=True)
+            version = publish_version(c, pid, member["id"], body.stages, now(), event)
+            version["stages"] = json.loads(version.pop("snapshot_json"))
+            return version
+
+    @app.get("/api/v1/projects/{pid}/workflow-versions")
+    def workflow_versions(pid: str, authorization: str = Header(None)):
+        member = actor(authorization)
+        require_member_actor(member)
+        with conn() as c:
+            require_project_access(c, pid, member)
+            rows = c.execute("""SELECT v.* FROM workflow_versions v JOIN projects p
+                ON p.id=v.project_id AND p.tenant_id=v.tenant_id
+                WHERE v.project_id=? ORDER BY v.version_number DESC""", (pid,)).fetchall()
+            items = [dict(row) for row in rows]
+            for item in items:
+                item["stages"] = json.loads(item.pop("snapshot_json"))
+            return {"items": items}
+
     @app.get('/api/v1/projects/{pid}/workflow')
     def get_project_workflow(pid:str,authorization:str=Header(None)):
         a=actor(authorization)
@@ -274,6 +299,3 @@ def register_workflow_configuration_routes(app, conn, actor, require_member_acto
             c.execute('INSERT INTO project_gates(project_id,gate_key,tenant_id,config,updated_by,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(project_id,gate_key) DO UPDATE SET config=excluded.config,updated_by=excluded.updated_by,updated_at=excluded.updated_at',(pid,gate_key,tenant,json.dumps(cfg),a['id'],stamp))
             event(c,'project.gate.updated',a['id'],None,{'project_id':pid,'gate_key':gate_key,'config':cfg},tenant_override=tenant)
             return {'project_id':pid,'gate_key':gate_key,'config':cfg,'updated_at':stamp}
-
-
-

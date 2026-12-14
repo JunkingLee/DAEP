@@ -20,7 +20,7 @@ import {
   refreshCurrentProject,
   showToast,
 } from '../../store/appStore';
-import type { MemberCandidate, WorkflowNodeType, WorkflowStage, WorkflowNodeConfig } from '../../types';
+import type { MemberCandidate, WorkflowNodeType, WorkflowStage, WorkflowNodeConfig, WorkflowVersion } from '../../types';
 
 const busy = ref(false);
 
@@ -81,6 +81,64 @@ const wfViewMode = ref<'canvas' | 'list'>('canvas');
 const wfTemplateId = ref<string | null>(null);
 const wfTemplateName = ref<string | null>(null);
 const wfStages = ref<WorkflowStage[]>([]);
+const versions = ref<WorkflowVersion[]>([]);
+const versionId = ref('');
+
+async function loadVersions() {
+  const project = appState.selectedProjectId;
+  versions.value = [];
+  versionId.value = '';
+  if (!project) return;
+  try {
+    const result = await api<{items: WorkflowVersion[]}>(`/api/v1/projects/${project}/workflow-versions`);
+    if (project === appState.selectedProjectId) versions.value = result.items;
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '版本列表加载失败', 'error');
+  }
+}
+
+function editVersion() {
+  const version = versions.value.find(item => item.id === versionId.value);
+  if (!version) return;
+  const stages: WorkflowStage[] = JSON.parse(JSON.stringify(version.stages));
+  wfStages.value = ensureCanvasPositions(stages.map(stage => ({
+    ...stage, node_type: stage.node_config?.node_type,
+  })));
+  selectedStageKey.value = stages[0]?.key || '';
+}
+
+function toggleGate(stage: WorkflowStage, enabled: boolean) {
+  if (!stage.node_config) return;
+  stage.node_config.gate = enabled ? {
+    enabled: true, key: stage.key, approver_member_ids: [],
+    approved_next_key: stage.next_keys[0] || '', rejected_next_key: '',
+  } : null;
+}
+
+async function publishVersion() {
+  if (busy.value || !appState.selectedProjectId || isProjectClosed.value) return;
+  busy.value = true;
+  try {
+    const stages = wfStages.value.map((stage, index) => ({
+      key: stage.key, name: stage.name, order: index + 1,
+      agent_id: stage.node_type === 'AGENT' ? stage.agent_id : undefined,
+      reject_target_key: stage.node_type === 'AGENT' ? stage.reject_target_key : undefined,
+      next_keys: stage.next_keys, node_config: normalizedStageNodeConfig(stage),
+      approval_role: stage.approval_role, approval_member_id: stage.approval_member_id || null,
+      sla_seconds: stage.sla_seconds,
+    }));
+    const version = await api<WorkflowVersion>(`/api/v1/projects/${appState.selectedProjectId}/workflow-versions`, {
+      method: 'POST', body: JSON.stringify({stages}),
+    });
+    await loadVersions();
+    versionId.value = version.id;
+    showToast(`工作流 v${version.version_number} 已发布，创建任务时可选用`, 'success');
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '版本发布失败', 'error');
+  } finally {
+    busy.value = false;
+  }
+}
 const selectedStageKey = ref<string>('');
 const presetPickId = ref<string>('');
 const newStage = reactive<{
@@ -121,9 +179,15 @@ function defaultNodeConfig(nodeType: WorkflowNodeType, stageKey = ''): WorkflowN
 }
 
 function normalizedStageNodeConfig(stage: WorkflowStage): WorkflowNodeConfig {
-  const base = defaultNodeConfig(stage.node_type || (stage.key === 'DONE' ? 'SYSTEM' : 'MANUAL'), stage.key);
+  const base = defaultNodeConfig(stage.node_type || stage.node_config?.node_type || 'MANUAL', stage.key);
   const cfg = stage.node_config ? { ...base, ...stage.node_config } : base;
-  cfg.node_type = stage.key === 'DONE' ? 'SYSTEM' : (stage.node_type || cfg.node_type);
+  cfg.node_type = stage.node_type || cfg.node_type;
+  cfg.actor_member_ids = cfg.node_type === 'MANUAL' ? [...(cfg.actor_member_ids || [])] : [];
+  if (cfg.node_type !== 'AGENT') cfg.agent_profile_key = null;
+  if (cfg.node_type !== 'SCRIPT') cfg.script_registry_key = null;
+  if (cfg.node_type !== 'CONDITION') cfg.condition_rules = [];
+  if (cfg.node_type !== 'SUBWORKFLOW') cfg.subworkflow_template_id = null;
+  if (cfg.gate) cfg.gate = { ...cfg.gate, approver_member_ids: [...cfg.gate.approver_member_ids] };
   if (cfg.node_type === 'MANUAL' || cfg.node_type === 'SYSTEM') cfg.max_retries = 0;
   return cfg;
 }
@@ -131,8 +195,6 @@ function normalizedStageNodeConfig(stage: WorkflowStage): WorkflowNodeConfig {
 function syncSelectedNodeType() {
   const stage = selectedStage.value;
   if (!stage) return;
-  if (stage.key === 'DONE') stage.node_type = 'SYSTEM';
-  if (stage.key === 'REVIEW' && !['MANUAL', 'SYSTEM'].includes(stage.node_type)) stage.node_type = 'MANUAL';
   stage.node_config = normalizedStageNodeConfig(stage);
   stage.node_config.node_type = stage.node_type;
 }
@@ -158,6 +220,7 @@ watch(
   () => appState.modals.workflowDesigner,
   (open) => {
     if (open) {
+      void loadVersions();
       wfEnabled.value = Boolean(appState.workflow?.enabled ?? true);
       wfViewMode.value = 'canvas';
       wfTemplateId.value = appState.workflow?.template_id ?? null;
@@ -166,8 +229,8 @@ watch(
         .sort((a, b) => a.order - b.order)
         .map((s) => ({
           ...s,
-          node_type: s.node_type || (s.key === 'DONE' ? 'SYSTEM' : 'MANUAL'),
-          node_config: normalizedStageNodeConfig({ ...s, node_type: s.node_type || (s.key === 'DONE' ? 'SYSTEM' : 'MANUAL') }),
+          node_type: s.node_type || s.node_config?.node_type || 'MANUAL',
+          node_config: normalizedStageNodeConfig({ ...s, node_type: s.node_type || s.node_config?.node_type || 'MANUAL' }),
           owner_function: s.owner_function || '',
           approval_member_id: s.approval_member_id || '',
           reject_target_key: s.reject_target_key ?? null,
@@ -190,8 +253,8 @@ function loadPresetIntoDraft() {
   wfTemplateName.value = tpl.name;
   const cloned = tpl.stages.map((s) => ({
     ...s,
-    node_type: s.node_type || (s.key === 'DONE' ? 'SYSTEM' : 'MANUAL'),
-    node_config: normalizedStageNodeConfig({ ...s, node_type: s.node_type || (s.key === 'DONE' ? 'SYSTEM' : 'MANUAL') }),
+    node_type: s.node_type || s.node_config?.node_type || 'MANUAL',
+    node_config: normalizedStageNodeConfig({ ...s, node_type: s.node_type || s.node_config?.node_type || 'MANUAL' }),
     owner_function: s.owner_function || '',
     reject_target_key: s.reject_target_key ?? null,
     description: s.description || '',
@@ -220,12 +283,13 @@ function addStage() {
     approval_member_id: '',
     owner_function: '',
     sla_seconds: 86400,
-    next_keys: ['REVIEW'],
+    next_keys: [],
     reject_target_key: ['CONDITION', 'AGENT', 'SCRIPT', 'SUBWORKFLOW'].includes(newStage.node_type) ? 'IN_PROGRESS' : null,
     description: '',
     required_evidence: [],
     position: { x: maxX + 180, y: 180 },
   };
+  stage.node_config = normalizedStageNodeConfig(stage);
   const doneIdx = wfStages.value.findIndex((s) => s.key === 'DONE');
   if (doneIdx >= 0) {
     wfStages.value.splice(doneIdx, 0, stage);
@@ -267,12 +331,13 @@ function onDropNewNode(nodeType: WorkflowNodeType, pos: { x: number; y: number }
     approval_member_id: '',
     owner_function: nodeType === 'SCRIPT' ? 'developer' : nodeType === 'AGENT' ? 'developer' : nodeType === 'CONDITION' ? 'architect' : '',
     sla_seconds: 86400,
-    next_keys: ['REVIEW'],
+    next_keys: [],
     reject_target_key: ['CONDITION', 'AGENT', 'SCRIPT', 'SUBWORKFLOW'].includes(nodeType) ? 'IN_PROGRESS' : null,
     description: '',
     required_evidence: nodeType === 'SCRIPT' ? ['git_commit'] : [],
     position: pos,
   };
+  stage.node_config = normalizedStageNodeConfig(stage);
   const doneIdx = wfStages.value.findIndex((s) => s.key === 'DONE');
   if (doneIdx >= 0) {
     wfStages.value.splice(doneIdx, 0, stage);
@@ -345,10 +410,6 @@ function moveStage(idx: number, delta: -1 | 1) {
 
 function removeStage(idx: number) {
   const key = wfStages.value[idx]?.key;
-  if (key === 'REVIEW' || key === 'DONE') {
-    showToast('系统强制要求保留 REVIEW 审核节点与 DONE 完成节点', 'error');
-    return;
-  }
   wfStages.value.splice(idx, 1);
   for (const st of wfStages.value) {
     st.next_keys = st.next_keys.filter((k) => k !== key);
@@ -730,7 +791,7 @@ async function removeProjectMember(mid: string) {
   <ModalShell
     :open="appState.modals.workflowDesigner"
     title="项目工作流可视化编排器"
-    subtitle="拖拽添加或移动流程节点、拖线连接推进/退回路径，并配置交付证据与 SLA（强制保留 REVIEW）"
+    subtitle="配置执行人和审批路径，发布版本后可在创建任务时选用"
     max-width-class="max-w-6xl"
     @close="appState.modals.workflowDesigner = false"
   >
@@ -851,7 +912,7 @@ async function removeProjectMember(mid: string) {
                     ↓
                   </button>
                   <button
-                    v-if="st.key !== 'REVIEW' && st.key !== 'DONE'"
+                    v-if="!isProjectClosed"
                     type="button"
                     title="删除"
                     class="h-7 px-2 rounded text-[11px] text-light-error hover:bg-light-error-container"
@@ -922,7 +983,7 @@ async function removeProjectMember(mid: string) {
                   :icon="workflowNodeTypeMeta(selectedStage.node_type).icon"
                 />
                 <button
-                  v-if="selectedStage.key !== 'REVIEW' && selectedStage.key !== 'DONE' && !isProjectClosed"
+                  v-if="!isProjectClosed"
                   type="button"
                   class="h-7 px-2 rounded border border-light-error/30 text-[11px] text-light-error hover:bg-light-error-container"
                   @click="removeSelectedStage"
@@ -945,7 +1006,7 @@ async function removeProjectMember(mid: string) {
                 <label class="block text-[12px] font-medium mb-1">节点类型</label>
                 <select
                   v-model="selectedStage.node_type"
-                  :disabled="selectedStage.key === 'DONE' || selectedStage.key === 'REVIEW'"
+                  :disabled="isProjectClosed"
                   class="w-full h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
                   @change="syncSelectedNodeType"
                 >
@@ -1082,8 +1143,48 @@ async function removeProjectMember(mid: string) {
 
             <div class="p-3 rounded border border-light-outline-variant bg-light-surface-container-lowest space-y-3">
               <div class="text-[12px] font-semibold text-light-on-surface">执行器与运行策略</div>
+              <label v-if="selectedStage.node_type === 'MANUAL'" class="block text-xs">
+                人工执行人
+                <select multiple v-model="selectedStage.node_config!.actor_member_ids" class="w-full mt-1 border rounded p-2">
+                  <option v-for="m in appState.projectMembers" :key="m.id" :value="m.id">{{m.name}}</option>
+                </select>
+              </label>
+              <label class="flex items-center gap-2 text-xs">
+                <input type="checkbox" :checked="selectedStage.node_config?.gate?.enabled"
+                  @change="toggleGate(selectedStage, ($event.target as HTMLInputElement).checked)" />
+                完成后等待审批
+              </label>
+              <div v-if="selectedStage.node_config?.gate?.enabled" class="space-y-2 text-xs">
+                <label>审批人
+                  <select multiple v-model="selectedStage.node_config.gate.approver_member_ids" class="w-full border rounded p-2">
+                    <option v-for="m in appState.projectMembers" :key="m.id" :value="m.id">{{m.name}}</option>
+                  </select>
+                </label>
+                <label>通过后进入
+                  <select v-model="selectedStage.node_config.gate.approved_next_key" class="w-full border rounded p-2">
+                    <option v-for="s in wfStages" :key="s.key" :value="s.key">{{s.name}}</option>
+                  </select>
+                </label>
+                <label>驳回后返工
+                  <select v-model="selectedStage.node_config.gate.rejected_next_key" class="w-full border rounded p-2">
+                    <option v-for="s in wfStages" :key="s.key" :value="s.key">{{s.name}}</option>
+                  </select>
+                </label>
+              </div>
 
               <div v-if="selectedStage.node_type === 'AGENT'">
+                <label class="block text-xs mb-2">项目 Agent
+                  <select v-model="selectedStage.agent_id" class="w-full border rounded p-2">
+                    <option v-for="agent in appState.projectBoundAgents" :key="agent.id" :value="agent.id">
+                      {{agent.name}} · {{appState.projectMembers.find(m=>m.id===agent.owner_member_id)?.name || agent.owner_member_id}}
+                    </option>
+                  </select>
+                </label>
+                <label class="block text-xs mb-2">产物驳回后进入
+                  <select v-model="selectedStage.reject_target_key" class="w-full border rounded p-2">
+                    <option v-for="s in wfStages" :key="s.key" :value="s.key">{{s.name}}</option>
+                  </select>
+                </label>
                 <label class="block text-[12px] font-medium mb-1">Agent Profile Key *</label>
                 <input
                   v-model="selectedStage.node_config!.agent_profile_key"
@@ -1148,7 +1249,7 @@ async function removeProjectMember(mid: string) {
                   <input v-model.number="selectedStage.node_config!.retry_delay_seconds" type="number" min="1" max="3600" class="w-full h-8 px-2 rounded border border-light-outline-variant text-[11px] font-mono" />
                 </div>
               </div>
-              <div class="text-[10px] text-light-on-surface-variant">当前仅保存受控配置引用；尚未启用真实 Agent 调度、脚本执行、条件求值或子流程执行器。</div>
+              <div class="text-[10px] text-light-on-surface-variant">发布版本支持人工、Agent 和系统节点。多条出口由运行时显式选路。</div>
             </div>
 
             <div>
@@ -1171,6 +1272,11 @@ async function removeProjectMember(mid: string) {
         当前项目已收口（CLOSED），工作流配置处于只读模式。
       </div>
       <div class="flex justify-end gap-2 pt-2 border-t border-light-outline-variant">
+        <select v-if="versions.length" v-model="versionId" aria-label="已发布版本" class="mr-auto h-9 border rounded px-2 text-xs" @change="editVersion">
+          <option value="" disabled>从已发布版本载入</option>
+          <option v-for="v in versions" :key="v.id" :value="v.id">v{{v.version_number}} · {{v.stages.length}} 个节点</option>
+        </select>
+        <button v-if="!isProjectClosed" type="button" class="h-9 px-4 rounded border border-light-primary text-light-primary text-[13px]" :disabled="busy || !wfStages.length" @click="publishVersion">发布版本</button>
         <button type="button" class="h-9 px-4 rounded border border-light-outline-variant text-[13px]" @click="appState.modals.workflowDesigner = false">
           {{ isProjectClosed ? '关闭' : '取消' }}
         </button>
