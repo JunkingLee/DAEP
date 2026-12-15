@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+from uuid import uuid4
 
 import pytest
 
@@ -134,3 +135,167 @@ def test_requirement_acceptance_criteria_survives_api_to_browser_rendering(daep_
             expect(page.get_by_text("875", exact=True)).to_have_count(0)
         finally:
             browser.close()
+
+
+def test_requirement_acceptance_requires_explicit_checks_by_project_reviewer(daep_server):
+    suffix = uuid4().hex[:8]
+    criteria = ["验收 API 结果", "验收回归报告"]
+    password = "isolated-browser-review-2026"
+
+    with sync_playwright() as playwright:
+        request = playwright.request.new_context(base_url=daep_server)
+        browser = playwright.chromium.launch()
+        try:
+            def call(path, method="GET", body=None, token=None):
+                headers = {"Authorization": f"Bearer {token}"} if token else {}
+                response = request.fetch(path, method=method, data=body, headers=headers)
+                assert response.ok, f"{method} {path}: {response.status} {response.text()}"
+                return response.json()
+
+            admin_token = call("/api/v1/auth/login", "POST", {
+                "username": ADMIN_USERNAME, "password": ADMIN_PASSWORD,
+            })["access_token"]
+            project = call("/api/v1/projects", "POST", {
+                "name": f"Browser acceptance decisions {suffix}",
+            }, admin_token)
+            pid = project["id"]
+
+            def add_member(project_role):
+                username = f"acceptance.{project_role}.{suffix}"
+                member = call("/api/v1/members", "POST", {
+                    "name": username, "username": username, "password": password,
+                }, admin_token)
+                call(f"/api/v1/projects/{pid}/members", "POST", {
+                    "member_id": member["id"], "role": project_role,
+                }, admin_token)
+                return member
+
+            author = add_member("member")
+            reviewer = add_member("reviewer")
+
+            def add_ready_requirement(title):
+                requirement = call("/api/v1/requirements", "POST", {
+                    "project_id": pid, "title": title, "acceptance_criteria": criteria,
+                }, admin_token)
+                rid = requirement["id"]
+                task = call("/api/v1/tasks", "POST", {
+                    "requirement_id": rid, "title": f"Deliver {title}",
+                    "assignee_member_ids": [author["id"]],
+                }, admin_token)
+                tid = task["id"]
+                artifact = call(f"/api/v1/tasks/{tid}/artifacts", "POST", {
+                    "artifact_type": "test_report", "uri": "https://example.invalid/browser-evidence",
+                    "metadata": {"test_summary": {"total": 2, "passed": 2, "failed": 0}},
+                }, author["token"])
+                call(f"/api/v1/tasks/{tid}/progress", "POST", {"progress": 100}, author["token"])
+                call(f"/api/v1/tasks/{tid}/review", "POST", {"decision": "APPROVE"}, reviewer["token"])
+                report = call(f"/api/v1/requirements/{rid}/acceptance-report", token=reviewer["token"])
+                assert report["ready_for_acceptance"] is True, report
+                versions = [{
+                    "task_id": tid, "artifact_version_id": artifact["artifact_version_id"],
+                    "version_number": artifact["version_number"],
+                }]
+                return rid, versions
+
+            first_title = "验收流程需求 A"
+            second_title = "验收流程需求 B"
+            first_id, _ = add_ready_requirement(first_title)
+            second_id, second_versions = add_ready_requirement(second_title)
+
+            def open_requirement_list(page, username=None):
+                page.goto(daep_server, wait_until="networkidle")
+                if username:
+                    page.locator("#login-username").fill(username)
+                    page.locator("#login-password").fill(password)
+                    page.get_by_role("button", name="登录并进入平台").click()
+                switcher = page.get_by_role("combobox", name="切换当前项目")
+                expect(switcher.locator(f'option[value="{pid}"]')).to_have_count(1, timeout=20000)
+                switcher.select_option(pid)
+                page.get_by_role("button", name="项目", exact=True).click()
+                page.get_by_role("button", name="工作与看板").click()
+                page.get_by_role("button", name=re.compile(r"需求列表与验收")).click()
+
+            def open_report(page, title):
+                row = page.get_by_role("heading", name=title, exact=True).locator("xpath=../../..")
+                row.get_by_role("button", name="查看验收报告").click()
+                modal = page.get_by_role("dialog")
+                expect(modal.get_by_role("heading", name="验收标准核对清单")).to_be_visible()
+                return modal
+
+            member_page = browser.new_page()
+            open_requirement_list(member_page, author["username"])
+            modal = open_report(member_page, first_title)
+            expect(modal.get_by_role("checkbox", name=criteria[0])).to_be_disabled()
+            expect(modal.get_by_role("button", name="驳回验收")).to_have_count(0)
+            member_page.close()
+
+            page = browser.new_page()
+            open_requirement_list(page, reviewer["username"])
+            modal = open_report(page, first_title)
+            approve = modal.get_by_role("button", name="验收通过 (ACCEPT)")
+            for criterion in criteria:
+                expect(modal.get_by_role("checkbox", name=criterion)).not_to_be_checked()
+            expect(approve).to_be_disabled()
+            modal.get_by_role("checkbox", name=criteria[0]).check()
+            expect(approve).to_be_disabled()
+            modal.get_by_role("button", name="关闭窗口").click()
+
+            modal = open_report(page, second_title)
+            for criterion in criteria:
+                expect(modal.get_by_role("checkbox", name=criterion)).not_to_be_checked()
+            reject = modal.get_by_role("button", name="驳回验收")
+            expect(reject).to_be_enabled()
+            modal.get_by_placeholder("填写需求验收意见或驳回原因…").fill("请补验现场数据")
+            acceptance_url = re.compile(rf"/api/v1/requirements/{second_id}/acceptance$")
+            with page.expect_response(acceptance_url) as rejected:
+                reject.click()
+            assert rejected.value.ok, rejected.value.text()
+            assert rejected.value.json()["status"] == "OPEN"
+            assert rejected.value.request.post_data_json == {
+                "decision": "REJECT", "comment": "请补验现场数据", "verified_criteria": [],
+            }
+            expect(modal).to_be_hidden()
+
+            modal = open_report(page, second_title)
+            for criterion in reversed(criteria):
+                box = modal.get_by_role("checkbox", name=criterion)
+                expect(box).not_to_be_checked()
+                box.check()
+            # Re-checking an item must not duplicate its index or change the order sent.
+            box.uncheck()
+            expect(approve).to_be_disabled()
+            box.check()
+            expect(approve).to_be_enabled()
+            with page.expect_response(acceptance_url) as accepted:
+                approve.click()
+            assert accepted.value.ok, accepted.value.text()
+            assert accepted.value.request.post_data_json == {
+                "decision": "APPROVE", "comment": "", "verified_criteria": [0, 1],
+            }
+            assert accepted.value.json()["artifact_versions"] == second_versions
+            assert accepted.value.json()["status"] == "ACCEPTED"
+            expect(modal).to_be_hidden()
+
+            events = call(f"/api/v1/projects/{pid}/audit", token=admin_token)["items"]
+            event = next(x for x in events if x["id"] == accepted.value.json()["event_id"])
+            assert event["event_type"] == "requirement.acceptance.approve"
+            assert event["actor_member_id"] == reviewer["id"]
+            assert event["payload"]["requirement_id"] == second_id
+            assert event["payload"]["verified_criteria"] == [0, 1]
+            assert event["payload"]["artifact_versions"] == second_versions
+
+            call(f"/api/v1/requirements/{first_id}/acceptance", "POST", {
+                "decision": "APPROVE", "verified_criteria": [0, 1],
+            }, admin_token)
+            call(f"/api/v1/projects/{pid}/close", "POST", {
+                "reason": "All browser acceptance evidence reviewed",
+            }, admin_token)
+            open_requirement_list(page)
+            modal = open_report(page, second_title)
+            expect(modal.get_by_text("当前项目已收口（CLOSED），需求验收报告处于只读查看模式。")).to_be_visible()
+            expect(modal.get_by_role("checkbox", name=criteria[0])).to_be_disabled()
+            expect(approve).to_have_count(0)
+            expect(reject).to_have_count(0)
+        finally:
+            browser.close()
+            request.dispose()
