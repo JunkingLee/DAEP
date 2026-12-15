@@ -2574,8 +2574,16 @@ def test_rc26_ui_role_function_is_project_scoped():
     assert invalid.status_code == 422
 
 
+def add_workflow_reviewer(pid):
+    reviewer=client.post('/api/v1/members',headers=ADMIN,json={'name':'Workflow Reviewer'}).json()
+    add=client.post(f'/api/v1/projects/{pid}/members',headers=ADMIN,json={'member_id':reviewer['id'],'role':'reviewer'})
+    assert add.status_code == 200, add.text
+    return reviewer
+
+
 def test_rc26_workflow_and_gate_configuration_is_project_scoped_and_system_gates_locked():
     pid, _, _, _ = setup_project_task()
+    add_workflow_reviewer(pid)
     other = client.post('/api/v1/projects', headers=ADMIN, json={'name':'Workflow isolation'}).json()
     default = client.get(f'/api/v1/projects/{pid}/workflow', headers=ADMIN)
     assert default.status_code == 200
@@ -2612,6 +2620,7 @@ def test_rc26_workflow_and_gate_configuration_is_project_scoped_and_system_gates
 
 def test_rc26_workflow_runtime_custom_gate_is_project_scoped_and_idempotent():
     pid, developer_id, developer_token, tid = setup_project_task()
+    add_workflow_reviewer(pid)
     workflow = client.put(f'/api/v1/projects/{pid}/workflow', headers=ADMIN, json={
         'enabled': True,
         'stages': [
@@ -2743,6 +2752,7 @@ def test_rc36_platform_admin_project_creation_and_project_manager_scope():
 
 def test_rc26_workflow_runtime_enforces_custom_gate_and_stage_exit_approval():
     pid, developer_id, developer_token, tid = setup_project_task()
+    reviewer = add_workflow_reviewer(pid)
     workflow = client.put(f'/api/v1/projects/{pid}/workflow', headers=ADMIN, json={
         'enabled': True,
         'stages': [
@@ -2782,9 +2792,6 @@ def test_rc26_workflow_runtime_enforces_custom_gate_and_stage_exit_approval():
     assert moved.status_code == 200 and moved.json()['status']=='TEST'
     review=client.post(f'/api/v1/tasks/{tid}/workflow-transition',headers={**dh,'Idempotency-Key':'to-review'},json={'target_stage':'REVIEW'})
     assert review.status_code == 200 and review.json()['status']=='REVIEW'
-    reviewer=client.post('/api/v1/members',headers=ADMIN,json={'name':'Workflow Reviewer'}).json()
-    add=client.post(f'/api/v1/projects/{pid}/members',headers=ADMIN,json={'member_id':reviewer['id'],'role':'reviewer'})
-    assert add.status_code == 200, add.text
     rh={'Authorization':f"Bearer {reviewer['token']}"}
     approved=client.post(f'/api/v1/tasks/{tid}/review',headers=rh,json={'decision':'APPROVE','comment':'workflow gate passed'})
     assert approved.status_code == 200, approved.text
@@ -2916,6 +2923,7 @@ def test_rc32_gate_and_workflow_scope_cannot_cross_projects():
     mh={'Authorization':'Bearer '+manager['token']}
     oh={'Authorization':'Bearer '+outsider['token']}
 
+    add_workflow_reviewer(pid_a)
     payload={'enabled':True,'stages':[
         {'key':'OPEN','name':'需求','order':1,'approval_role':'none','sla_seconds':None},
         {'key':'REVIEW','name':'审核','order':2,'approval_role':'reviewer','sla_seconds':3600},
@@ -4973,6 +4981,7 @@ def test_workflow_transition_http_revokes_agent_grant_on_task_cancellation():
         json={'agent_id':agent_id})
     assert grant.status_code==200,grant.text
 
+    add_workflow_reviewer(pid)
     workflow=client.put(f'/api/v1/projects/{pid}/workflow',headers=ADMIN,json={
         'enabled':True,
         'stages':[

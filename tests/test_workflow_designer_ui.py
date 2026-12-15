@@ -2,6 +2,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GOVERNANCE = (ROOT / "web2.0" / "src" / "views" / "GovernanceView.vue").read_text(encoding="utf-8")
+GOVERNANCE_MODALS = (ROOT / "web2.0" / "src" / "components" / "modals" / "GovernanceModals.vue").read_text(encoding="utf-8")
 CANVAS = (ROOT / "web2.0" / "src" / "components" / "WorkflowCanvasEditor.vue").read_text(encoding="utf-8")
 EXECUTION = (ROOT / "web2.0" / "src" / "views" / "WorkflowExecutionView.vue").read_text(encoding="utf-8")
 TASK_DETAIL = (ROOT / "web2.0" / "src" / "components" / "modals" / "TaskDetailModal.vue").read_text(encoding="utf-8")
@@ -74,8 +75,10 @@ def test_workflow_stage_approval_target_is_project_scoped_human():
         "requires the configured approver",
     ):
         assert marker in MAIN
-    assert "指定项目成员" in GOVERNANCE
-    assert "appState.projectMembers" in GOVERNANCE
+    assert "指定项目成员" in GOVERNANCE_MODALS
+    assert "appState.projectMembers" in GOVERNANCE_MODALS
+    assert "member in eligibleApprovers" in GOVERNANCE_MODALS
+    assert "approval_member_id: s.approval_member_id || null" in GOVERNANCE_MODALS
 
 
 def test_workflow_approval_membership_is_preserved_on_project_member_removal():
