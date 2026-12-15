@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { taskStatusMeta } from '../../api';
 import ModalShell from '../ModalShell.vue';
 import StatusTag from '../StatusTag.vue';
-import { api, appState, isManager, isProjectClosed, refreshCurrentProject, showToast } from '../../store/appStore';
+import { api, appState, isProjectClosed, isReviewer, refreshCurrentProject, showToast } from '../../store/appStore';
 
 interface AcceptanceCriterion {
   index: number;
@@ -39,33 +39,44 @@ const report = ref<AcceptanceReport | null>(null);
 const checkedIndexes = ref<number[]>([]);
 const comment = ref('');
 
-async function loadReport(rid: string) {
-  loading.value = true;
-  try {
-    const data = await api<AcceptanceReport>(`/api/v1/requirements/${rid}/acceptance-report`);
-    report.value = data;
-    checkedIndexes.value = data.acceptance_criteria.map((item) => item.index);
-  } catch (err) {
-    showToast(err instanceof Error ? err.message : '加载验收报告失败', 'error');
-  } finally {
-    loading.value = false;
-  }
-}
+const canDecide = computed(() => {
+  const current = report.value;
+  return !!current && isReviewer.value && !isProjectClosed.value && current.status !== 'ACCEPTED'
+    && current.requirement_id === appState.activeRequirementId && current.project_id === appState.selectedProjectId;
+});
+const verifiedCriteria = computed(() => [...new Set(checkedIndexes.value)].sort((a, b) => a - b));
+const allCriteriaVerified = computed(() => {
+  const criteria = report.value?.acceptance_criteria ?? [];
+  return criteria.length > 0
+    && criteria.length === verifiedCriteria.value.length
+    && criteria.every(({ index }) => verifiedCriteria.value.includes(index));
+});
 
 watch(
   () => appState.activeRequirementId,
-  (rid) => {
-    if (rid) {
-      comment.value = '';
-      loadReport(rid);
-    } else {
-      report.value = null;
+  async (rid, _previous, onCleanup) => {
+    report.value = null;
+    checkedIndexes.value = [];
+    comment.value = '';
+    loading.value = !!rid;
+    if (!rid) return;
+
+    let cancelled = false;
+    onCleanup(() => { cancelled = true; });
+    try {
+      const data = await api<AcceptanceReport>(`/api/v1/requirements/${rid}/acceptance-report`);
+      if (!cancelled) report.value = data;
+    } catch (err) {
+      if (!cancelled) showToast(err instanceof Error ? err.message : '加载验收报告失败', 'error');
+    } finally {
+      if (!cancelled) loading.value = false;
     }
   },
-  { immediate: true }
+  { immediate: true, flush: 'sync' }
 );
 
 function toggleCriterion(idx: number) {
+  if (!canDecide.value || submitting.value) return;
   const pos = checkedIndexes.value.indexOf(idx);
   if (pos >= 0) checkedIndexes.value.splice(pos, 1);
   else checkedIndexes.value.push(idx);
@@ -73,7 +84,8 @@ function toggleCriterion(idx: number) {
 
 async function submitDecision(decision: 'APPROVE' | 'REJECT') {
   const rid = appState.activeRequirementId;
-  if (!rid || isProjectClosed.value) return;
+  if (!rid || !canDecide.value || submitting.value || (decision === 'APPROVE' && !allCriteriaVerified.value)) return;
+  const submittedReport = report.value;
   submitting.value = true;
   try {
     await api(`/api/v1/requirements/${rid}/acceptance`, {
@@ -81,11 +93,11 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
       body: JSON.stringify({
         decision,
         comment: comment.value,
-        verified_criteria_indexes: checkedIndexes.value,
+        verified_criteria: verifiedCriteria.value,
       }),
     });
     await refreshCurrentProject();
-    appState.activeRequirementId = null;
+    if (report.value === submittedReport) appState.activeRequirementId = null;
     showToast(decision === 'APPROVE' ? '需求已验收通过' : '需求已标记为驳回', 'success');
   } catch (err) {
     showToast(err instanceof Error ? err.message : '提交验收失败', 'error');
@@ -132,13 +144,13 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
         </div>
         <div v-else class="space-y-1.5">
           <label
-            v-for="(item, idx) in report.acceptance_criteria"
+            v-for="item in report.acceptance_criteria"
             :key="item.index"
             class="flex items-start gap-2.5 p-3 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px] cursor-pointer"
           >
             <input
               type="checkbox"
-              :disabled="!isManager || isProjectClosed"
+              :disabled="!canDecide || submitting"
               :checked="checkedIndexes.includes(item.index)"
               class="mt-0.5 accent-light-primary"
               @change="toggleCriterion(item.index)"
@@ -185,13 +197,17 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
       </section>
 
       <!-- Decision Controls -->
-      <section v-if="isManager" class="pt-4 border-t border-light-outline-variant space-y-3">
+      <section v-if="isReviewer" class="pt-4 border-t border-light-outline-variant space-y-3">
         <p v-if="isProjectClosed" class="text-[12px] text-warning">
           当前项目已收口（CLOSED），需求验收报告处于只读查看模式。
         </p>
-        <template v-else>
+        <template v-else-if="canDecide">
+          <p v-if="!allCriteriaVerified" class="text-[12px] text-light-on-surface-variant">
+            {{ report.acceptance_criteria.length ? '请逐条核对并勾选所有验收标准后再通过。' : '没有验收标准，无法通过验收。' }}
+          </p>
           <textarea
             v-model="comment"
+            :disabled="submitting"
             rows="2"
             placeholder="填写需求验收意见或驳回原因…"
             class="w-full px-3 py-2 rounded border border-light-outline-variant text-[13px]"
@@ -207,7 +223,7 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
             </button>
             <button
               type="button"
-              :disabled="submitting"
+              :disabled="submitting || !allCriteriaVerified"
               class="h-9 px-4 rounded bg-success text-on-success text-[13px] font-medium"
               @click="submitDecision('APPROVE')"
             >
