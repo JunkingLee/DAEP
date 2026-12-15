@@ -115,7 +115,11 @@ def test_rc22_cross_member_agent_collaboration_end_to_end():
                                   json={"progress": 100, "note": "Delegated work ready for review"})
     assert parent_progress.status_code == 409
 
-    child_approved = client.post(f"/api/v1/tasks/{child_id}/review", headers=ADMIN,
+    reviewer = client.post("/api/v1/members", headers=ADMIN, json={"name": "RC22 Reviewer"}).json()
+    assert client.post(f"/api/v1/projects/{pid}/members", headers=ADMIN,
+                       json={"member_id": reviewer["id"], "role": "reviewer"}).status_code == 200
+    reviewer_h = {"Authorization": "Bearer " + reviewer["token"]}
+    child_approved = client.post(f"/api/v1/tasks/{child_id}/review", headers=reviewer_h,
                                  json={"decision": "APPROVE", "comment": "Artifact verified"})
     assert child_approved.status_code == 200
     assert child_approved.json()["status"] == "DONE"
@@ -123,7 +127,7 @@ def test_rc22_cross_member_agent_collaboration_end_to_end():
     parent_progress = client.post(f"/api/v1/tasks/{parent_id}/progress", headers=owner_h,
                                   json={"progress": 100, "note": "All delegated work packages approved"})
     assert parent_progress.status_code == 200
-    parent_approved = client.post(f"/api/v1/tasks/{parent_id}/review", headers=ADMIN,
+    parent_approved = client.post(f"/api/v1/tasks/{parent_id}/review", headers=reviewer_h,
                                   json={"decision": "APPROVE", "comment": "Delegated work accepted"})
     assert parent_approved.status_code == 200
     assert parent_approved.json()["status"] == "DONE"

@@ -370,7 +370,10 @@ def test_agent_cannot_review_accept_or_close_and_disable_revokes_grants():
     reenabled=client.patch(f"/api/v1/agents/{agent['id']}",headers=owner_headers,json={
         'name':agent['name'],'description':agent['description'],'status':'ACTIVE'})
     assert reenabled.status_code==200,reenabled.text
-    human_review=client.post(f'/api/v1/tasks/{tid}/review',headers=ADMIN,json={'decision':'APPROVE'})
+    # A platform admin cannot substitute for the project's configured reviewer.
+    admin_review=client.post(f'/api/v1/tasks/{tid}/review',headers=ADMIN,json={'decision':'APPROVE'})
+    assert admin_review.status_code == 403, admin_review.text
+    human_review=client.post(f'/api/v1/tasks/{tid}/review',headers=owner_headers,json={'decision':'APPROVE'})
     assert human_review.status_code==200,human_review.text
     assert client.get('/api/v1/mcp/context',headers=ah).status_code==401
     assert client.get('/api/v1/agents/me/tasks',headers=ah).status_code==401
@@ -1367,7 +1370,8 @@ def test_rc16_work_package_result_requires_artifact_and_parent_approval_gate():
     assert parent_request_blocked.status_code==409
     parent_detail=client.get(f'/api/v1/tasks/{parent_id}',headers=ADMIN).json()
     assert parent_detail['status']=='IN_PROGRESS'
-    child_approved=client.post(f'/api/v1/tasks/{child}/review',headers=ADMIN,json={'decision':'APPROVE'})
+    reviewer_headers = {'Authorization': 'Bearer ' + add_workflow_reviewer(pid)['token']}
+    child_approved=client.post(f'/api/v1/tasks/{child}/review',headers=reviewer_headers,json={'decision':'APPROVE'})
     assert child_approved.status_code==200 and child_approved.json()['status']=='DONE'
     parent_detail=client.get(f'/api/v1/tasks/{parent_id}',headers=ADMIN).json()
     assert parent_detail['status']=='IN_PROGRESS' and parent_detail['progress']==90
@@ -1376,7 +1380,7 @@ def test_rc16_work_package_result_requires_artifact_and_parent_approval_gate():
         parent_run=c.execute("SELECT current_stage_key FROM workflow_runs WHERE project_id=? AND task_id=?",
                               (pid,parent_id)).fetchone()
         assert parent_run and parent_run['current_stage_key']=='REVIEW'
-    parent_approved=client.post(f'/api/v1/tasks/{parent_id}/review',headers=ADMIN,json={'decision':'APPROVE'})
+    parent_approved=client.post(f'/api/v1/tasks/{parent_id}/review',headers=reviewer_headers,json={'decision':'APPROVE'})
     assert parent_approved.status_code==200 and parent_approved.json()['status']=='DONE'
     summary=client.get(f'/api/v1/tasks/{parent_id}/work-summary',headers=ADMIN).json()
     assert summary['all_done'] is True and summary['artifact_count']==1
@@ -1557,11 +1561,12 @@ def test_rc26_stage4_work_package_review_reject_and_approve_gate():
         'commit_sha':'a4e0005','metadata':{'resubmission':True}})
     assert second_artifact.status_code==200 and second_artifact.json()['version_number']==2
     assert client.post(f'/api/v1/tasks/{child}/progress',headers=mh,json={'progress':100,'note':'resubmitted'}).status_code==200
-    stale_approval=client.post(f'/api/v1/work-packages/{package["id"]}/review',headers=ADMIN,json={
+    reviewer_headers = {'Authorization': 'Bearer ' + add_workflow_reviewer(pid)['token']}
+    stale_approval=client.post(f'/api/v1/work-packages/{package["id"]}/review',headers=reviewer_headers,json={
         'decision':'APPROVE','comment':'Must not approve stale evidence',
         'artifact_version_id':first_artifact.json()['artifact_version_id']})
     assert stale_approval.status_code==409,stale_approval.text
-    approved=client.post(f'/api/v1/work-packages/{package["id"]}/review',headers=ADMIN,json={
+    approved=client.post(f'/api/v1/work-packages/{package["id"]}/review',headers=reviewer_headers,json={
         'decision':'APPROVE','comment':'Accepted',
         'artifact_version_id':second_artifact.json()['artifact_version_id']})
     assert approved.status_code==200 and approved.json()['status']=='DONE'
@@ -2022,8 +2027,9 @@ def test_rc26_stage8_two_member_agent_delivery_to_requirement_acceptance_e2e():
     # The parent cannot request review until every package has passed human review.
     assert client.post(f'/api/v1/tasks/{parent_id}/progress',headers=owner_h,json={
         'progress':100,'note':'Premature parent review request'}).status_code==409
+    reviewer_headers = {'Authorization': 'Bearer ' + add_workflow_reviewer(pid)['token']}
     for child in (api_child,test_child):
-        reviewed=client.post(f'/api/v1/tasks/{child}/review',headers=owner_h,json={
+        reviewed=client.post(f'/api/v1/tasks/{child}/review',headers=reviewer_headers,json={
             'decision':'APPROVE','comment':'Artifact evidence reviewed'})
         assert reviewed.status_code==200 and reviewed.json()['status']=='DONE'
     assert client.post(f'/api/v1/tasks/{parent_id}/progress',headers=owner_h,json={
@@ -2051,7 +2057,7 @@ def test_rc26_stage8_two_member_agent_delivery_to_requirement_acceptance_e2e():
                for item in timeline_items)
     assert any(item.get('kind')=='artifact' and item.get('artifact',{}).get('commit_sha')=='delivery-e2e-commit'
                for item in timeline_items)
-    closed=client.post(f'/api/v1/tasks/{parent_id}/review',headers=owner_h,json={
+    closed=client.post(f'/api/v1/tasks/{parent_id}/review',headers=reviewer_headers,json={
         'decision':'APPROVE','comment':'Both member deliveries accepted'})
     assert closed.status_code==200 and closed.json()['status']=='DONE',closed.text
 
@@ -2157,15 +2163,16 @@ def test_rc26_stage11_concurrent_task_approval_emits_one_governance_event():
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
-    _,_,owner_token,task_id=setup_project_task()
+    pid,_,owner_token,task_id=setup_project_task()
     owner_headers={'Authorization':'Bearer '+owner_token}
     assert client.post(f'/api/v1/tasks/{task_id}/progress',headers=owner_headers,json={
         'progress':100,'note':'Ready for concurrent review'}).status_code==200
 
+    reviewer_headers = {'Authorization': 'Bearer ' + add_workflow_reviewer(pid)['token']}
     gate=Barrier(2)
     def approve():
         gate.wait(timeout=10)
-        return client.post(f'/api/v1/tasks/{task_id}/review',headers=ADMIN,json={
+        return client.post(f'/api/v1/tasks/{task_id}/review',headers=reviewer_headers,json={
             'decision':'APPROVE','comment':'Stage11 concurrent approval'})
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses=[f.result(timeout=30) for f in [pool.submit(approve),pool.submit(approve)]]
@@ -2200,10 +2207,11 @@ def test_rc26_stage12_concurrent_work_package_reviews_emit_one_governance_event(
         'outcome':'COMPLETE','summary':'Ready for concurrent review','idempotency_key':'stage12-review-result'})
     assert result.status_code==200,result.text
 
+    reviewer_headers = {'Authorization': 'Bearer ' + add_workflow_reviewer(pid)['token']}
     gate=Barrier(2)
     def approve():
         gate.wait(timeout=10)
-        return client.post(f'/api/v1/work-packages/{created.json()["id"]}/review',headers=ADMIN,json={
+        return client.post(f'/api/v1/work-packages/{created.json()["id"]}/review',headers=reviewer_headers,json={
             'decision':'APPROVE','comment':'Stage12 concurrent review'})
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses=[f.result(timeout=30) for f in [pool.submit(approve),pool.submit(approve)]]
@@ -3364,7 +3372,8 @@ def test_agent_lifecycle_unbind_rebind_and_audit_attribution_rc9():
     agent_approval=client.post(f'/api/v1/tasks/{tid_a}/review',headers=agent_h,json={
         'decision':'APPROVE'})
     assert agent_approval.status_code==403,agent_approval.text
-    human_review=client.post(f'/api/v1/tasks/{tid_a}/review',headers=ADMIN,json={
+    reviewer_headers = {'Authorization': 'Bearer ' + add_workflow_reviewer(pid_a)['token']}
+    human_review=client.post(f'/api/v1/tasks/{tid_a}/review',headers=reviewer_headers,json={
         'decision':'APPROVE','comment':'Reviewed Agent delivery evidence'})
     assert human_review.status_code==200 and human_review.json()['status']=='DONE'
     accepted_requirement=client.post(f"/api/v1/requirements/{req_a['id']}/acceptance",
@@ -4006,7 +4015,8 @@ def test_project_artifact_quality_policy_is_scoped_and_snapshotted():
             c.rollback()
         c.execute("UPDATE tasks SET status='REVIEW',progress=90 WHERE id=?",(tid,))
         main_module.record_task_review_stage(c,pid,tid,owner_id,main_module.now(),'test fixture review request')
-    approved=client.post(f'/api/v1/tasks/{tid}/review',headers=ADMIN,json={
+    reviewer_headers = {'Authorization': 'Bearer ' + add_workflow_reviewer(pid)['token']}
+    approved=client.post(f'/api/v1/tasks/{tid}/review',headers=reviewer_headers,json={
         'decision':'APPROVE','comment':'Approved against immutable submission policy'})
     assert approved.status_code==200,approved.text
 
