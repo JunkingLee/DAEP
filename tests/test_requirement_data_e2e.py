@@ -290,12 +290,19 @@ def test_requirement_acceptance_requires_explicit_checks_by_project_reviewer(dae
             call(f"/api/v1/projects/{pid}/close", "POST", {
                 "reason": "All browser acceptance evidence reviewed",
             }, admin_token)
-            open_requirement_list(page)
-            modal = open_report(page, second_title)
-            expect(modal.get_by_text("当前项目已收口（CLOSED），需求验收报告处于只读查看模式。")).to_be_visible()
-            expect(modal.get_by_role("checkbox", name=criteria[0])).to_be_disabled()
-            expect(approve).to_have_count(0)
-            expect(reject).to_have_count(0)
+            try:
+                open_requirement_list(page)
+                modal = open_report(page, second_title)
+                expect(modal.get_by_text("当前项目已收口（CLOSED），需求验收报告处于只读查看模式。")).to_be_visible()
+                expect(modal.get_by_role("checkbox", name=criteria[0])).to_be_disabled()
+                expect(approve).to_have_count(0)
+                expect(reject).to_have_count(0)
+            finally:
+                # Other browser modules start a new app against the same CI database.
+                # Reopen this fixture project so bootstrap does not touch a closed row.
+                call(f"/api/v1/projects/{pid}/reopen", "POST", {
+                    "reason": "Restore the isolated browser test project after read-only checks",
+                }, admin_token)
         finally:
             browser.close()
             request.dispose()
