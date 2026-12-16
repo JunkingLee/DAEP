@@ -390,3 +390,110 @@ def test_raw_requirement_intake_to_human_review_and_formal_requirement(daep_serv
             assert len(call(formal_path, token=admin)) == 1
         finally:
             browser.close()
+
+
+def test_stdio_mcp_host_connects_to_live_daep_for_feedback_and_evidence(daep_server):
+    """Use the actual MCP SDK subprocess transport, Uvicorn API and CI PostgreSQL."""
+    import asyncio
+    import json
+    from pathlib import Path
+    import sys
+
+    import httpx
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    suffix = uuid4().hex[:8]
+    root = Path(__file__).resolve().parents[1]
+    with httpx.Client(base_url=daep_server, timeout=15) as api:
+        def call(method, path, token=None, data=None):
+            headers = {"Authorization": f"Bearer {token}"} if token else {}
+            result = api.request(method, path, json=data, headers=headers)
+            assert result.is_success, (method, path, result.status_code, result.text)
+            return result.json()
+
+        admin = call("POST", "/api/v1/auth/login", data={
+            "username": ADMIN_USERNAME, "password": ADMIN_PASSWORD,
+        })["access_token"]
+        pid = call("POST", "/api/v1/projects", admin, {"name": f"MCP Host {suffix}"})["id"]
+        base = f"/api/v1/projects/{pid}"
+        person = call("POST", "/api/v1/members", admin, {"name": f"MCP member {suffix}"})
+        call("POST", base + "/members", admin, {"member_id": person["id"], "role": "member"})
+        agent = call("POST", "/api/v1/agents", person["token"], {"name": f"stdio MCP {suffix}"})
+        aid = agent["agent"]["id"]
+        call("POST", f"/api/v1/agents/{aid}/projects", admin, {
+            "project_id": pid, "role": "member", "work_function": "developer",
+        })
+        intake = call("POST", base + "/requirement-intakes", person["token"], {
+            "title": "Draft reporting", "description": "One result for each week.",
+        })
+        call("POST", base + f"/requirement-intakes/{intake['id']}/assign", admin, {"agent_id": aid})
+
+        async def exchange():
+            env = {**os.environ, "DAEP_API_URL": daep_server, "DAEP_AGENT_TOKEN": agent["token"]}
+            env.pop("DAEP_MEMBER_TOKEN", None)
+            params = StdioServerParameters(
+                command=sys.executable, args=[str(root / "daep_mcp/server.py")], env=env,
+            )
+            async with stdio_client(params) as (reader, writer):
+                async with ClientSession(reader, writer) as host:
+                    await host.initialize()
+                    tools = {tool.name for tool in (await host.list_tools()).tools}
+                    assert {"get_my_requirement_analysis", "submit_agent_task_artifact",
+                            "get_task_artifact_quality", "list_task_artifact_versions"} <= tools
+
+                    async def invoke(name, **arguments):
+                        result = await host.call_tool(name, arguments)
+                        assert not result.isError, result
+                        value = result.structuredContent
+                        if value is None:
+                            value = json.loads(result.content[0].text)
+                        if set(value) == {"result"} and isinstance(value["result"], dict):
+                            return value["result"]
+                        return value
+
+                    pending = await invoke("list_assigned_requirement_intakes", project_id=pid)
+                    assert [item["id"] for item in pending["items"]] == [intake["id"]]
+                    claimed = await invoke("claim_requirement_intake", project_id=pid, intake_id=intake["id"])
+                    draft = await invoke("submit_requirement_analysis", project_id=pid,
+                        title="Weekly reporting", description="Group reports by week.",
+                        acceptance_criteria=["Weekly report exists"],
+                        intake_id=intake["id"], claim_token=claimed["claim_token"])
+                    response = call("POST", base + f"/requirement-analyses/{draft['id']}/review",
+                        admin, {"decision": "CHANGES_REQUESTED", "comment": "Specify the week boundary."})
+                    assert response["requirement_id"] is None
+                    mine = await invoke("list_my_requirement_analyses", project_id=pid,
+                                        status="CHANGES_REQUESTED")
+                    assert [item["id"] for item in mine["items"]] == [draft["id"]]
+                    feedback = await invoke("get_my_requirement_analysis", project_id=pid, analysis_id=draft["id"])
+                    assert feedback["can_resubmit"] and feedback["reviews"][0]["comment"] == "Specify the week boundary."
+                    revised = await invoke("submit_requirement_analysis", project_id=pid, title="Weekly reporting",
+                        description="Week starts Monday UTC.", acceptance_criteria=["Every Monday starts a new report"],
+                        supersedes_analysis_id=feedback["id"])
+                    accepted = call("POST", base + f"/requirement-analyses/{revised['id']}/review",
+                        admin, {"decision": "APPROVE"})
+                    task = call("POST", "/api/v1/tasks", admin, {
+                        "requirement_id": accepted["requirement_id"], "title": "Deliver report validation",
+                        "assignee_member_ids": [person["id"]],
+                    })
+                    tid = task["id"]
+                    grant = call("POST", f"/api/v1/tasks/{tid}/agent-grants", person["token"], {
+                        "agent_id": aid, "requested_scope": ["task.read", "task.artifact.submit"],
+                    })
+                    assert (await invoke("accept_agent_task_grant", grant_id=grant["id"]))["status"] == "ACCEPTED"
+                    evidence = {"test_summary": {"total": 3, "passed": 3, "failed": 0}, "coverage_percent": 91}
+                    sent = await invoke("submit_agent_task_artifact", task_id=tid, artifact_type="test_report",
+                                        uri="https://example.invalid/weekly-report", metadata=evidence)
+                    versions = await invoke("list_task_artifact_versions", task_id=tid)
+                    assert versions["items"][0]["metadata"] == evidence
+                    quality = await invoke("get_task_artifact_quality", task_id=tid)
+                    assert quality["latest"]["artifact_version_id"] == sent["artifact_version_id"]
+                    assert quality["latest"]["review_status"] == "PENDING"
+                    assert quality["quality_gate"] == "PASS"
+
+                    call("DELETE", f"/api/v1/agent-grants/{grant['id']}", person["token"],
+                         {"reason": "Demo work complete"})
+                    denied = await host.call_tool("get_task_artifact_quality", {"task_id": tid})
+                    assert denied.isError and "403" in str(denied)
+
+        asyncio.run(asyncio.wait_for(exchange(), timeout=40))

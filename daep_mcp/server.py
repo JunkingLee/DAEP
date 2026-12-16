@@ -23,6 +23,11 @@ def _agent_path_allowed(method, path):
     if parts[:3]==['api','v1','projects'] and len(parts)>=5 and parts[3] and parts[4]=='requirement-intakes':
         return ((method=='GET' and len(parts)==6 and parts[5]=='assigned') or
                 (method=='POST' and len(parts)==7 and bool(parts[5]) and parts[6] in ('claim','release')))
+    if method == 'GET' and parts[:3] == ['api', 'v1', 'projects'] and len(parts) in (6, 7):
+        if parts[3] and parts[4:6] == ['requirement-analyses', 'mine']:
+            return len(parts) == 6 or bool(parts[6])
+    if method == 'POST' and len(parts) == 5 and parts[:3] == ['api', 'v1', 'collaboration-proposals']:
+        return bool(parts[3]) and parts[4] == 'withdraw'
     # Preserve the pre-existing Agent Task Grant acceptance route.
     if method=='POST' and len(parts)==5 and parts[:3]==['api','v1','agent-grants'] and parts[4]=='accept' and parts[3]:
         return True
@@ -166,6 +171,55 @@ def submit_requirement_analysis(project_id: str, title: str, description: str,
 
 
 @mcp.tool()
+def list_my_requirement_analyses(project_id: str, status: str = '', limit: int = 50, offset: int = 0) -> dict:
+    """List analyses submitted by this Agent, including review status and revision IDs."""
+    if not project_id.strip() or not 1 <= limit <= 100 or offset < 0:
+        raise ValueError('project_id and valid pagination are required')
+    query = {'limit': limit, 'offset': offset}
+    if status:
+        query['status'] = status
+    return call('GET', f"/api/v1/projects/{urllib.parse.quote(project_id, safe='')}/requirement-analyses/mine?" + urllib.parse.urlencode(query))
+
+
+@mcp.tool()
+def get_my_requirement_analysis(project_id: str, analysis_id: str) -> dict:
+    """Read this Agent's own analysis and review feedback before submitting a revision."""
+    if not project_id.strip() or not analysis_id.strip():
+        raise ValueError('project_id and analysis_id are required')
+    return call('GET', f"/api/v1/projects/{urllib.parse.quote(project_id, safe='')}/requirement-analyses/mine/{urllib.parse.quote(analysis_id, safe='')}")
+
+
+@mcp.tool()
+def list_task_artifact_versions(task_id: str) -> dict:
+    """Read artifact versions and review status with an accepted task.read Grant."""
+    if not task_id.strip():
+        raise ValueError('task_id is required')
+    return call('GET', f"/api/v1/tasks/{urllib.parse.quote(task_id, safe='')}/artifact-versions")
+
+
+@mcp.tool()
+def get_task_artifact_quality(task_id: str) -> dict:
+    """Read server-assessed artifact quality with an accepted task.read Grant."""
+    if not task_id.strip():
+        raise ValueError('task_id is required')
+    return call('GET', f"/api/v1/tasks/{urllib.parse.quote(task_id, safe='')}/artifact-quality")
+
+
+def _artifact_metadata(metadata):
+    if metadata is None:
+        return {}
+    if not isinstance(metadata, dict):
+        raise ValueError('metadata must be an object')
+    try:
+        encoded = json.dumps(metadata, ensure_ascii=False, allow_nan=False).encode('utf-8')
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError('metadata must be a valid JSON object') from exc
+    if len(encoded) > 32768:
+        raise ValueError('metadata must be at most 32768 UTF-8 bytes')
+    return metadata
+
+
+@mcp.tool()
 def get_task_detail(task_id: str) -> dict:
     """Read a task only when the authenticated identity has access to its project."""
     return call('GET',f'/api/v1/tasks/{task_id}')
@@ -182,7 +236,9 @@ def acknowledge_notification(message_id: str, status: str = 'ACKNOWLEDGED') -> d
 
 @mcp.tool()
 def report_task_progress(task_id: str, progress: int, note: str = '') -> dict:
-    """Report task progress from 0 to 100 percent."""
+    """Report progress; 100 percent requests human review and is reserved for a Member."""
+    if progress == 100 and TOKEN.startswith('daep_at_'):
+        raise ValueError('Agent progress must be between 0 and 99; only a Member can request review')
     if not 0 <= progress <= 100: raise ValueError('progress must be between 0 and 100')
     return call('POST',f'/api/v1/tasks/{task_id}/progress',{'progress':progress,'note':note})
 
@@ -192,10 +248,10 @@ def report_task_blocked(task_id: str, reason: str) -> dict:
     return call('POST',f'/api/v1/tasks/{task_id}/blocked',{'reason':reason})
 
 @mcp.tool()
-def submit_task_artifact(task_id: str, artifact_type: str, uri: str, commit_sha: str = '') -> dict:
+def submit_task_artifact(task_id: str, artifact_type: str, uri: str, commit_sha: str = '', metadata: dict | None = None) -> dict:
     """Attach an engineering artifact or repository reference to a task."""
     return call('POST',f'/api/v1/tasks/{task_id}/artifacts',{
-        'artifact_type':artifact_type,'uri':uri,'commit_sha':commit_sha or None,'metadata':{}})
+        'artifact_type':artifact_type,'uri':uri,'commit_sha':commit_sha or None,'metadata':_artifact_metadata(metadata)})
 
 @mcp.tool()
 def register_local_agent(project_id: str, agent_name: str, capabilities: list, protocols: list = None, status: str = 'AVAILABLE', metadata: dict = None) -> dict:
@@ -320,8 +376,8 @@ def get_task_work_summary(parent_task_id: str) -> dict:
 
 @mcp.tool()
 def report_agent_task_progress(task_id: str, progress: int, note: str = '') -> dict:
-    """Report progress for a task accepted by this Agent identity; 100% requires at least one artifact."""
-    if not 0 <= progress <= 100: raise ValueError('progress must be between 0 and 100')
+    """Report 0–99 percent for an accepted task; a Member requests human review."""
+    if not 0 <= progress <= 99: raise ValueError('Agent progress must be between 0 and 99; only a Member can request review')
     return call('POST',f'/api/v1/tasks/{task_id}/progress',{'progress':progress,'note':note})
 
 
@@ -333,11 +389,11 @@ def report_agent_task_blocked(task_id: str, reason: str) -> dict:
 
 
 @mcp.tool()
-def submit_agent_task_artifact(task_id: str, artifact_type: str, uri: str, commit_sha: str = '') -> dict:
+def submit_agent_task_artifact(task_id: str, artifact_type: str, uri: str, commit_sha: str = '', metadata: dict | None = None) -> dict:
     """Submit an artifact for a task accepted by this Agent identity before requesting human review."""
     if not artifact_type.strip() or not uri.strip(): raise ValueError('artifact_type and uri are required')
     return call('POST',f'/api/v1/tasks/{task_id}/artifacts',{
-        'artifact_type':artifact_type,'uri':uri,'commit_sha':commit_sha or None,'metadata':{}})
+        'artifact_type':artifact_type,'uri':uri,'commit_sha':commit_sha or None,'metadata':_artifact_metadata(metadata)})
 
 
 @mcp.tool()

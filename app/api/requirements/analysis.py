@@ -165,6 +165,64 @@ def register_requirement_analysis_routes(app, conn, actor, require_project_acces
             return {"project_id":project_id,"items":[public(x) for x in rows],
                     "total":total,"limit":limit,"offset":offset}
 
+    def own_analysis_scope(c, project_id, current):
+        if current.get("actor_type") != "AGENT":
+            raise HTTPException(403, "Agent authentication required")
+        tenant_id = project(c, project_id, current)
+        require_eligible(c, tenant_id, project_id, current["agent_id"])
+        return tenant_id, current["agent_id"]
+
+    own_summary = """a.id,a.title,a.status,a.version,a.created_at,a.updated_at,
+                     l.requirement_id,
+                     (a.status='CHANGES_REQUESTED' AND NOT EXISTS (
+                         SELECT 1 FROM requirement_analyses next_version
+                         WHERE next_version.tenant_id=a.tenant_id
+                           AND next_version.project_id=a.project_id
+                           AND next_version.supersedes_analysis_id=a.id
+                     )) AS can_resubmit"""
+    own_join = """ FROM requirement_analyses a
+                  LEFT JOIN requirement_analysis_links l ON l.analysis_id=a.id
+                    AND l.tenant_id=a.tenant_id AND l.project_id=a.project_id
+                  WHERE a.tenant_id=? AND a.project_id=? AND a.author_type='AGENT'
+                    AND a.author_agent_id=?"""
+
+    @app.get("/api/v1/projects/{project_id}/requirement-analyses/mine")
+    def list_own_analyses(project_id: str, status: str = "", limit: int = 50, offset: int = 0,
+                          authorization: str = Header(None)):
+        current = actor(authorization)
+        if not 1 <= limit <= 100 or not 0 <= offset <= 100000:
+            raise HTTPException(422, "Invalid pagination")
+        if status and status not in ("SUBMITTED", "APPROVED", "REJECTED", "CHANGES_REQUESTED", "CONVERTED"):
+            raise HTTPException(422, "Unsupported analysis status")
+        with conn() as c:
+            tenant_id, agent_id = own_analysis_scope(c, project_id, current)
+            sql = "SELECT " + own_summary + own_join
+            args = (tenant_id, project_id, agent_id)
+            if status:
+                sql += " AND a.status=?"
+                args += (status,)
+            rows = c.execute(sql + " ORDER BY a.updated_at DESC,a.id LIMIT ? OFFSET ?",
+                             args + (limit + 1, offset)).fetchall()
+            return {"items": [dict(row) for row in rows[:limit]], "limit": limit, "offset": offset,
+                    "has_more": len(rows) > limit}
+
+    @app.get("/api/v1/projects/{project_id}/requirement-analyses/mine/{analysis_id}")
+    def get_own_analysis(project_id: str, analysis_id: str, authorization: str = Header(None)):
+        current = actor(authorization)
+        with conn() as c:
+            tenant_id, agent_id = own_analysis_scope(c, project_id, current)
+            fields = """,a.description,a.acceptance_criteria_json,a.business_context,
+                      a.scenarios_json,a.scope_json,a.risks_json,a.source_reference"""
+            row = c.execute("SELECT " + own_summary + fields + own_join + " AND a.id=?",
+                            (tenant_id, project_id, agent_id, analysis_id)).fetchone()
+            if not row:
+                raise HTTPException(404, "Requirement analysis not found")
+            reviews = c.execute("""SELECT decision,comment,created_at FROM requirement_analysis_reviews
+                    WHERE tenant_id=? AND project_id=? AND analysis_id=? AND analysis_version=?
+                    ORDER BY created_at,id""",
+                    (tenant_id, project_id, analysis_id, row["version"])).fetchall()
+            return {**public(row), "reviews": [dict(review) for review in reviews]}
+
     @app.get("/api/v1/projects/{project_id}/requirement-analyses/{analysis_id}")
     def get_analysis(project_id: str, analysis_id: str, authorization: str = Header(None)):
         current=actor(authorization)

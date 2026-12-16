@@ -71,16 +71,43 @@ def test_requirement_intake_claim_release_retry_review_and_conversion():
 
     assert not review(analyzed["id"], "CHANGES_REQUESTED")["requirement_id"]
     assert call("GET", base + "/requirements") == []
+    mine = analyses + "/mine"
+    assert call("GET", mine, agent_headers)["items"][0]["id"] == analyzed["id"]
+    assert call("GET", mine + "?status=SUBMITTED", agent_headers)["items"] == []
+    feedback = call("GET", mine + f"/{analyzed['id']}", agent_headers)
+    assert feedback["status"] == "CHANGES_REQUESTED" and feedback["can_resubmit"]
+    assert feedback["reviews"] == [{
+        "decision": "CHANGES_REQUESTED", "comment": "Reviewed",
+        "created_at": feedback["reviews"][0]["created_at"],
+    }]
+    assert feedback["acceptance_criteria"] == ["Produces one report"]
+    assert "actor_member_id" not in feedback and "tenant_id" not in feedback
+    call("GET", mine, member, status=403)
+
+    other = call("POST", "/api/v1/agents", member, {"name": f"Other analyst {slug}"})
+    other_id, other_headers = other["agent"]["id"], auth(other["token"])
+    call("GET", mine, other_headers, status=403)
+    call("POST", f"/api/v1/agents/{other_id}/projects", body={
+        "project_id": pid, "role": "member", "work_function": "developer",
+    })
+    assert call("GET", mine, other_headers)["items"] == []
+    call("GET", mine + f"/{analyzed['id']}", other_headers, status=404)
     revision = call("POST", analyses, agent_headers, {
         "title": "Single reporting source v2", "description": "Include scope.",
         "acceptance_criteria": ["Produces one validated report"],
-        "supersedes_analysis_id": analyzed["id"],
+        "supersedes_analysis_id": feedback["id"],
     })
     assert call("GET", queue, member)["items"][0]["analysis_id"] == revision["id"]
+    assert call("GET", mine + f"/{analyzed['id']}", agent_headers)["can_resubmit"] is False
     result = review(revision["id"], "APPROVE")
     review(revision["id"], "APPROVE", 409)
     assert call("GET", queue, member)["items"][0]["requirement_id"] == result["requirement_id"]
     assert [r["id"] for r in call("GET", base + "/requirements")] == [result["requirement_id"]]
+    accepted_feedback = call("GET", mine + f"/{revision['id']}", agent_headers)
+    assert accepted_feedback["status"] == "CONVERTED"
+    assert accepted_feedback["requirement_id"] == result["requirement_id"]
+    call("DELETE", f"/api/v1/agents/{aid}/projects/{pid}")
+    call("GET", mine + f"/{revision['id']}", agent_headers, status=403)
 
     direct = call("POST", "/api/v1/requirements", body={
         "project_id": pid, "title": "Already reviewed direct requirement", "acceptance_criteria": ["Observed"],

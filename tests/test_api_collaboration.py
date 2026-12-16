@@ -697,7 +697,7 @@ def test_agent_mcp_collaboration_tools_round_trip_through_rest_api(monkeypatch):
     primary_grant = client.post(f"/api/v1/tasks/{task_id}/collaboration-grants",
         headers=owner_headers, json={
             "agent_id": primary.json()["agent"]["id"],
-            "scopes": ["session.read", "session.message.send"],
+            "scopes": ["session.read", "session.message.send", "session.proposal.create"],
             "resource_scope": {"resource_ids": ["artifact-1"]},
         })
     readonly_grant = client.post(f"/api/v1/tasks/{task_id}/collaboration-grants",
@@ -764,6 +764,14 @@ def test_agent_mcp_collaboration_tools_round_trip_through_rest_api(monkeypatch):
         history = mcp_server.get_task_collaboration_messages(task_id, primary_grant_id)
         assert any(item["id"] == sent["id"] for item in history["items"])
 
+        proposed = mcp_server.create_task_collaboration_proposal(
+            task_id, primary_grant_id, "HELP_REQUEST", {"summary": "Review the test evidence"})
+        assert proposed["status"] == "PENDING"
+        withdrawn = mcp_server.withdraw_task_collaboration_proposal(proposed["id"])
+        assert withdrawn["status"] == "WITHDRAWN"
+        listed = mcp_server.list_task_collaboration_proposals(task_id, primary_grant_id)["items"]
+        assert any(item["id"] == proposed["id"] and item["status"] == "WITHDRAWN" for item in listed)
+
         # A read-only grant can accept and read but cannot send.
         mcp_server.TOKEN = readonly_token
         accepted_readonly = mcp_server.accept_agent_collaboration_grant(readonly_grant_id)
@@ -799,9 +807,9 @@ def test_agent_mcp_collaboration_tools_round_trip_through_rest_api(monkeypatch):
         bridge.server_close()
 
 
-def test_agent_token_allowlist_includes_collaboration_proposal_read_and_create_only():
+def test_agent_token_allowlist_includes_collaboration_proposal_read_create_and_withdraw_not_decide():
     from daep_mcp.server import _agent_path_allowed
     assert _agent_path_allowed('GET','/api/v1/tasks/task-1/collaboration-proposals')
     assert _agent_path_allowed('POST','/api/v1/tasks/task-1/collaboration-proposals')
     assert not _agent_path_allowed('POST','/api/v1/collaboration-proposals/p-1/decision')
-    assert not _agent_path_allowed('POST','/api/v1/collaboration-proposals/p-1/withdraw')
+    assert _agent_path_allowed('POST','/api/v1/collaboration-proposals/p-1/withdraw')

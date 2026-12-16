@@ -8,14 +8,25 @@ persisted locally so transient failures do not silently lose messages.
 import argparse, json, os, shlex, subprocess, time, urllib.error, urllib.request
 
 API=os.getenv("DAEP_API_URL","http://127.0.0.1:8000").rstrip("/")
-TOKEN=os.getenv("DAEP_AGENT_TOKEN","")
+TOKEN=os.getenv("DAEP_MEMBER_TOKEN","").strip()
 CURSOR_FILE=os.getenv("DAEP_AGENT_CURSOR_FILE", os.path.expanduser("~/.daep-agent-cursor"))
 COMMAND=os.getenv("DAEP_AGENT_COMMAND","")
 POLL=max(1,int(os.getenv("DAEP_AGENT_POLL_SECONDS","3")))
 LIMIT=max(1,min(int(os.getenv("DAEP_AGENT_BATCH","20")),100))
 
 
+def require_member_token():
+    if TOKEN.startswith(("daep_at_", "daep_wk_")) or any(
+        TOKEN and TOKEN == os.getenv(name, "").strip()
+        for name in ("DAEP_AGENT_TOKEN", "DAEP_WORKER_TOKEN", "DAEP_ADMIN_TOKEN")
+    ):
+        raise RuntimeError("The inbox bridge is Member-only; set DAEP_MEMBER_TOKEN to a Member credential")
+    if len(TOKEN) < 32:
+        raise RuntimeError("Set DAEP_MEMBER_TOKEN for the Member inbox bridge; Agent and Worker tokens are not supported")
+
+
 def call(path, method="GET", payload=None):
+    require_member_token()
     data=None if payload is None else json.dumps(payload).encode()
     headers={"Authorization":"Bearer "+TOKEN,"Content-Type":"application/json"}
     req=urllib.request.Request(API+path,data=data,method=method,headers=headers)
@@ -46,7 +57,7 @@ def dispatch(message, command):
 
 
 def run_once(command=None):
-    if len(TOKEN)<32: raise RuntimeError("DAEP_AGENT_TOKEN with at least 32 characters is required")
+    require_member_token()
     command=command or COMMAND
     if not command: raise RuntimeError("DAEP_AGENT_COMMAND is required")
     cursor=read_cursor()
@@ -66,6 +77,10 @@ def main():
     ap.add_argument("--once",action="store_true",help="process one inbox batch and exit")
     ap.add_argument("--command",default=COMMAND,help="local command receiving message JSON on stdin")
     args=ap.parse_args()
+    try:
+        require_member_token()
+    except RuntimeError as exc:
+        ap.error(str(exc))
     while True:
         try:
             run_once(args.command)

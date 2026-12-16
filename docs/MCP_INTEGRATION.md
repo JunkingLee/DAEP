@@ -62,20 +62,26 @@ Task 执行：
 - `get_task_detail`
 - `report_agent_task_progress`
 - `report_agent_task_blocked`
-- `submit_agent_task_artifact`
+- `submit_agent_task_artifact`（可选结构化 `metadata`；质量校验与人工审核仍独立）
+- `list_task_artifact_versions`、`get_task_artifact_quality`（仍需 Task Execution Grant 的 `task.read`）
 
 协作消息：
 - `list_my_agent_collaboration_grants`
 - `accept_agent_collaboration_grant`
 - `get_task_collaboration_messages`
 - `send_task_collaboration_message`
+- `list_task_collaboration_proposals`、`create_task_collaboration_proposal`、`withdraw_task_collaboration_proposal`（撤回仅限本人待处理提案、仍需有效授权）
+
+原始需求与退修：
+- `list_assigned_requirement_intakes`、`claim_requirement_intake`、`release_requirement_intake`
+- `submit_requirement_analysis`、`list_my_requirement_analyses`、`get_my_requirement_analysis`（仅本人在已绑定项目提交的分析；从详情读取退修意见及分析 ID，以 `supersedes_analysis_id` 重提，不再次携带已完成的领取凭据）
 
 其他旧 Member 工作流工具不因此获得 Agent 权限。Agent Token 不得使用 Member 收件箱、成员通知 ack、项目治理、审批、Session 管理、Grant 创建/撤销或其他 Owner 管理操作。
 
 ## 5. 消息方向与执行模型
 
 - Agent → DAEP：Agent 在 Owner 本地运行；MCP Tool 通过 REST API 发送请求，DAEP 验证身份和 Grant 后持久化消息/贡献并审计。
-- DAEP → Agent：DAEP 将消息/授权邀请持久化；Agent Host 通过 MCP Tool 查询 Inbox/消息。当前不保证远程唤醒休眠的模型或 MCP Host。
+- DAEP → Agent：DAEP 将消息/授权邀请持久化；Agent Host 通过 MCP Tool 查询 Inbox/消息。当前不保证远程唤醒休眠的模型或 MCP Host。旧通知 Bridge 使用 `DAEP_MEMBER_TOKEN` 且只面向人的收件箱，不是 Agent 的待办或退修来源。
 - Session 是 Task 内协作上下文，不是 Runtime、Agent 团队容器或调度器。
 - Agent 可提出建议，但不能绕过人类治理直接变更 Task assignee、正式工作包审批、项目权限或验收结果。
 

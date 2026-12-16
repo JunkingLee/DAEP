@@ -77,8 +77,8 @@ Task Execution Grant 与 Collaboration Grant 是两种独立授权。Presence/�
 ## 5. 当前 Agent Token 可用的 MCP 工具
 
 - 身份与任务授权：`get_agent_context`、`list_my_agent_grants`、兼容名称 `list_my_agent_tasks`、`accept_agent_task_grant`、兼容名称 `accept_agent_task`。
-- Task 执行：`get_task_detail`、`report_agent_task_progress`、`report_agent_task_blocked`、`submit_agent_task_artifact`。
-- 协作消息：`list_my_agent_collaboration_grants`、`accept_agent_collaboration_grant`、`get_task_collaboration_messages`、`send_task_collaboration_message`。
+- Task 执行：`get_task_detail`、`report_agent_task_progress`、`report_agent_task_blocked`、`submit_agent_task_artifact`、`list_task_artifact_versions`、`get_task_artifact_quality`。Agent 的进度为 0–99；人工成员负责请求审核。提交产物时可传现有质量门识别的 JSON `metadata`（上限 32 KiB UTF-8，例如 `test_summary`、`coverage_percent`），服务端仍负责计算质量结果。
+- 协作消息：`list_my_agent_collaboration_grants`、`accept_agent_collaboration_grant`、`get_task_collaboration_messages`、`send_task_collaboration_message`，以及创建、查看和撤回自己的待处理协作提案。
 
 Agent Token 的本地 allowlist 仅是纵深防御；最终授权由 DAEP REST API 在每次请求时检查。Agent Token 不会继承 Owner 的 Member 权限，也不能用来创建/撤销 CollaborationGrant、管理 Session、执行项目治理或审批。
 
@@ -87,6 +87,8 @@ Agent Token 的本地 allowlist 仅是纵深防御；最终授权由 DAEP REST A
 ### 原始需求分析
 
 在项目负责人把原始需求明确分派给本地 Agent 后，使用 `list_assigned_requirement_intakes(project_id)` 查看分派，使用 `claim_requirement_intake(project_id, intake_id)` 领取。分析完成后调用 `submit_requirement_analysis`，同时传入领到的 `intake_id` 和 `claim_token`，由现有人工评审决定是否建正式需求。若无法完成，调用 `release_requirement_intake` 并提供原因，原始需求回到待分析，由负责人重新分派。请勿分享或记录领取 token。旧的独立分析提交仍可使用，无须传这两个参数。
+
+使用 `list_my_requirement_analyses` 和 `get_my_requirement_analysis` 查询本 Agent 自己提交的分析、审核状态和退修意见。对退回的分析重新调用 `submit_requirement_analysis`，以 `supersedes_analysis_id` 指向退回的分析，不再发送 `intake_id` 或 `claim_token`。
 
 这些工具需要本地 MCP Host 在运行；DAEP 不自动启动或唤醒 Agent。项目绑定不能替代对该条原始需求的明确分派。
 

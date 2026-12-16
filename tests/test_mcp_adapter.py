@@ -218,3 +218,64 @@ def test_agent_requirement_intake_tools_use_only_assigned_routes(monkeypatch):
     assert calls[-1][2]['claim_token'] == 'claim-token'
     with pytest.raises(ValueError, match='required together'):
         server.submit_requirement_analysis('project-1', '标题', '描述', [], intake_id='intake-1')
+
+def test_agent_feedback_artifact_reads_and_withdrawal_use_narrow_routes(monkeypatch):
+    server = load_server(monkeypatch)
+    analyses = '/api/v1/projects/project-1/requirement-analyses'
+    task = '/api/v1/tasks/task-1'
+    calls = []
+    def record(method, path, payload=None):
+        assert server._agent_path_allowed(method, path)
+        calls.append((method, path, payload))
+        return {'status': 'CHANGES_REQUESTED'}
+
+    monkeypatch.setattr(server, 'call', record)
+    assert server.list_my_requirement_analyses('project-1', status='CHANGES_REQUESTED')['status'] == 'CHANGES_REQUESTED'
+    server.get_my_requirement_analysis('project-1', 'analysis-1')
+    server.list_task_artifact_versions('task-1')
+    server.get_task_artifact_quality('task-1')
+    server.withdraw_task_collaboration_proposal('proposal-1')
+    from urllib.parse import urlsplit, parse_qs
+    first = urlsplit(calls[0][1])
+    assert first.path == analyses + '/mine'
+    assert parse_qs(first.query)['status'] == ['CHANGES_REQUESTED']
+    assert calls[1:] == [
+        ('GET', analyses + '/mine/analysis-1', None),
+        ('GET', task + '/artifact-versions', None),
+        ('GET', task + '/artifact-quality', None),
+        ('POST', '/api/v1/collaboration-proposals/proposal-1/withdraw', {}),
+    ]
+    for method, path in [
+        ('GET', analyses), ('GET', analyses + '/analysis-1'),
+        ('POST', analyses + '/mine/analysis-1'),
+        ('GET', '/api/v1/collaboration-proposals/proposal-1/withdraw'),
+        ('POST', '/api/v1/collaboration-proposals/proposal-1/approve'),
+        ('GET', '/api/v1/me/notifications'),
+    ]:
+        assert not server._agent_path_allowed(method, path)
+
+
+def test_artifact_tools_preserve_metadata_and_agent_progress_reserves_review(monkeypatch):
+    server = load_server(monkeypatch)
+    calls = []
+    monkeypatch.setattr(server, 'call', lambda method, path, payload=None: calls.append((method, path, payload)) or {})
+    metadata = {'test_summary': {'total': 5, 'passed': 4, 'failed': 1}, 'coverage_percent': 84}
+    for submit in (server.submit_task_artifact, server.submit_agent_task_artifact):
+        submit('task-1', 'test_report', 'https://example.invalid/report')
+        assert calls[-1][2]['metadata'] == {}
+        submit('task-1', 'test_report', 'https://example.invalid/report', metadata=metadata)
+        assert calls[-1] == ('POST', '/api/v1/tasks/task-1/artifacts', {
+            'artifact_type': 'test_report', 'uri': 'https://example.invalid/report',
+            'commit_sha': None, 'metadata': metadata,
+        })
+        with pytest.raises((ValueError, TypeError)):
+            submit('task-1', 'test_report', 'https://example.invalid/report', metadata=['not an object'])
+    before = len(calls)
+    with pytest.raises(ValueError):
+        server.report_agent_task_progress('task-1', 100)
+    assert len(calls) == before
+    server.report_agent_task_progress('task-1', 99)
+    assert calls[-1][2]['progress'] == 99
+    monkeypatch.setattr(server, 'TOKEN', 'synthetic-member-token')
+    server.report_task_progress('task-1', 100)
+    assert calls[-1][2]['progress'] == 100
