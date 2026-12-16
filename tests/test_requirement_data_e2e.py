@@ -339,6 +339,9 @@ def test_raw_requirement_intake_to_human_review_and_formal_requirement(daep_serv
             page.get_by_role("button", name="登录并进入平台").click()
             page.get_by_label("切换当前项目").select_option(pid)
             page.get_by_role("button", name="项目", exact=True).click()
+            # The browser login replaces the setup session for this account.
+            admin = page.evaluate("localStorage.getItem('daep.web.access_token')")
+            assert admin
             page.get_by_role("button", name="需求分析与评审", exact=True).click()
             title = f"原始需求 {suffix}"
             page.get_by_text("录入原始需求", exact=True).click()
