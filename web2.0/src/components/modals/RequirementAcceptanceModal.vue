@@ -197,7 +197,7 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
           />
           <StatusTag
             v-if="versioned"
-            :label="versionReady ? '验收材料齐备' : '验收条件未满足'"
+            :label="versionReady ? '证据已登记，待人工核验' : '验收条件未满足'"
             :tone="versionReady ? 'success' : 'warning'"
           />
           <StatusTag
@@ -240,6 +240,9 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
       <section class="space-y-2">
         <h3 class="text-[14px] font-semibold text-light-on-surface">验收标准核对清单</h3>
         <div v-if="versioned" class="space-y-2">
+          <p class="text-[12px] text-light-on-surface-variant">
+            平台只记录证据及其摘要，不自动验证归档可达或内容真实性。通过前请打开可信归档，核对 SHA-256 与目标制品；打不开或不匹配时不要签收。
+          </p>
           <div
             v-for="item in versioned.baseline.criteria"
             :key="item.id"
@@ -257,7 +260,7 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
               <span>{{ item.id }} · {{ item.text }}（要求：{{ kindLabel(item.evidence_kind) }}）</span>
             </label>
             <div class="ml-6 mt-2 space-y-1 text-[12px] text-light-on-surface-variant">
-              <p v-if="!candidate?.evidence.some(e => e.criterion_id === item.id)">未提供本条证据</p>
+              <p v-if="!candidate?.evidence.some(e => e.criterion_id === item.id)">未登记本条证据</p>
               <div v-for="e in candidate?.evidence.filter(row => row.criterion_id === item.id)" :key="e.sha256">
                 <p>{{ kindLabel(e.kind) }} · {{ e.result }} · {{ e.environment }} · {{ e.uri }}</p>
                 <p class="font-mono">证据摘要 {{ e.sha256 }}</p>

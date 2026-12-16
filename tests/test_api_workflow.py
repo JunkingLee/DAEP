@@ -113,7 +113,12 @@ def test_rc62_workflow_template_migration_adds_tenant_rls():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert heads.strip() == '0087_110_requirement_intakes (head)'
+    assert heads.strip() == '0088_110_acceptance_snapshots (head)'
+    acceptance_migration=(root/'alembic/versions/0088_110_acceptance_snapshots.py').read_text()
+    assert 'down_revision = "0087_110_requirement_intakes"' in acceptance_migration
+    assert 'FORCE ROW LEVEL SECURITY' in acceptance_migration
+    assert 'daep_tenant_visible(tenant_id)' in acceptance_migration
+    assert 'BEFORE UPDATE OR DELETE OR TRUNCATE' in acceptance_migration
     intake_migration=(root/'alembic/versions/0087_110_requirement_intakes.py').read_text()
     assert 'down_revision = "0086_110_workflow_versions"' in intake_migration
     assert 'FORCE ROW LEVEL SECURITY' in intake_migration

@@ -84,9 +84,11 @@ def test_rc28_project_scope_write_access_requires_project_manager():
 
 
 def test_rc28_requirement_acceptance_requires_reviewer_or_manager():
-    block = MAIN.split("@app.post('/api/v1/requirements/{rid}/acceptance')",1)[1]
-    assert "role['role'] not in ('owner','manager','reviewer')" in block
-    assert "Reviewer role required" in block
+    block = MAIN.split("@app.post('/api/v1/requirements/{rid}/acceptance')",1)[1].split("def require_acceptance_reviewer",1)[0]
+    assert "require_acceptance_reviewer(c, pid, a, is_admin)" in block
+    policy = MAIN.split("def require_acceptance_reviewer",1)[1].split("def current_candidate_basis",1)[0]
+    assert "role['role'] not in (\"owner\", \"manager\", \"reviewer\")" in policy
+    assert "Reviewer role required" in policy
 
 
 def test_rc29_delegation_response_revalidates_project_scope():

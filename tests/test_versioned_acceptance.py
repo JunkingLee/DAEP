@@ -128,5 +128,7 @@ def test_pilot_signs_exact_snapshot_and_preserves_rejected_history():
     assert report["receipt"]["snapshot_sha256"] == current_snapshot
     assert len(report["recent_decisions"]) == 2
     call("POST", task_url + "/artifacts", artifact_body, headers=worker, status=409)
+    call("POST", task_url + "/progress", {"progress": 50}, headers=worker, status=409)
+    call("POST", task_url + "/blocked", {"reason": "another delivery"}, headers=worker, status=409)
     call("POST", run_url + "/restart", {"reason": "New version requires a new requirement",
         "idempotency_key": "pilot-restart-guard"}, status=409)

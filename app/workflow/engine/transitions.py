@@ -111,6 +111,8 @@ def build_workflow_transition_services(*, begin_serialized_write, _lock_agent_po
     def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
         begin_serialized_write(c)
         _lock_agent_policy_task(c,tid)
+        from app.api.requirements.versioned_acceptance import protect_accepted_pilot_task
+        protect_accepted_pilot_task(c, tid)
         pid=task_project(c,tid)
         if not pid: raise HTTPException(404,'Task not found')
         task=c.execute('SELECT status,progress FROM tasks WHERE id=?',(tid,)).fetchone()

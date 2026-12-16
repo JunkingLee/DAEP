@@ -26,8 +26,8 @@ def test_published_workflow_in_execution_center(daep_server):
             token = login.json()["access_token"]
             headers = {"Authorization": "Bearer " + token}
 
-            def post(path, **body):
-                response = page.request.post(daep_server + "/api/v1" + path, headers=headers, data=body)
+            def post(endpoint, **body):
+                response = page.request.post(daep_server + "/api/v1" + endpoint, headers=headers, data=body)
                 assert response.ok, response.text()
                 return response.json()
 
