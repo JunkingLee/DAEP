@@ -1351,6 +1351,8 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 return {"id": prior["id"], "parent_run_id": run_id, "status": prior["status"],
                         "current_stage_key": prior["current_stage_key"],
                         "created": False, "idempotent_replay": True}
+            from app.api.requirements.versioned_acceptance import protect_accepted_pilot_task
+            protect_accepted_pilot_task(c, parent["task_id"])
             if parent["status"] not in ("COMPLETED", "CANCELLED"):
                 raise HTTPException(409, detail={
                     "code": "WORKFLOW_RUN_NOT_TERMINAL",

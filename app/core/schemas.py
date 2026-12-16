@@ -127,4 +127,6 @@ class GateConfigIn(BaseModel):
 class RequirementAcceptanceIn(BaseModel):
     decision:str=Field(pattern='^(APPROVE|REJECT)$')
     verified_criteria:list[int]=Field(default_factory=list,max_length=100)
+    snapshot_sha256:Optional[str]=Field(default=None,pattern='^[0-9a-f]{64}$')
+    verified_criterion_ids:list[str]=Field(default_factory=list,max_length=25)
     comment:str=Field(default='',max_length=4000)
