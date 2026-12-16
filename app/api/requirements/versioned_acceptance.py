@@ -132,7 +132,7 @@ def current_candidate_basis(c, tenant, pid, rid):
         if exc.status_code != 409:
             raise
         return None, ["RUN_NOT_COMPLETED"]
-    artifact = c.execute("""SELECT v.id,v.review_status,a.uri,a.metadata
+    artifact = c.execute("""SELECT v.id,v.review_status,a.uri,a.metadata,a.commit_sha
         FROM artifact_versions v JOIN artifacts a ON a.id=v.artifact_id
         WHERE v.tenant_id=? AND v.task_id=? ORDER BY v.version_number DESC LIMIT 1""",
         (tenant, tid)).fetchone()
@@ -151,13 +151,16 @@ def current_candidate_basis(c, tenant, pid, rid):
     except (ValueError, TypeError):
         metadata = None
     artifact_sha = metadata.get("artifact_sha256") if isinstance(metadata, dict) else None
+    delivery_commit = artifact["commit_sha"]
+    if not isinstance(delivery_commit, str) or not re.fullmatch("[0-9a-f]{40}", delivery_commit):
+        return None, ["ARTIFACT_COMMIT_MISSING"]
     if (not isinstance(artifact_sha, str) or not re.fullmatch(SHA256_PATTERN, artifact_sha)
             or metadata.get("workflow_run_id", run["id"]) != run["id"]):
         return None, ["ARTIFACT_IDENTITY_MISSING"]
     return {"requirement_id": rid, "project_id": pid, "task_id": tid, "run_id": run["id"],
         "workflow_version_id": run["workflow_version_id"], "workflow_sha256": run["workflow_snapshot_sha256"],
         "delivery_event_id": delivery["id"], "artifact_version_id": artifact["id"],
-        "artifact_uri": artifact["uri"], "artifact_sha256": artifact_sha}, []
+        "artifact_uri": artifact["uri"], "artifact_sha256": artifact_sha, "delivery_commit_sha": delivery_commit}, []
 
 
 def versioned_acceptance_view(c, tenant, pid, rid, baseline):
@@ -169,18 +172,21 @@ def versioned_acceptance_view(c, tenant, pid, rid, baseline):
             FROM acceptance_evidence_manifests WHERE tenant_id=? AND project_id=? AND requirement_id=?
                 AND baseline_id=? AND basis_sha256=? ORDER BY generation DESC LIMIT 1""",
             (tenant, pid, rid, baseline["id"], basis_sha)).fetchone()
-        manifest = dict(evidence_row) if evidence_row else None
         evidence = evidence_row["manifest"] if evidence_row else []
+        # Evidence content is the criterion/source/result/environment and actual
+        # bytes. A locator change or repeated attestation is not new content.
+        evidence_sha = acceptance_digest([{key: value for key, value in item.items() if key != "uri"}
+            for item in evidence]) if evidence else None
         evidence_by_id = {item["criterion_id"]: item for item in evidence}
         if any(evidence_by_id.get(criterion["id"], {}).get("kind") != criterion["evidence_kind"]
                 or evidence_by_id.get(criterion["id"], {}).get("result") != "PASS"
                 for criterion in baseline["criteria"]):
             blockers.append("EVIDENCE_MISSING")
         candidate = {**basis, "evidence": evidence,
-            "evidence_sha256": acceptance_digest(manifest) if manifest else None,
+            "evidence_sha256": evidence_sha,
             "evidence_imported_by": evidence_row["imported_by"] if evidence_row else None,
             "evidence_imported_at": evidence_row["imported_at"] if evidence_row else None,
-            "snapshot_sha256": acceptance_digest({"basis_sha256": basis_sha, "evidence": manifest})}
+            "snapshot_sha256": acceptance_digest({"basis_sha256": basis_sha, "evidence_sha256": evidence_sha})}
     history = c.execute("""SELECT event_id,baseline_id,snapshot_sha256,decision,decided_by,decided_at
         FROM acceptance_receipts WHERE tenant_id=? AND project_id=? AND requirement_id=?
         ORDER BY decided_at DESC,event_id DESC LIMIT 20""", (tenant, pid, rid)).fetchall()
@@ -208,6 +214,9 @@ def verify_versioned_decision(c, tenant, pid, requirement, baseline, body, actor
         raise HTTPException(409, detail={"message": "Acceptance snapshot changed or is unavailable",
             "blockers": view["blockers"]})
     selected = sorted(body.verified_criterion_ids)
+    allowed = {item["id"] for item in baseline["criteria"]}
+    if len(selected) != len(set(selected)) or not set(selected).issubset(allowed):
+        raise HTTPException(422, "Verified criterion IDs must be unique and present in the locked baseline")
     request_sha = acceptance_digest({"actor": actor["id"], "decision": body.decision,
         "comment": body.comment, "criteria": selected})
     prior = c.execute("""SELECT event_id,decided_at,request_sha256 FROM acceptance_receipts

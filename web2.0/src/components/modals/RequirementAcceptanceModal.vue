@@ -27,6 +27,7 @@ interface VersionedAcceptance {
     artifact_version_id: string;
     artifact_uri: string;
     artifact_sha256: string;
+    delivery_commit_sha: string;
     evidence: Array<{ criterion_id: string; kind: string; result: string; uri: string; sha256: string; environment: string }>;
   } | null;
   blockers: string[];
@@ -72,6 +73,7 @@ const blockerLabels: Record<string, string> = {
   TASK_NOT_DONE: '任务尚未交付',
   RUN_NOT_COMPLETED: '工作流尚未完成',
   ARTIFACT_NOT_APPROVED: '最新制品未获批准',
+  ARTIFACT_COMMIT_MISSING: '制品缺少完整交付 Git 提交号',
   ARTIFACT_NOT_DELIVERED: '当前制品版本未出现在该运行的任务交付记录中',
   ARTIFACT_IDENTITY_MISSING: '制品版本信息不完整',
   EVIDENCE_MISSING: '缺少符合要求的验收证据',
@@ -220,6 +222,7 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
           <h3 class="font-semibold">交付快照</h3>
           <p>任务 {{ candidate.task_id }} · Run {{ candidate.run_id }} · 流程版本 {{ candidate.workflow_version_id }}</p>
           <p>制品版本 {{ candidate.artifact_version_id }} · {{ candidate.artifact_uri }}</p>
+          <p class="font-mono text-[12px]">交付提交 {{ candidate.delivery_commit_sha }}</p>
           <p class="font-mono text-[12px]">制品摘要 {{ candidate.artifact_sha256 }}</p>
           <p class="font-mono text-[12px]">快照摘要 <span data-testid="acceptance-snapshot">{{ candidate.snapshot_sha256 }}</span></p>
         </div>
@@ -256,7 +259,7 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
             <div class="ml-6 mt-2 space-y-1 text-[12px] text-light-on-surface-variant">
               <p v-if="!candidate?.evidence.some(e => e.criterion_id === item.id)">未提供本条证据</p>
               <div v-for="e in candidate?.evidence.filter(row => row.criterion_id === item.id)" :key="e.sha256">
-                <p>{{ kindLabel(e.kind) }} · {{ e.result }} · {{ e.uri }}</p>
+                <p>{{ kindLabel(e.kind) }} · {{ e.result }} · {{ e.environment }} · {{ e.uri }}</p>
                 <p class="font-mono">证据摘要 {{ e.sha256 }}</p>
               </div>
             </div>

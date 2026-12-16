@@ -69,6 +69,13 @@ def upgrade():
 
 def downgrade():
     op.execute("GRANT daep_schema_owner TO CURRENT_USER")
+    op.execute("SET LOCAL row_security = off")
+    op.execute("""DO $$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM public.acceptance_baselines) THEN
+                RAISE EXCEPTION 'Cannot downgrade after versioned acceptance is enabled';
+            END IF;
+        END $$""")
     for table in reversed(TABLES):
         op.execute(f"DROP TABLE public.{table}")
     op.execute("DROP FUNCTION public.daep_prevent_acceptance_record_change()")
