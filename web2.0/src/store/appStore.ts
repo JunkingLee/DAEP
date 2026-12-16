@@ -64,6 +64,7 @@ interface AppState {
   qualityRisks: QualityRiskItem[];
   decisions: DecisionItem[];
   approvals: ApprovalItem[];
+  approvalsState: 'idle' | 'loading' | 'ready' | 'error';
   auditEvents: Array<Record<string, unknown>>;
 
   projectAgents: ProjectAgentItem[];
@@ -162,6 +163,7 @@ export const appState = reactive<AppState>({
   qualityRisks: [],
   decisions: [],
   approvals: [],
+  approvalsState: 'idle',
   auditEvents: [],
 
   projectAgents: [],
@@ -445,6 +447,7 @@ function clearProjectContext() {
   appState.qualityRisks = [];
   appState.decisions = [];
   appState.approvals = [];
+  appState.approvalsState = 'idle';
   appState.auditEvents = [];
   appState.searchQuery = '';
 }
@@ -633,17 +636,37 @@ export async function loadCoordination(pid = appState.selectedProjectId, seq = a
   };
 }
 
+let approvalsRequest = 0;
+
+export async function loadProjectApprovals(pid = appState.selectedProjectId, seq = appState.projectSelectionSeq) {
+  if (!pid || seq !== appState.projectSelectionSeq || appState.selectedProjectId !== pid) return;
+  const request = ++approvalsRequest;
+  const stillCurrent = () => request === approvalsRequest && seq === appState.projectSelectionSeq
+    && appState.selectedProjectId === pid;
+  appState.approvalsState = 'loading';
+  try {
+    const response = await api<{ items: ApprovalItem[] }>(`/api/v1/projects/${pid}/approvals?status=ALL`);
+    if (!stillCurrent()) return;
+    appState.approvals = response.items || [];
+    appState.approvalsState = 'ready';
+  } catch {
+    if (!stillCurrent()) return;
+    appState.approvals = [];
+    appState.approvalsState = 'error';
+  }
+}
+
 export async function loadGovernanceData(pid = appState.selectedProjectId, seq = appState.projectSelectionSeq) {
   if (!pid) return;
-  const [wf, gates, decs, qp, qd, risks, apprs, audit] = await Promise.all([
+  const [wf, gates, decs, qp, qd, risks, audit] = await Promise.all([
     api<{ config: WorkflowConfig }>(`/api/v1/projects/${pid}/workflow`),
     api<{ gates: Record<string, { config: Record<string, unknown>; system_locked?: boolean }> }>(`/api/v1/projects/${pid}/gates`),
     api<{ items: DecisionItem[] }>(`/api/v1/projects/${pid}/decisions?limit=100`),
     api<{ policy: QualityPolicy }>(`/api/v1/projects/${pid}/quality-policy`),
     api<Record<string, unknown>>(`/api/v1/projects/${pid}/quality-dashboard?days=${appState.qualityRangeDays}`),
     api<{ items: QualityRiskItem[] }>(`/api/v1/projects/${pid}/risks?limit=100`),
-    api<{ items: ApprovalItem[] }>(`/api/v1/projects/${pid}/approvals?status=ALL`),
     api<{ items: Array<Record<string, unknown>> }>(`/api/v1/projects/${pid}/audit?limit=100`),
+    loadProjectApprovals(pid, seq),
   ]);
   if (seq !== appState.projectSelectionSeq || appState.selectedProjectId !== pid) return;
   appState.workflow = wf.config || (wf as unknown as WorkflowConfig);
@@ -652,7 +675,6 @@ export async function loadGovernanceData(pid = appState.selectedProjectId, seq =
   appState.qualityPolicy = qp.policy || appState.qualityPolicy;
   appState.qualityDashboard = qd;
   appState.qualityRisks = risks.items || [];
-  appState.approvals = apprs.items || [];
   appState.auditEvents = audit.items || [];
 }
 

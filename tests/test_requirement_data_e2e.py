@@ -497,3 +497,100 @@ def test_stdio_mcp_host_connects_to_live_daep_for_feedback_and_evidence(daep_ser
                     assert denied.isError and "403" in str(denied)
 
         asyncio.run(asyncio.wait_for(exchange(), timeout=40))
+
+
+def test_project_role_change_visible_for_independent_web_approval(daep_server):
+    import httpx
+
+    suffix = uuid4().hex[:8]
+    username = f"owner-{suffix}"
+    password = f"Browser-test-{suffix}-long"
+    reason = f"QA approval workflow {suffix}"
+
+    with httpx.Client(base_url=daep_server, timeout=15) as api:
+        def login(name, secret):
+            response = api.post("/api/v1/auth/login", json={"username": name, "password": secret})
+            assert response.is_success, response.text
+            return response.json()["access_token"]
+
+        def post(path, token, data):
+            response = api.post(path, headers={"Authorization": "Bearer " + token}, json=data)
+            assert response.is_success, response.text
+            return response.json()
+
+        admin = login(ADMIN_USERNAME, ADMIN_PASSWORD)
+        post("/api/v1/members", admin, {"name": username, "username": username, "password": password})
+        qa = post("/api/v1/members", admin, {"name": f"QA {suffix}"})
+        owner = login(username, password)
+        pid = post("/api/v1/projects", owner, {"name": f"Role change E2E {suffix}"})["id"]
+        post(f"/api/v1/projects/{pid}/members", owner, {
+            "member_id": qa["id"], "role": "member", "work_function": "tester",
+        })
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            def open_project(page, who, secret):
+                page.goto(daep_server, wait_until="domcontentloaded")
+                page.locator("#login-username").fill(who)
+                page.locator("#login-password").fill(secret)
+                page.get_by_role("button", name="登录并进入平台").click()
+                page.get_by_label("切换当前项目").select_option(pid)
+                page.get_by_role("button", name="项目", exact=True).click()
+
+            def open_approvals(page):
+                page.locator(".more-link").click()
+                page.locator(".more-list").get_by_role("button", name="治理与门禁", exact=True).click()
+                return page.locator("section").filter(
+                    has=page.get_by_role("heading", name="角色变更审批", exact=True))
+
+            owner_page = browser.new_page()
+            open_project(owner_page, username, password)
+            owner_page.get_by_role("button", name="管理成员", exact=True).click()
+            request = owner_page.locator("section").filter(
+                has=owner_page.get_by_role("heading", name="发起角色变更审批申请", exact=True))
+            request.get_by_role("combobox").nth(0).select_option(qa["id"])
+            request.get_by_role("combobox").nth(1).select_option("reviewer")
+            request.get_by_placeholder("申请说明…").fill(reason)
+            request_path = re.compile(r"/role-change-requests$")
+            with owner_page.expect_response(request_path) as created:
+                request.get_by_role("button", name="提交审批", exact=True).click()
+            assert created.value.ok, created.value.text()
+            approval_id = created.value.json()["approval_id"]
+            owner_page.keyboard.press("Escape")
+            owner_approvals = open_approvals(owner_page)
+            expect(owner_approvals.get_by_text(reason, exact=True)).to_be_visible()
+            expect(owner_approvals.get_by_role("button", name="批准", exact=True)).to_have_count(0)
+            expect(owner_approvals.get_by_role("button", name="拒绝", exact=True)).to_have_count(0)
+
+            admin_page = browser.new_page()
+            open_project(admin_page, ADMIN_USERNAME, ADMIN_PASSWORD)
+            approvals = open_approvals(admin_page)
+            expect(approvals.get_by_text(reason, exact=True)).to_be_visible()
+            expect(approvals.get_by_text("待审批", exact=True)).to_be_visible()
+            endpoint = re.compile(rf"/approvals/{approval_id}/decision$")
+            with admin_page.expect_response(endpoint) as decided:
+                approvals.get_by_role("button", name="批准", exact=True).click()
+            assert decided.value.ok, decided.value.text()
+            assert decided.value.json()["status"] == "APPROVED"
+            expect(approvals.get_by_text("已批准", exact=True)).to_be_visible()
+            admin_page.reload(wait_until="domcontentloaded")
+            admin_page.get_by_label("切换当前项目").select_option(pid)
+            admin_page.get_by_role("button", name="项目", exact=True).click()
+            history = open_approvals(admin_page)
+            expect(history.get_by_text(reason, exact=True)).to_be_visible()
+            expect(history.get_by_text("已批准", exact=True)).to_be_visible()
+            members = admin_page.evaluate(
+                """async path => {
+                    const token = localStorage.getItem('daep.web.access_token');
+                    const result = await fetch(path, { headers: { Authorization: 'Bearer ' + token } });
+                    if (!result.ok) throw Error('Could not inspect project membership: ' + result.status);
+                    return result.json();
+                }""",
+                f"/api/v1/projects/{pid}/members",
+            )
+            updated = next(m for m in members if m["id"] == qa["id"])
+            assert updated["project_role"] == "reviewer"
+            assert updated["work_function"] == "tester"
+        finally:
+            browser.close()

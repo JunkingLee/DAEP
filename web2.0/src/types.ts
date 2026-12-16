@@ -264,6 +264,7 @@ export interface ApprovalItem {
   action: string;
   payload: Record<string, unknown>;
   status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  can_decide: boolean;
   requester_member_id: string;
   decided_by: string | null;
   decision_reason: string | null;

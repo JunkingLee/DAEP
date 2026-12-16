@@ -32,13 +32,36 @@ def register_project_governance_routes(
             event(c,'project.role_change.requested',a['id'],None,{'approval_id':aid,'project_id':pid,**payload},tenant_override=project['tenant_id'])
             return {'approval_id':aid,'status':'PENDING','project_id':pid,'payload':payload}
     
+    def can_decide_project_approvals(c, pid, member):
+        if member.get('actor_type') != 'MEMBER':
+            return False
+        if is_admin(member):
+            return True
+        role = c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',
+                         (pid, member['id'])).fetchone()
+        return bool(role and role['role'] == 'owner')
+
     @app.get('/api/v1/projects/{pid}/approvals')
     def list_project_approvals(pid:str,status:str='PENDING',limit:int=100,authorization:str=Header(None)):
         a=actor(authorization); limit=max(1,min(limit,200))
         with conn() as c:
             require_project_access(c,pid,a)
-            rows=c.execute('SELECT * FROM project_approvals WHERE project_id=? AND status=? ORDER BY created_at DESC LIMIT ?',(pid,status,limit)).fetchall()
-            return {'items':[{'id':x['id'],'action':x['action'],'payload':json.loads(x['payload']),'status':x['status'],'requester_member_id':x['requester_member_id'],'decided_by':x['decided_by'],'decision_reason':x['decision_reason'],'created_at':x['created_at'],'decided_at':x['decided_at']} for x in rows]}
+            query = 'SELECT * FROM project_approvals WHERE project_id=?'
+            params = (pid,)
+            if status != 'ALL':
+                query += ' AND status=?'
+                params += (status,)
+            rows = c.execute(query + ' ORDER BY created_at DESC,id DESC LIMIT ?', params + (limit,)).fetchall()
+            can_decide = can_decide_project_approvals(c, pid, a)
+            return {'items': [
+                {'id': row['id'], 'project_id': pid, 'action': row['action'], 'payload': json.loads(row['payload']),
+                 'status': row['status'], 'requester_member_id': row['requester_member_id'],
+                 'decided_by': row['decided_by'], 'decision_reason': row['decision_reason'],
+                 'created_at': row['created_at'], 'decided_at': row['decided_at'],
+                 'can_decide': (can_decide and row['requester_member_id'] != a['id']
+                                and row['status'] == 'PENDING' and row['action'] == 'PROJECT_ROLE_CHANGE')}
+                for row in rows
+            ]}
     
     @app.post('/api/v1/projects/{pid}/approvals/{approval_id}/decision')
     def decide_project_approval(pid:str,approval_id:str,b:dict,authorization:str=Header(None)):
@@ -49,9 +72,8 @@ def register_project_governance_routes(
         with conn() as c:
             begin_serialized_write(c)
             require_project_access(c,pid,a)
-            if not is_admin(a):
-                own=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,a['id'])).fetchone()
-                if not own or own['role']!='owner': raise HTTPException(403,'Project owner approval required')
+            if not can_decide_project_approvals(c, pid, a):
+                raise HTTPException(403, 'Project owner approval required')
             approval_sql='SELECT * FROM project_approvals WHERE id=? AND project_id=?'
             if DATABASE_URL.startswith(('postgresql://','postgres://')): approval_sql += ' FOR UPDATE'
             row=c.execute(approval_sql,(approval_id,pid)).fetchone()

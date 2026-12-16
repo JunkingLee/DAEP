@@ -108,6 +108,34 @@ def test_rc20_role_change_requires_independent_owner_approval_and_audit_export()
     assert manager_decision.status_code==403, manager_decision.text
     rejected=client.post(f'/api/v1/projects/{pid}/approvals/{rejected_id}/decision',headers=owner_h,json={'decision':'REJECT','reason':'Not required at this time'})
     assert rejected.status_code==200 and rejected.json()['status']=='REJECTED'
+
+    pending = client.post(f'/api/v1/projects/{pid}/role-change-requests', headers=ADMIN, json={
+        'member_id': third['id'], 'new_role': 'reviewer', 'reason': 'A new request for the independent owner',
+    })
+    assert pending.status_code == 200, pending.text
+    pending_id = pending.json()['approval_id']
+
+    other_pid, other_member_id, _, _ = setup_project_task()
+    other_project_request = client.post(f'/api/v1/projects/{other_pid}/role-change-requests', headers=ADMIN, json={
+        'member_id': other_member_id, 'new_role': 'reviewer', 'reason': 'Different project',
+    })
+    assert other_project_request.status_code == 200, other_project_request.text
+
+    def list_approvals(headers, query=''):
+        response = client.get(f'/api/v1/projects/{pid}/approvals{query}', headers=headers)
+        assert response.status_code == 200, response.text
+        return {item['id']: item for item in response.json()['items']}
+
+    history = list_approvals(owner_h, '?status=ALL')
+    assert {key: row['status'] for key, row in history.items()} == {
+        approval_id: 'APPROVED', rejected_id: 'REJECTED', pending_id: 'PENDING',
+    }
+    assert all(row['project_id'] == pid for row in history.values())
+    assert {key for key, row in history.items() if row['can_decide']} == {pending_id}
+    assert list_approvals(owner_h) == list_approvals(owner_h, '?status=PENDING') == {pending_id: history[pending_id]}
+    assert set(list_approvals(owner_h, '?status=REJECTED')) == {rejected_id}
+    assert not list_approvals(ADMIN)[pending_id]['can_decide']  # Platform admin requested it.
+    assert not list_approvals(manager_h)[pending_id]['can_decide']
     audit=client.get(f'/api/v1/projects/{pid}/audit',headers=ADMIN)
     assert audit.status_code==200 and any(x['event_type']=='project.role_change.approved' for x in audit.json()['items'])
     csv=client.get(f'/api/v1/projects/{pid}/audit.csv',headers=ADMIN)

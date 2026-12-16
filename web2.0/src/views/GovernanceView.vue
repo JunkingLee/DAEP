@@ -20,6 +20,7 @@ import {
   isProjectClosed,
   isReviewer,
   loadGovernanceData,
+  loadProjectApprovals,
   refreshCurrentProject,
   showToast,
 } from '../store/appStore';
@@ -30,6 +31,7 @@ const currentDisplayMode = ref<'cards' | 'canvas'>('cards');
 const selectedPreviewKey = ref('');
 const templateCategory = ref<'ALL' | 'DELIVERY' | 'QUALITY' | 'HOTFIX' | 'ARCHITECTURE'>('ALL');
 const applyingTemplateId = ref<string | null>(null);
+const decidingApproval = ref(false);
 
 const sortedStages = computed(() =>
   [...(appState.workflow?.stages || [])].sort((a, b) => a.order - b.order)
@@ -165,16 +167,24 @@ async function addCustomGate() {
 }
 
 async function decideApproval(approvalId: string, decision: 'APPROVE' | 'REJECT') {
-  if (!currentProject.value || isProjectClosed.value) return;
+  const pid = currentProject.value?.id;
+  const approval = appState.approvals.find(item => item.id === approvalId);
+  if (!pid || isProjectClosed.value || decidingApproval.value || appState.approvalsState !== 'ready'
+      || !approval?.can_decide || approval.project_id !== pid) return;
+  decidingApproval.value = true;
   try {
-    await api(`/api/v1/projects/${currentProject.value.id}/approvals/${approvalId}/decision`, {
+    await api(`/api/v1/projects/${pid}/approvals/${approvalId}/decision`, {
       method: 'POST',
-      body: JSON.stringify({ decision, reason: decision === 'APPROVE' ? '管理员批准' : '管理员驳回' }),
+      body: JSON.stringify({ decision, reason: decision === 'APPROVE' ? '同意角色变更' : '拒绝角色变更' }),
     });
-    await loadGovernanceData();
-    showToast(decision === 'APPROVE' ? '角色变更已批准' : '角色变更已拒绝', 'success');
+    await loadGovernanceData(pid);
+    if (pid === currentProject.value?.id) {
+      showToast(decision === 'APPROVE' ? '角色变更已批准' : '角色变更已拒绝', 'success');
+    }
   } catch (e) {
-    showToast(e instanceof Error ? e.message : '审批失败', 'error');
+    if (pid === currentProject.value?.id) showToast(e instanceof Error ? e.message : '审批失败', 'error');
+  } finally {
+    decidingApproval.value = false;
   }
 }
 
@@ -583,7 +593,15 @@ async function exportAuditCsv() {
       <!-- Approvals (4 cols) -->
       <section class="xl:col-span-4 bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-3">
         <h2 class="text-[16px] font-semibold text-light-on-surface">角色变更审批</h2>
-        <div v-if="!appState.approvals.length" class="py-6 text-center text-[13px] text-light-on-surface-variant">
+        <div v-if="appState.approvalsState === 'idle' || appState.approvalsState === 'loading'"
+          role="status" class="py-6 text-center text-[13px] text-light-on-surface-variant">
+          正在加载角色变更审批…
+        </div>
+        <div v-else-if="appState.approvalsState === 'error'" role="alert" class="py-6 text-center text-[13px]">
+          角色变更审批加载失败
+          <button type="button" class="ml-2 text-light-primary" @click="loadProjectApprovals()">重新加载</button>
+        </div>
+        <div v-else-if="!appState.approvals.length" class="py-6 text-center text-[13px] text-light-on-surface-variant">
           暂无角色变更审批请求
         </div>
         <div v-else class="divide-y divide-light-outline-variant max-h-72 overflow-y-auto">
@@ -605,9 +623,9 @@ async function exportAuditCsv() {
               />
             </div>
             <p class="text-[12px] text-light-on-surface-variant">{{ ap.payload?.reason || '无说明' }}</p>
-            <div v-if="ap.status === 'PENDING' && isManager && !isProjectClosed" class="flex gap-2">
-              <button type="button" class="px-2.5 py-1 rounded bg-light-primary text-light-on-primary text-[11px]" @click="decideApproval(ap.id, 'APPROVE')">批准</button>
-              <button type="button" class="px-2.5 py-1 rounded border border-light-error text-light-error text-[11px]" @click="decideApproval(ap.id, 'REJECT')">拒绝</button>
+            <div v-if="ap.can_decide && !isProjectClosed" class="flex gap-2">
+              <button type="button" class="px-2.5 py-1 rounded bg-light-primary text-light-on-primary text-[11px]" :disabled="decidingApproval" @click="decideApproval(ap.id, 'APPROVE')">批准</button>
+              <button type="button" class="px-2.5 py-1 rounded border border-light-error text-light-error text-[11px]" :disabled="decidingApproval" @click="decideApproval(ap.id, 'REJECT')">拒绝</button>
             </div>
           </div>
         </div>
