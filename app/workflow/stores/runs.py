@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import uuid
 import hashlib
+from fastapi import HTTPException
 
 from app.workflow.runtime.service import create_step_instance, transition_step_instance
 
@@ -56,6 +57,11 @@ def record_workflow_transition(c, *, tenant_id, project_id, task_id, from_stage,
                                to_stage, actor_member_id, actor_type, comment,
                                stages, stamp):
     """Append an immutable transition event and maintain the run's current projection."""
+    latest = c.execute("""SELECT workflow_version_id FROM workflow_runs
+        WHERE tenant_id=? AND project_id=? AND task_id=? ORDER BY started_at DESC,id DESC LIMIT 1""",
+        (tenant_id,project_id,task_id)).fetchone()
+    if latest and latest["workflow_version_id"]:
+        raise HTTPException(409, "Use the published Workflow for this task; legacy transitions cannot alter its Run")
     rows = c.execute(
         "SELECT * FROM workflow_runs WHERE tenant_id=? AND project_id=? AND task_id=? AND status='ACTIVE' ORDER BY started_at DESC LIMIT 1",
         (tenant_id, project_id, task_id),

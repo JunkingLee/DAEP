@@ -317,14 +317,21 @@ def _activate_next_step(c, *, tenant_id: str, workflow_run_id: str, source_step:
 
 
 def _complete_run(c, *, tenant_id: str, workflow_run_id: str, timestamp: str) -> dict[str, Any]:
-    """Complete a Run only when the configured runtime path has no next Step."""
+    """Complete the execution Run, without assuming that the Task is delivered."""
     run = _workflow_run(c, tenant_id=tenant_id, workflow_run_id=workflow_run_id, lock=True)
     if run["status"] == "ACTIVE":
-        c.execute(
+        updated = c.execute(
             """UPDATE workflow_runs SET status='COMPLETED',updated_at=?,completed_at=?
                WHERE tenant_id=? AND id=? AND status='ACTIVE'""",
             (timestamp, timestamp, tenant_id, workflow_run_id),
         )
+        if updated.rowcount == 1 and run["workflow_version_id"]:
+            stage = _workflow_snapshot_nodes(run)[run["current_stage_key"].upper()]
+            _append_run_event(
+                c, run=run, event_type="RUN_COMPLETED", actor_member_id=None, actor_type="SYSTEM",
+                comment="Published Workflow execution completed; Task delivery is a separate decision",
+                stage=stage, timestamp=timestamp,
+            )
     return _workflow_run(c, tenant_id=tenant_id, workflow_run_id=workflow_run_id)
 
 

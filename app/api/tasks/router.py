@@ -21,6 +21,7 @@ from app.core.time import now
 from app.workflow.api.agent_execution import register_workflow_agent_execution_routes
 from app.workflow.api.configuration import register_workflow_configuration_routes
 from app.workflow.api.runs import register_workflow_run_routes
+from app.workflow.api.delivery import register_workflow_delivery_route
 from app.workflow.engine.governance import (
     DEFAULT_PROJECT_WORKFLOW,
     active_workflow_run_stages,
@@ -66,7 +67,7 @@ def register_tasks_api(app: FastAPI, services: Services):
     enforce_orchestrated_stage_exit = services.workflow["enforce_orchestrated_stage_exit"]
     transition_task_workflow = services.workflow["transition_task_workflow"]
 
-    register_artifact_review_routes(
+    task_review_authorization = register_artifact_review_routes(
         app,
         conn,
         actor,
@@ -125,6 +126,8 @@ def register_tasks_api(app: FastAPI, services: Services):
         enqueue_notification=services.enqueue_member_notification,
     )
 
+    workflow_delivery_status = register_workflow_delivery_route(app, services, task_review_authorization, now)
+
     register_workflow_run_routes(
         app,
         conn,
@@ -133,6 +136,7 @@ def register_tasks_api(app: FastAPI, services: Services):
         now,
         advance_task=transition_task_workflow,
         sync_work_package_parent=sync_work_package_parent,
+        workflow_delivery_status=workflow_delivery_status,
     )
 
     register_task_crud_routes(

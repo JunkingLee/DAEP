@@ -39,7 +39,7 @@ class WorkflowGateDecisionIn(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=200)
 
 
-def register_workflow_run_routes(app, conn, actor, require_project_access, now, advance_task=None, sync_work_package_parent=None):
+def register_workflow_run_routes(app, conn, actor, require_project_access, now, advance_task=None, sync_work_package_parent=None, workflow_delivery_status=None):
     def snapshot_integrity(snapshot_json, expected_digest):
         if not expected_digest:
             return {"status": "UNVERIFIED", "algorithm": "SHA-256"}
@@ -117,12 +117,15 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                                       authorization: str = Header(None)):
         """Return one unified, read-only runtime model for the Web 2.0 Execution Center."""
         with conn() as c:
-            _, tenant_id = project_context(c, project_id, authorization)
+            current, tenant_id = project_context(c, project_id, authorization)
             try:
-                return build_workflow_execution_center(
+                result = build_workflow_execution_center(
                     c, tenant_id=tenant_id, project_id=project_id,
                     workflow_run_id=run_id,
                 )
+                if workflow_delivery_status:
+                    result["delivery"] = workflow_delivery_status(c, tenant_id, project_id, result["workflow_run"], current)
+                return result
             except LookupError as exc:
                 raise HTTPException(404, str(exc)) from exc
 
@@ -1335,6 +1338,8 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 (tenant_id, project_id, run_id)).fetchone()
             if not parent:
                 raise HTTPException(404, "Workflow Run not found")
+            # Serialize a restart with the explicit delivery of this task.
+            c.execute("SELECT id FROM tasks WHERE id=? FOR UPDATE", (parent["task_id"],))
             # Idempotent replay is resolved before parent-state validation: a retry of the
             # same request must return the already-created child even if its parent later changes.
             prior = c.execute("""SELECT id,parent_run_id,status,current_stage_key FROM workflow_runs

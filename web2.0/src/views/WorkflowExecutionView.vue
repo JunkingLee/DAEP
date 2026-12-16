@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { formatTime } from '../api';
-import { api, appState, isManager, isReviewer, showToast } from '../store/appStore';
+import { api, appState, isManager, isReviewer, refreshCurrentProject, showToast } from '../store/appStore';
 
 interface RunItem {
   id:string; task_id:string; task_title:string; requirement_id:string; requirement_title:string;
@@ -107,6 +107,7 @@ interface EngineeringEvidenceHistory {
   artifact_id:string; items:EngineeringEvidenceSnapshot[]; latest:EngineeringEvidenceSnapshot|null;
 }
 interface ExecutionCenterModel {
+  delivery?: {status:'PENDING'|'DONE'|'UNAVAILABLE'; can_finalize:boolean};
   workflow_run:{id:string;status:string;current_stage_key:string;current_step_instance_id:string|null;task_title:string;version_number:number|null;snapshot_integrity:string};
   steps:Array<{id:string;step_key:string;status:string;attempt_no:number;started_at:string|null;updated_at:string;completed_at:string|null;rework:{is_rework:boolean;of_step_instance_id:string|null};definition:Record<string,any>}>;
   agent_executions:Array<{id:string;step_instance_id:string|null;stage_key:string;profile_key:string;status:string;worker_outcome:string|null;retry_of_execution_id:string|null;attempt_count?:number;created_at:string}>;
@@ -1206,6 +1207,38 @@ async function completeRuntimeHumanStep(execution:any){
     showToast('Human Step 已完成','success'); await openRun(runs.value.find(item=>item.id===selected.value?.id)||selected.value as any);
   }catch(e){showToast(e instanceof Error?e.message:'Human Step 完成失败','error');}
 }
+const finalizingDelivery = ref(false);
+const deliveryError = ref<{project:string; run:string; message:string}|null>(null);
+async function finalizeRunDelivery(){
+  const project=projectId.value;
+  const run=selected.value;
+  const center=executionCenter.value;
+  if(!project||!run||finalizingDelivery.value||center?.workflow_run.id!==run.id
+      ||center.delivery?.status!=='PENDING'||!center.delivery.can_finalize)return;
+  const request=requestIndex;
+  const sameSelection=()=>projectId.value===project&&selected.value?.id===run.id&&requestIndex===request;
+  finalizingDelivery.value=true;
+  deliveryError.value=null;
+  try{
+    try{
+      await api(`/api/v1/projects/${encodeURIComponent(project)}/workflow-runs/${encodeURIComponent(run.id)}/finalize-delivery`,{
+        method:'POST',body:JSON.stringify({comment:''})
+      });
+    }catch(e){
+      if(sameSelection()) deliveryError.value={project,run:run.id,
+        message:e instanceof Error?e.message:'暂时无法确认任务交付'};
+      return;
+    }
+    if(sameSelection()){
+      showToast('任务已交付','success');
+      await openRun(run);
+    }
+    if(projectId.value===project){
+      await refreshCurrentProject().catch(()=>showToast('任务已交付，请刷新页面查看最新状态','error'));
+    }
+  }finally{finalizingDelivery.value=false;}
+}
+
 async function interveneRuntimeStep(step:any, action:'pause'|'resume'){
   if(!projectId.value||!selected.value)return;
   const reason=action==='pause'?window.prompt('请输入暂停原因：','人工介入')||'':'';
@@ -1911,6 +1944,18 @@ async function refreshWorkspace() {
             <h2>{{selected.task_title}}</h2>
             <template v-if="executionCenter">
               <p class="stamp">{{ executionCenter.workflow_run.version_number ? '工作流 v'+executionCenter.workflow_run.version_number : '项目快照' }} · {{executionCenter.workflow_run.snapshot_integrity}}</p>
+
+              <section v-if="executionCenter.workflow_run.version_number !== null && executionCenter.workflow_run.status === 'COMPLETED' && executionCenter.delivery"
+                aria-label="任务交付状态" class="p-3 border border-light-outline-variant rounded-md">
+                <p role="status">{{ executionCenter.delivery.status === 'DONE' ? '任务已交付' : executionCenter.delivery.status === 'PENDING' ? '运行已完成，任务待交付' : '此运行不能用于任务收尾' }}</p>
+                <template v-if="executionCenter.delivery.status === 'PENDING'">
+                  <p class="text-xs">任务交付仍需审核交付物，并满足质量和风险要求。</p>
+                  <button v-if="executionCenter.delivery.can_finalize" type="button" :disabled="finalizingDelivery"
+                    class="mt-2 px-3 py-1 rounded bg-light-primary text-white text-xs" @click="finalizeRunDelivery">确认任务交付</button>
+                  <p v-if="deliveryError && deliveryError.project===projectId && deliveryError.run===selected.id"
+                    role="alert" class="text-xs text-light-error">{{deliveryError.message}}</p>
+                </template>
+              </section>
 
               <div ref="rail" class="rail" aria-label="实际运行路径">
                 <button v-for="(step,index) in executionCenter.steps" :key="step.id" :data-state="step.status" :aria-pressed="inspected?.id===step.id" @click="focusedStep=step.id">

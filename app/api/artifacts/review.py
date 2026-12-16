@@ -41,6 +41,19 @@ def register_artifact_review_routes(
     
     
 
+    def task_review_authorization(c, pid, tid, member):
+        if member.get('actor_type') != 'MEMBER':
+            return None
+        if is_admin(member):
+            return 'PLATFORM_ADMIN'
+        if _agent_owner_review_authority(c, member['id'], tid, task_level=True):
+            return 'AGENT_OWNER'
+        row = c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',
+                        (pid, member['id'])).fetchone()
+        if row and row['role'] in ('owner', 'manager', 'reviewer'):
+            return 'PROJECT_ROLE'
+        return None
+
     @app.get('/api/v1/tasks/{tid}/artifact-quality')
     def task_artifact_quality(tid: str, authorization: str = Header(None)):
         a = actor(authorization)
@@ -153,14 +166,9 @@ def register_artifact_review_routes(
             begin_serialized_write(c)
             pid=task_project(c,tid)
             if not pid: raise HTTPException(404,'Task not found')
-            if is_admin(a):
-                authorization_source='PLATFORM_ADMIN'
-            elif _agent_owner_review_authority(c,a['id'],tid,task_level=True):
-                authorization_source='AGENT_OWNER'
-            else:
-                row=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,a['id'])).fetchone()
-                if not row or row['role'] not in ('owner','manager','reviewer'): raise HTTPException(403,'Reviewer role required')
-                authorization_source='PROJECT_ROLE'
+            authorization_source = task_review_authorization(c, pid, tid, a)
+            if not authorization_source:
+                raise HTTPException(403, 'Reviewer role required')
             task_sql='SELECT status FROM tasks WHERE id=?'
             if database_url.startswith(('postgresql://','postgres://')): task_sql += ' FOR UPDATE'
             task=c.execute(task_sql,(tid,)).fetchone()
@@ -375,3 +383,5 @@ def register_artifact_review_routes(
             else:
                 require_task_access(c,tid,a)
             return [dict(x) for x in c.execute('SELECT * FROM artifacts WHERE task_id=? ORDER BY created_at',(tid,))]
+
+    return task_review_authorization

@@ -38,7 +38,7 @@ def test_published_workflow_in_execution_center(daep_server):
                 {"key":"GATHER","name":"汇集资料","order":1,"next_keys":["VERIFY"],"node_config":{"node_type":"SYSTEM"}},
                 {"key":"VERIFY","name":"核验清单","order":2,"node_config":{"node_type":"SYSTEM"}}
             ])
-            post("/tasks", title=title, requirement_id=requirement, workflow_version_id=version["id"])
+            task = post("/tasks", title=title, requirement_id=requirement, workflow_version_id=version["id"])
             page.add_init_script("localStorage.setItem('daep.web.access_token', " + json.dumps(token) + ")")
             page.goto(daep_server, wait_until="domcontentloaded")
             page.get_by_label("切换当前项目").select_option(project)
@@ -75,6 +75,27 @@ def test_published_workflow_in_execution_center(daep_server):
             rail.get_by_role("button", name="核验清单").click()
             page.get_by_role("button", name="执行系统步骤").click()
             expect(page.locator(".entry[aria-pressed=true]")).to_contain_text("已完成")
+            delivery = page.get_by_role("region", name="任务交付状态")
+            expect(delivery.get_by_text("运行已完成，任务待交付", exact=True)).to_be_visible()
+            task_path = "/tasks/" + task["id"]
+            before = page.request.get(daep_server + "/api/v1" + task_path, headers=headers)
+            assert before.ok and before.json()["status"] != "DONE"
+
+            artifact = post(task_path + "/artifacts", artifact_type="test_report",
+                            uri="https://example.invalid/runtime-delivery",
+                            metadata={"test_summary": {"total": 2, "passed": 2, "failed": 0}})
+            post("/artifact-versions/" + artifact["artifact_version_id"] + "/review",
+                 decision="APPROVE", comment="Verified delivery report")
+            with page.expect_response(lambda response: response.url.endswith("/finalize-delivery")
+                                      and response.request.method == "POST") as finalized:
+                delivery.get_by_role("button", name="确认任务交付", exact=True).click()
+            assert finalized.value.ok, finalized.value.text()
+            expect(delivery.get_by_text("任务已交付", exact=True)).to_be_visible()
+            after = page.request.get(daep_server + "/api/v1" + task_path, headers=headers)
+            assert after.ok
+            assert after.json()["status"] == "DONE" and after.json()["progress"] == 100
+            expect(delivery.get_by_role("button", name="确认任务交付", exact=True)).to_have_count(0)
+
             page.get_by_role("button", name="队列与监控").click()
             expect(page.get_by_text("Agent 执行队列", exact=True).first).to_be_visible()
             page.get_by_role("button", name="运行轨迹").click()

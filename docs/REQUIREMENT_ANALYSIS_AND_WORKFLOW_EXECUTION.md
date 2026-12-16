@@ -34,6 +34,8 @@ Agent MCP Adapter 提供 `submit_requirement_analysis` 工具，Agent 可将结�
 
 # Workflow 执行中心
 
+发布版 Workflow 的运行完成与任务交付分开。最后一步成功会将 Run 标为完成并记审计；已经完成的发布 Run 也可在执行中心显示「运行已完成，任务待交付」。现有有权限的任务审核者使用同一 Run 的「确认任务交付」，系统检查已审批的当前运行任务制品、质量策略、未关闭风险、工作包及门禁。通过后原任务置为 DONE、进度 100%，活跃任务授权结束为 COMPLETED，保留一条任务收尾审计。重试不重复写入，不创建传统 Run，也不自动更改历史任务。证据不足时在原任务补齐并审核后再确认。
+
 ## Agent Runtime 与 Worker 执行边界
 
 - Worker 可领取已计划的 Agent Execution，获取当前有效租约对应的只读任务上下文，并在执行期间续租。
