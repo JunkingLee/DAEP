@@ -13,6 +13,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY alembic.ini ./alembic.ini
 COPY alembic ./alembic
 COPY app ./app
+ARG DAEP_BUILD_VERSION
+ARG DAEP_BUILD_REVISION
+RUN python -m app.core.build_info
 COPY daep_mcp ./daep_mcp
 COPY daep_worker ./daep_worker
 COPY daep_agent_bridge ./daep_agent_bridge

@@ -3,7 +3,10 @@
 from fastapi import HTTPException
 
 
-def register_health_routes(app, conn, service_ctx, database_url):
+def register_health_routes(app, conn, service_ctx, database_url, *, version, revision=None):
+    identity = {'service': 'daep-api', 'version': version}
+    if revision:
+        identity['revision'] = revision
     @app.get('/health')
     def health():
         service_reset = service_ctx.set(True)
@@ -14,8 +17,7 @@ def register_health_routes(app, conn, service_ctx, database_url):
                 ).fetchone()['n']
             return {
                 'status': 'ok',
-                'service': 'daep-api',
-                'version': '1.0.0-rc9',
+                **identity,
                 'outbox_pending': pending,
             }
         finally:
@@ -32,7 +34,7 @@ def register_health_routes(app, conn, service_ctx, database_url):
                         "SELECT 1 FROM information_schema.tables "
                         "WHERE table_schema='public' AND table_name='members'"
                     ).fetchone()
-            return {'status': 'ready', 'service': 'daep-api', 'version': '1.0.0-rc9'}
+            return {'status': 'ready', **identity}
         except Exception:
             raise HTTPException(503, 'DAEP database readiness check failed')
         finally:

@@ -24,10 +24,10 @@ Do not reuse passwords. Store production values in a secret manager or protected
 
 1. Verify a tested backup exists and record its checksum.
 2. Pin the PostgreSQL image to an approved patch digest in the deployment environment for regulated production; this repository uses major tag `postgres:17` for compatibility testing.
-3. Build the application image from the reviewed commit.
+3. Build the application image from a clean checkout of the reviewed commit. Before `up --build`, set `DAEP_BUILD_REVISION` to that checkout's full `git rev-parse HEAD` and set `DAEP_BUILD_VERSION` only if you know the build's release version. For direct `docker build`, pass those same names with `--build-arg`.
 4. Run `docker compose -f compose.production.yaml config` and inspect rendered configuration without publishing its output (it contains interpolated secrets).
 5. Start with `docker compose -f compose.production.yaml up --build -d postgres migrate daep-api`. The migration service bootstraps the schema, runs Alembic to head, then grants the least-privilege application logins their required roles and object privileges.
-6. Verify `/readyz`, `/health`, authenticated API smoke tests, and PostgreSQL RLS smoke tests before routing traffic.
+6. Verify `/readyz`, `/health`, authenticated API smoke tests, and PostgreSQL RLS smoke tests before routing traffic. Compare the two probes' `version` and `revision` with the expected image metadata. An unstamped 1.1 development build reports `version: 1.1.0-dev` and omits unknown `revision`. These values describe the built code and are not determined by the host's branch, image tag, or runtime environment.
 7. Start the optional broker worker only when the broker URL and its independent 32-character token are configured: `docker compose -f compose.production.yaml --profile broker up -d daep-worker`.
 
 Migrations are forward-only operational changes. Do not assume a downgrade is a safe production rollback. For rollback, deploy the previous application image only if it is schema-compatible; otherwise restore a verified backup to a separate database and switch traffic after validation.

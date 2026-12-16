@@ -15,7 +15,11 @@ services:
     restart: unless-stopped
 
   daep-api:
-    build: .
+    build:
+      context: .
+      args:
+        DAEP_BUILD_VERSION: ${DAEP_BUILD_VERSION:-}
+        DAEP_BUILD_REVISION: ${DAEP_BUILD_REVISION:-}
     command: ["sh", "-c", "python -c 'import app.main as m; m.bootstrap()' && alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
     ports: ["8000:8000"]
     environment:

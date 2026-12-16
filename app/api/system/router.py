@@ -31,6 +31,9 @@ def register_system_api(app: FastAPI, services: Services, web_dist: Path):
 
     register_git_webhook_route(app, conn, event, _service_ctx, _tenant_ctx, _admin_ctx)
 
-    register_health_routes(app, conn, _service_ctx, DATABASE_URL)
+    settings = app.state.settings
+    register_health_routes(
+        app, conn, _service_ctx, DATABASE_URL, version=settings.version, revision=settings.revision
+    )
 
     register_web_routes(app, web_dist)

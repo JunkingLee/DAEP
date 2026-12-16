@@ -13,3 +13,6 @@ venv
 *.sqlite*
 *.dump
 *.dump.sha256
+
+# Created inside the image; never inherit a local build stamp.
+app/core/_build_info.json

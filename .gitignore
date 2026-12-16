@@ -45,3 +45,6 @@ Thumbs.db
 .claude/settings.local.json
 .claude/
 web2.0/node_modules/
+
+# Image build metadata is generated, not checked in.
+/app/core/_build_info.json

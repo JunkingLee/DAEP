@@ -324,6 +324,19 @@ jobs:
 
   container-build:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: daep_container_probe
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d daep_container_probe"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
     steps:
       - uses: actions/checkout@v4
       - name: Validate operational shell scripts
@@ -337,13 +350,65 @@ jobs:
       - name: Verify atomic PostgreSQL backup publication
         run: bash tests/backup_postgres_atomic_publish.sh
       - name: Build production container
-        run: docker build --tag daep:rc24-ci .
+        env:
+          DAEP_BUILD_VERSION: 1.1.0-dev+ci
+        run: |
+          docker build --tag daep:container-ci \
+            --build-arg DAEP_BUILD_VERSION="$DAEP_BUILD_VERSION" \
+            --build-arg DAEP_BUILD_REVISION="$(git rev-parse HEAD)" .
       - name: Verify non-root runtime
         run: |
-          test "$(docker image inspect daep:rc24-ci --format '{{.Config.User}}')" = "daep"
+          test "$(docker image inspect daep:container-ci --format '{{.Config.User}}')" = "daep"
       - name: Verify production migration assets are present in image
         run: |
-          docker run --rm --entrypoint sh daep:rc24-ci -ec 'test -f /app/alembic.ini && test -d /app/alembic/versions && test "$(find /app/alembic/versions -maxdepth 1 -name "*.py" | wc -l)" -gt 0'
+          docker run --rm --entrypoint sh daep:container-ci -ec 'test -f /app/alembic.ini && test -d /app/alembic/versions && test "$(find /app/alembic/versions -maxdepth 1 -name "*.py" | wc -l)" -gt 0'
+
+      - name: Verify stamped version through the container's HTTP probes
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_container_probe
+          DAEP_PRIVILEGED_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_container_probe
+          DAEP_ADMIN_TOKEN: "container-probe-admin-token-abcdefghijklmnopqrstuvwxyz-012345"
+          DAEP_WORKER_TOKEN: "container-probe-worker-token-abcdefghijklmnopqrstuvwxyz-678901"
+        run: |
+          for role in daep_bootstrap daep_runtime daep_privileged_login; do
+            docker exec "$POSTGRES_CONTAINER" psql -U postgres -d daep_container_probe \
+              -v ON_ERROR_STOP=1 -c "CREATE ROLE $role NOLOGIN"
+          done
+          docker run -d --name daep-http-probes --network host \
+            -e DATABASE_URL -e DAEP_PRIVILEGED_DATABASE_URL -e DAEP_ADMIN_TOKEN -e DAEP_WORKER_TOKEN \
+            daep:container-ci sh -ec 'python -c "import app.main; app.main.bootstrap()"
+            alembic upgrade head
+            exec uvicorn app.main:app --host 127.0.0.1 --port 8000'
+          trap 'docker logs daep-http-probes; docker rm -f daep-http-probes' EXIT
+          export EXPECTED_REVISION="$(git rev-parse HEAD)"
+          python - <<'PY'
+          import json
+          import os
+          from time import sleep
+          from urllib.error import URLError
+          from urllib.request import urlopen
+
+          base = "http://127.0.0.1:8000"
+          for attempt in range(60):
+              try:
+                  with urlopen(base + "/readyz", timeout=3) as response:
+                      ready = json.load(response)
+                  break
+              except URLError:
+                  if attempt == 59:
+                      raise
+                  sleep(1)
+          with urlopen(base + "/health", timeout=3) as response:
+              health = json.load(response)
+          for body, status in ((ready, "ready"), (health, "ok")):
+              assert body["status"] == status, body
+              assert body["service"] == "daep-api", body
+              assert body["version"] == "1.1.0-dev+ci", body
+              assert body["revision"] == os.environ["EXPECTED_REVISION"], body
+          assert isinstance(health["outbox_pending"], int), health
+          print("Injected version and checked-out revision verified over HTTP on /health and /readyz.")
+          PY
 
   browser-e2e:
     runs-on: ubuntu-24.04
