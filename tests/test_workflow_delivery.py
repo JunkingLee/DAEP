@@ -76,7 +76,9 @@ def test_published_manual_terminal_delivery_requires_evidence_and_finalizes_once
     assert repeated["event_id"] == closed["event_id"] and repeated["idempotent_replay"]
     assert call("GET", path + "/execution-center", reviewer_h)["delivery"]["status"] == "DONE"
     assert len([r for r in call("GET", base + "/workflow-runs")["items"] if r["task_id"] == tid]) == 1
-    grants = call("GET", task_path + "/agent-grants", worker)["items"]
+    call("GET", task_path + "/agent-grants", worker, status=409)
+    call("GET", task_path, agent_h, status=403)
+    grants = call("GET", "/api/v1/agent-grants/me", worker)["items"]
     settled = next(g for g in grants if g["id"] == grant["id"])
     assert settled["status"] == "COMPLETED" and settled["completed_at"] and settled["revoked_at"] is None
     events = call("GET", base + "/audit")["items"]
