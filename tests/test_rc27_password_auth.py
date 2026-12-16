@@ -87,7 +87,7 @@ def test_rc28_requirement_acceptance_requires_reviewer_or_manager():
     block = MAIN.split("@app.post('/api/v1/requirements/{rid}/acceptance')",1)[1].split("def require_acceptance_reviewer",1)[0]
     assert "require_acceptance_reviewer(c, pid, a, is_admin)" in block
     policy = MAIN.split("def require_acceptance_reviewer",1)[1].split("def current_candidate_basis",1)[0]
-    assert "role['role'] not in (\"owner\", \"manager\", \"reviewer\")" in policy
+    assert 'role["role"] not in ("owner", "manager", "reviewer")' in policy
     assert "Reviewer role required" in policy
 
 
