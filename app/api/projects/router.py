@@ -8,6 +8,7 @@ from app.api.projects.operations import register_project_operations_routes
 from app.api.projects.quality import register_project_quality_routes
 from app.api.projects.quality_risks import register_project_quality_risk_routes
 from app.api.requirements.analysis import register_requirement_analysis_routes
+from app.api.requirements.intakes import register_requirement_intake_routes
 from app.api.requirements.crud import register_requirement_crud_routes
 from app.core.access.policies import task_project
 from app.core.container import Services
@@ -108,6 +109,7 @@ def register_projects_api(app: FastAPI, services: Services):
     register_project_audit_routes(app, conn, actor, require_project_access)
 
     register_requirement_analysis_routes(app, conn, actor, require_project_access, event, now)
+    register_requirement_intake_routes(app, conn, actor, require_project_access, event, now)
 
     register_requirement_crud_routes(
         app,

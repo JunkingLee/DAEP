@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { formatTime } from '../api';
+import RequirementIntakePanel from './RequirementIntakePanel.vue';
 import { api, appState, showToast } from '../store/appStore';
 import type { RequirementItem } from '../types';
 
@@ -13,6 +14,7 @@ interface Analysis {
   reviews?:Array<{id:string;decision:string;comment:string;reviewer_member_id:string;created_at:string}>;
 }
 const items=ref<Analysis[]>([]);
+const intakePanel=ref<{reload:()=>Promise<void>}|null>(null);
 const selected=ref<Analysis|null>(null);
 const loading=ref(false);
 const busy=ref(false);
@@ -35,6 +37,7 @@ async function review(){
     if(result.requirement_id)showToast(`审核通过，已自动创建正式需求 ${result.requirement_id}`,'success');
     else showToast(decision.value==='REJECT'?'已驳回需求分析':'已退回修改','success');
     comment.value='';await load();selected.value=items.value.find(x=>x.id===selected.value?.id)||null;
+    await intakePanel.value?.reload();
     if(result.requirement_id) appState.requirements=await api<RequirementItem[]>(`/api/v1/projects/${projectId.value}/requirements`);
   }catch(e){showToast(e instanceof Error?e.message:'审核操作失败','error');}
   finally{busy.value=false;}
@@ -45,8 +48,9 @@ onMounted(load);
 
 <template>
   <section class="space-y-5">
-    <header class="flex flex-wrap items-start justify-between gap-3"><div><p class="text-[11px] uppercase tracking-[.16em] text-light-on-surface-variant">Product / Intake</p><h1 class="text-2xl font-semibold mt-1">需求分析与评审</h1><p class="text-sm text-light-on-surface-variant mt-1">Agent 提交分析结果，Human 审核；审核通过后系统自动创建正式 Requirement。</p></div>
+    <header class="flex flex-wrap items-start justify-between gap-3"><div><p class="text-[11px] uppercase tracking-[.16em] text-light-on-surface-variant">Product / Intake</p><h1 class="text-2xl font-semibold mt-1">需求分析与评审</h1><p class="text-sm text-light-on-surface-variant mt-1">录入原始需求，由明确指派的项目 Agent 提交分析，再由有权限的成员评审。通过后系统创建正式需求。</p></div>
       <select v-model="filter" class="h-9 rounded border border-light-outline-variant bg-transparent px-3 text-sm"><option value="">全部状态</option><option value="SUBMITTED">待审核</option><option value="CONVERTED">已转正式需求</option><option value="REJECTED">已驳回</option><option value="CHANGES_REQUESTED">待修改</option></select></header>
+    <RequirementIntakePanel ref="intakePanel" />
     <div class="grid sm:grid-cols-3 gap-3"><div class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4"><p class="text-xs text-light-on-surface-variant">待审核</p><p class="text-2xl font-semibold mt-1">{{items.filter(x=>x.status==='SUBMITTED').length}}</p></div><div class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4"><p class="text-xs text-light-on-surface-variant">已创建正式需求</p><p class="text-2xl font-semibold mt-1">{{items.filter(x=>x.requirement_id).length}}</p></div><div class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest p-4"><p class="text-xs text-light-on-surface-variant">全部分析记录</p><p class="text-2xl font-semibold mt-1">{{items.length}}</p></div></div>
     <div class="grid xl:grid-cols-[minmax(280px,.8fr)_minmax(0,1.4fr)] gap-4 items-start">
       <section class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest overflow-hidden"><div class="p-4 border-b border-light-outline-variant flex justify-between"><h2 class="font-semibold text-sm">分析记录</h2><button class="text-xs text-light-primary" @click="load">刷新</button></div>

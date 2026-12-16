@@ -191,3 +191,30 @@ def test_agent_requirement_analysis_tool_submits_structured_analysis(monkeypatch
         'source_reference':'TAPD-123'})]
     with pytest.raises(ValueError,match='description'):
         server.submit_requirement_analysis('p','标题','',[])
+
+
+def test_agent_requirement_intake_tools_use_only_assigned_routes(monkeypatch):
+    server = load_server(monkeypatch)
+    prefix = '/api/v1/projects/project-1/requirement-intakes'
+    for method, suffix in [('GET','/assigned'), ('POST','/intake-1/claim'), ('POST','/intake-1/release')]:
+        assert server._agent_path_allowed(method, prefix + suffix)
+    for method, suffix in [('GET',''), ('POST',''), ('GET','/eligible-agents'), ('POST','/intake-1/assign'),
+                           ('GET','/intake-1/claim'), ('POST','/assigned')]:
+        assert not server._agent_path_allowed(method, prefix + suffix)
+
+    calls = []
+    monkeypatch.setattr(server, 'call', lambda method, path, payload=None: calls.append((method, path, payload)) or {})
+    server.list_assigned_requirement_intakes('project-1')
+    server.claim_requirement_intake('project-1', 'intake-1')
+    server.release_requirement_intake('project-1', 'intake-1', 'claim-token', '分析材料不完整')
+    assert calls == [
+        ('GET', prefix+'/assigned', None),
+        ('POST', prefix+'/intake-1/claim', {}),
+        ('POST', prefix+'/intake-1/release', {'claim_token':'claim-token','reason':'分析材料不完整'}),
+    ]
+    server.submit_requirement_analysis('project-1', '标题', '描述', ['验收标准'],
+                                       intake_id='intake-1', claim_token='claim-token')
+    assert calls[-1][2]['intake_id'] == 'intake-1'
+    assert calls[-1][2]['claim_token'] == 'claim-token'
+    with pytest.raises(ValueError, match='required together'):
+        server.submit_requirement_analysis('project-1', '标题', '描述', [], intake_id='intake-1')

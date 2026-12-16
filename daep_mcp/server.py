@@ -20,6 +20,9 @@ def _agent_path_allowed(method, path):
     # An Agent may submit analysis into its actively bound project; Human review remains separate.
     if method=='POST' and len(parts)==5 and parts[:3]==['api','v1','projects'] and parts[3] and parts[4]=='requirement-analyses':
         return True
+    if parts[:3]==['api','v1','projects'] and len(parts)>=5 and parts[3] and parts[4]=='requirement-intakes':
+        return ((method=='GET' and len(parts)==6 and parts[5]=='assigned') or
+                (method=='POST' and len(parts)==7 and bool(parts[5]) and parts[6] in ('claim','release')))
     # Preserve the pre-existing Agent Task Grant acceptance route.
     if method=='POST' and len(parts)==5 and parts[:3]==['api','v1','agent-grants'] and parts[4]=='accept' and parts[3]:
         return True
@@ -107,12 +110,43 @@ def revoke_agent_task_assignment(assignment_id: str, reason: str = '') -> dict:
     """Revoke an active Agent task assignment; requires project manager authority."""
     return call('POST',f'/api/v1/agent-assignments/{assignment_id}/revoke',{'reason':reason})
 
+def _requirement_intake_path(project_id: str, intake_id: str | None = None) -> str:
+    if not project_id.strip(): raise ValueError('project_id is required')
+    path=f'/api/v1/projects/{urllib.parse.quote(project_id,safe="")}/requirement-intakes'
+    if intake_id is None:
+        return path
+    if not intake_id.strip(): raise ValueError('intake_id is required')
+    return path + '/' + urllib.parse.quote(intake_id,safe="")
+
+
+@mcp.tool()
+def list_assigned_requirement_intakes(project_id: str) -> dict:
+    """List original requirements explicitly assigned to this Agent in the given project."""
+    return call('GET', _requirement_intake_path(project_id) + '/assigned')
+
+
+@mcp.tool()
+def claim_requirement_intake(project_id: str, intake_id: str) -> dict:
+    """Claim one assigned original requirement and obtain a claim token for its analysis."""
+    return call('POST', _requirement_intake_path(project_id, intake_id) + '/claim', {})
+
+
+@mcp.tool()
+def release_requirement_intake(project_id: str, intake_id: str, claim_token: str, reason: str) -> dict:
+    """Report failure and return the intake to the project for manual reassignment."""
+    if not claim_token.strip(): raise ValueError('claim_token is required')
+    if not reason.strip(): raise ValueError('reason is required')
+    return call('POST', _requirement_intake_path(project_id, intake_id) + '/release',
+                {'claim_token': claim_token, 'reason': reason})
+
+
 @mcp.tool()
 def submit_requirement_analysis(project_id: str, title: str, description: str,
                                 acceptance_criteria: list, business_context: str = '',
                                 scenarios: list = None, scope: list = None,
                                 risks: list = None, source_reference: str = '',
-                                supersedes_analysis_id: str = '') -> dict:
+                                supersedes_analysis_id: str = '', intake_id: str = '',
+                                claim_token: str = '') -> dict:
     """Submit a structured Agent requirement analysis for Human review; this tool never approves or creates a formal Requirement."""
     if not project_id.strip(): raise ValueError('project_id is required')
     if not title.strip(): raise ValueError('title is required')
@@ -122,6 +156,10 @@ def submit_requirement_analysis(project_id: str, title: str, description: str,
         'title':title,'description':description,'acceptance_criteria':acceptance_criteria,
         'business_context':business_context,'scenarios':scenarios or [],
         'scope':scope or [],'risks':risks or [],'source_reference':source_reference}
+    if bool(intake_id.strip()) != bool(claim_token.strip()):
+        raise ValueError('intake_id and claim_token are required together')
+    if intake_id.strip():
+        payload.update(intake_id=intake_id,claim_token=claim_token)
     if supersedes_analysis_id:
         payload['supersedes_analysis_id']=supersedes_analysis_id
     return call('POST',f'/api/v1/projects/{urllib.parse.quote(project_id,safe="")}/requirement-analyses',payload)

@@ -84,6 +84,12 @@ Agent Token 的本地 allowlist 仅是纵深防御；最终授权由 DAEP REST A
 
 `DAEP_MEMBER_TOKEN` 仅保留旧 Member Token 工具兼容用途；新 Agent 工作流应使用 `DAEP_AGENT_TOKEN`。不要将两种 Token 混用。
 
+### 原始需求分析
+
+在项目负责人把原始需求明确分派给本地 Agent 后，使用 `list_assigned_requirement_intakes(project_id)` 查看分派，使用 `claim_requirement_intake(project_id, intake_id)` 领取。分析完成后调用 `submit_requirement_analysis`，同时传入领到的 `intake_id` 和 `claim_token`，由现有人工评审决定是否建正式需求。若无法完成，调用 `release_requirement_intake` 并提供原因，原始需求回到待分析，由负责人重新分派。请勿分享或记录领取 token。旧的独立分析提交仍可使用，无须传这两个参数。
+
+这些工具需要本地 MCP Host 在运行；DAEP 不自动启动或唤醒 Agent。项目绑定不能替代对该条原始需求的明确分派。
+
 ## 6. 常见连接问题
 
 | 现象 | 检查方式 |

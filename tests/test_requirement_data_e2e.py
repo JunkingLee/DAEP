@@ -306,3 +306,84 @@ def test_requirement_acceptance_requires_explicit_checks_by_project_reviewer(dae
         finally:
             browser.close()
             request.dispose()
+
+
+def test_raw_requirement_intake_to_human_review_and_formal_requirement(daep_server):
+    suffix = uuid4().hex[:8]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page()
+        try:
+            def call(path, method="GET", body=None, token=None):
+                headers = {"Authorization": f"Bearer {token}"} if token else {}
+                result = page.request.fetch(daep_server + path, method=method, data=body, headers=headers)
+                assert result.ok, f"{method} {path}: {result.status} {result.text()}"
+                return result.json()
+
+            admin = call("/api/v1/auth/login", "POST", {
+                "username": ADMIN_USERNAME, "password": ADMIN_PASSWORD,
+            })["access_token"]
+            project = call("/api/v1/projects", "POST", {"name": f"Raw intake {suffix}"}, admin)
+            pid = project["id"]
+            intake_path = f"/api/v1/projects/{pid}/requirement-intakes"
+            analysis_path = f"/api/v1/projects/{pid}/requirement-analyses"
+            agent = call("/api/v1/agents", "POST", {"name": f"Intake analyst {suffix}"}, admin)
+            agent_id = agent["agent"]["id"]
+            assert call(f"/api/v1/agents/{agent_id}/projects", "POST", {
+                "project_id": pid, "role": "member", "work_function": "developer",
+            }, admin)["status"] == "ACTIVE"
+
+            page.goto(daep_server, wait_until="networkidle")
+            page.locator("#login-username").fill(ADMIN_USERNAME)
+            page.locator("#login-password").fill(ADMIN_PASSWORD)
+            page.get_by_role("button", name="登录并进入平台").click()
+            page.get_by_label("切换当前项目").select_option(pid)
+            page.get_by_role("button", name="项目", exact=True).click()
+            page.get_by_role("button", name="需求分析与评审", exact=True).click()
+            title = f"原始需求 {suffix}"
+            page.get_by_text("录入原始需求", exact=True).click()
+            form = page.locator("form").filter(has=page.get_by_label("原始需求标题"))
+            form.get_by_label("原始需求标题").fill(title)
+            form.get_by_label("问题和期望结果").fill("希望回看现场录像时可以定位到指定分钟。")
+            form.get_by_role("button", name="提交原始需求", exact=True).click()
+            expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
+            expect(page.get_by_text(title, exact=True)).to_be_visible()
+
+            formal_path = f"/api/v1/projects/{pid}/requirements"
+            assert call(formal_path, token=admin) == []
+            intake = next(x for x in call(intake_path, token=admin)["items"] if x["title"] == title)
+            assert intake["status"] == "WAITING"
+            iid = intake["id"]
+            assert call(intake_path + "/assigned", token=agent["token"])["items"] == []
+            card = page.locator("article").filter(has=page.get_by_role("heading", name=title, exact=True))
+            card.get_by_label("选择项目 Agent").select_option(agent_id)
+            card.get_by_role("button", name="指派分析", exact=True).click()
+            expect(card.get_by_text("待 Agent 接取", exact=True)).to_be_visible()
+            assert iid in {x["id"] for x in call(intake_path + "/assigned", token=agent["token"])["items"]}
+            claim = call(f"{intake_path}/{iid}/claim", "POST", {}, agent["token"])
+            verified_title = f"可按分钟定位录像 {suffix}"
+            analysis = call(analysis_path, "POST", {
+                "title": verified_title, "description": "输入分钟后打开对应录像。",
+                "acceptance_criteria": ["输入有录像的分钟后可以开始回放"],
+                "intake_id": iid, "claim_token": claim["claim_token"],
+            }, agent["token"])
+            assert analysis["status"] == "SUBMITTED"
+            assert call(formal_path, token=admin) == []
+
+            page.get_by_role("button", name="刷新", exact=True).click()
+            page.get_by_role("button").filter(has=page.get_by_text(verified_title, exact=True)).click()
+            expect(page.get_by_text("人工审核决策", exact=True)).to_be_visible()
+            page.get_by_role("button", name="审核通过并创建正式需求", exact=True).click()
+            expect(page.get_by_text(re.compile("已生成正式 Requirement"))).to_be_visible()
+            expect(card.get_by_text(re.compile("正式需求：req_"))).to_be_visible()
+            requirements = call(formal_path, token=admin)
+            assert len(requirements) == 1
+            assert requirements[0]["title"] == verified_title
+            assert requirements[0]["acceptance_criteria"] == ["输入有录像的分钟后可以开始回放"]
+            duplicate = page.request.post(daep_server + analysis_path + f"/{analysis['id']}/review",
+                                          headers={"Authorization": f"Bearer {admin}"},
+                                          data={"decision": "APPROVE"})
+            assert duplicate.status == 409
+            assert len(call(formal_path, token=admin)) == 1
+        finally:
+            browser.close()

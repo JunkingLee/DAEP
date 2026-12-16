@@ -91,7 +91,7 @@ const filteredRequirements = computed(() => {
           @click="appState.modals.createRequirement = true"
         >
           <span class="material-symbols-outlined text-[18px]" aria-hidden="true">playlist_add</span>
-          <span>新增需求</span>
+          <span>新建正式需求</span>
         </button>
         <button
           type="button"
@@ -210,7 +210,7 @@ const filteredRequirements = computed(() => {
           class="px-4 py-2 rounded bg-light-primary text-light-on-primary text-[13px] font-medium"
           @click="appState.modals.createRequirement = true"
         >
-          创建第一个需求
+          创建第一个正式需求
         </button>
       </div>
       <div v-else class="divide-y divide-light-outline-variant">

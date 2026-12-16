@@ -104,6 +104,7 @@ const issuedExecutionGrants = computed(() => filterActiveGrants(appState.myIssue
         {{ !appState.selectedProjectId ? '新建项目' : !appState.requirements.length ? '新建需求' : '新建任务' }}
       </button>
       <button v-else class="primary-action" @click="navigateTo('work')">查看看板<span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span></button>
+      <button v-if="appState.selectedProjectId" type="button" class="mt-2 text-sm font-medium text-light-primary" @click="navigateTo('requirement-analysis')">原始需求录入与评审</button>
     </header>
     <div class="agenda-grid">
       <section class="sheet queue" :aria-busy="pending">

@@ -5,6 +5,10 @@ import uuid
 from fastapi import Header, HTTPException
 from pydantic import BaseModel, Field
 
+from app.api.requirements.intakes import (
+    claim_expired, digest_submission, get_locked, require_claim, require_eligible,
+)
+
 
 class RequirementAnalysisIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
@@ -16,6 +20,8 @@ class RequirementAnalysisIn(BaseModel):
     risks: list[str] = Field(default_factory=list, max_length=50)
     source_reference: str = Field(default="", max_length=2048)
     supersedes_analysis_id: str | None = Field(default=None, min_length=1, max_length=80)
+    intake_id: str | None = Field(default=None, min_length=1, max_length=80)
+    claim_token: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class RequirementAnalysisReviewIn(BaseModel):
@@ -47,6 +53,14 @@ def register_requirement_analysis_routes(app, conn, actor, require_project_acces
         current = actor(authorization)
         if current.get("actor_type") not in ("MEMBER","AGENT"):
             raise HTTPException(403,"Authenticated project actor required")
+        if bool(body.intake_id) != bool(body.claim_token):
+            raise HTTPException(422, "Intake ID and claim token must be provided together")
+        if body.intake_id and current.get("actor_type") != "AGENT":
+            raise HTTPException(403, "Only the assigned Agent can submit a claimed intake")
+        if body.intake_id and (body.supersedes_analysis_id or not body.title.strip()
+                               or not body.description.strip() or not body.acceptance_criteria
+                               or any(not item.strip() for item in body.acceptance_criteria)):
+            raise HTTPException(422, "Initial intake analysis needs a title, description and acceptance criteria")
         analysis_id = "rqa_" + uuid.uuid4().hex[:16]
         stamp = now()
         with conn() as c:
@@ -62,6 +76,28 @@ def register_requirement_analysis_routes(app, conn, actor, require_project_acces
                                  (project_id,current["id"])).fetchone()
                 if not role and not (current.get("role") == "admin" and current.get("tenant_id") == "tenant-default"):
                     raise HTTPException(403,"Project membership required")
+            submission_digest = None
+            source_reference = body.source_reference
+            if body.intake_id:
+                state = c.execute("SELECT status FROM projects WHERE id=? FOR SHARE", (project_id,)).fetchone()
+                if not state or state["status"] == "CLOSED":
+                    raise HTTPException(409, "Project is closed")
+                agent_id = current["agent_id"]
+                require_eligible(c, tenant_id, project_id, agent_id)
+                intake = get_locked(c, tenant_id, project_id, body.intake_id)
+                require_claim(intake, agent_id, body.claim_token)
+                submission_digest = digest_submission(body.model_dump(exclude={"claim_token"}))
+                if intake["status"] == "ANALYZED":
+                    if intake["submission_digest"] != submission_digest:
+                        raise HTTPException(409, "This intake already has a different analysis")
+                    prior = c.execute("""SELECT id,project_id,status,version,root_analysis_id,
+                        supersedes_analysis_id,created_at FROM requirement_analyses
+                        WHERE tenant_id=? AND project_id=? AND id=?""",
+                        (tenant_id, project_id, intake["analysis_id"])).fetchone()
+                    return {**dict(prior), "intake_id": body.intake_id}
+                if intake["status"] != "IN_ANALYSIS" or claim_expired(intake):
+                    raise HTTPException(409, "Claim expired; ask a project manager to reassign")
+                source_reference = body.source_reference or intake["source_reference"]
             root_analysis_id = analysis_id
             supersedes_analysis_id = body.supersedes_analysis_id
             revision_no = 1
@@ -88,7 +124,7 @@ def register_requirement_analysis_routes(app, conn, actor, require_project_acces
                     (analysis_id,tenant_id,project_id,body.title,body.description,
                      json.dumps(body.acceptance_criteria,ensure_ascii=False),body.business_context,
                      json.dumps(body.scenarios,ensure_ascii=False),json.dumps(body.scope,ensure_ascii=False),
-                     json.dumps(body.risks,ensure_ascii=False),body.source_reference,current.get("actor_type"),
+                     json.dumps(body.risks,ensure_ascii=False),source_reference,current.get("actor_type"),
                      current["id"] if current.get("actor_type")=="MEMBER" else None,
                      current.get("agent_id"),"SUBMITTED",revision_no,root_analysis_id,
                      supersedes_analysis_id,stamp,stamp))
@@ -96,12 +132,17 @@ def register_requirement_analysis_routes(app, conn, actor, require_project_acces
                 if exc.__class__.__name__ in ("IntegrityError","UniqueViolation"):
                     raise HTTPException(409,"A competing revision has already been submitted") from exc
                 raise
+            if body.intake_id:
+                c.execute("""UPDATE requirement_intakes SET status='ANALYZED', analysis_id=?,
+                    submission_digest=? WHERE id=?""", (analysis_id,submission_digest,body.intake_id))
             event(c,"requirement.analysis.submitted",current["id"],None,
                   {"project_id":project_id,"analysis_id":analysis_id,"author_type":current.get("actor_type"),
                    "version":revision_no,"root_analysis_id":root_analysis_id,
-                   "supersedes_analysis_id":supersedes_analysis_id},tenant_override=tenant_id)
+                   "supersedes_analysis_id":supersedes_analysis_id,
+                    **({"intake_id": body.intake_id} if body.intake_id else {})},tenant_override=tenant_id)
             return {"id":analysis_id,"project_id":project_id,"status":"SUBMITTED","version":revision_no,
-                    "root_analysis_id":root_analysis_id,"supersedes_analysis_id":supersedes_analysis_id,"created_at":stamp}
+                    "root_analysis_id":root_analysis_id,"supersedes_analysis_id":supersedes_analysis_id,"created_at":stamp,
+                    **({"intake_id": body.intake_id} if body.intake_id else {})}
 
     @app.get("/api/v1/projects/{project_id}/requirement-analyses")
     def list_analyses(project_id: str, status: str = "", limit: int = 50, offset: int = 0,
@@ -157,7 +198,7 @@ def register_requirement_analysis_routes(app, conn, actor, require_project_acces
             ):
                 raise HTTPException(403,"Project reviewer, manager, owner, or product role required")
             row=c.execute("""SELECT * FROM requirement_analyses
-                WHERE tenant_id=? AND project_id=? AND id=?""",(tenant_id,project_id,analysis_id)).fetchone()
+                WHERE tenant_id=? AND project_id=? AND id=? FOR UPDATE""",(tenant_id,project_id,analysis_id)).fetchone()
             if not row: raise HTTPException(404,"Requirement analysis not found")
             linked=c.execute("SELECT requirement_id FROM requirement_analysis_links WHERE analysis_id=?",(analysis_id,)).fetchone()
             if linked: raise HTTPException(409,detail={"message":"Formal Requirement already created","requirement_id":linked["requirement_id"]})
