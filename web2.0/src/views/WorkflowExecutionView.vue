@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ManualArtifactRework } from '../types';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { formatTime } from '../api';
 import { api, appState, isManager, isReviewer, refreshCurrentProject, showToast } from '../store/appStore';
@@ -107,6 +108,7 @@ interface EngineeringEvidenceHistory {
   artifact_id:string; items:EngineeringEvidenceSnapshot[]; latest:EngineeringEvidenceSnapshot|null;
 }
 interface ExecutionCenterModel {
+  manual_artifact_reworks?: ManualArtifactRework[];
   delivery?: {status:'PENDING'|'DONE'|'UNAVAILABLE'; can_finalize:boolean};
   workflow_run:{id:string;status:string;current_stage_key:string;current_step_instance_id:string|null;task_title:string;version_number:number|null;snapshot_integrity:string};
   steps:Array<{id:string;step_key:string;status:string;attempt_no:number;started_at:string|null;updated_at:string;completed_at:string|null;rework:{is_rework:boolean;of_step_instance_id:string|null};definition:Record<string,any>}>;
@@ -1947,6 +1949,17 @@ async function refreshWorkspace() {
             <template v-if="executionCenter">
               <p class="stamp">{{ executionCenter.workflow_run.version_number ? '工作流 v'+executionCenter.workflow_run.version_number : '项目快照' }} · {{executionCenter.workflow_run.snapshot_integrity}}</p>
 
+              <section v-if="executionCenter.manual_artifact_reworks?.length" aria-label="本 Run 人工返工记录"
+                class="p-3 border border-light-outline-variant rounded-md space-y-2">
+                <h3 class="font-semibold">本 Run 人工返工记录</h3>
+                <p class="text-[12px]">这些记录不代表 Agent 执行，也不会推进或退回工作流。</p>
+                <article v-for="item in executionCenter.manual_artifact_reworks" :key="item.id" class="text-[12px] break-all">
+                  <p>{{ item.status === 'OPEN' ? '待重交' : '已重交' }} · 责任人 {{ item.responsible_name }} · {{ item.id }}</p>
+                  <p>原版本 v{{ item.source_version_number }}（{{ item.source_version_id }}） · 审核 {{ item.source_review_event_id }}</p>
+                  <p class="whitespace-pre-wrap">原驳回原因：{{ item.source_review_reason }}</p>
+                  <p v-if="item.replacement_version_id">重交版本 v{{ item.replacement_version_number }}（{{ item.replacement_version_id }}）</p>
+                </article>
+              </section>
               <section v-if="executionCenter.workflow_run.version_number !== null && executionCenter.workflow_run.status === 'COMPLETED' && executionCenter.delivery"
                 aria-label="任务交付状态" class="p-3 border border-light-outline-variant rounded-md">
                 <p role="status">{{ executionCenter.delivery.status === 'DONE' ? '任务已交付' : executionCenter.delivery.status === 'PENDING' ? '运行已完成，任务待交付' : '此运行不能用于任务收尾' }}</p>

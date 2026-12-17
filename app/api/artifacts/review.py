@@ -2,7 +2,7 @@ import json, uuid
 from fastapi import HTTPException, Header
 
 from app.api.artifacts.manual_rework import (
-    list_manual_reworks, register_manual_rework_route, validate_manual_rework_link,
+    latest_task_run_id, list_manual_reworks, register_manual_rework_route, validate_manual_rework_link,
 )
 from app.core.quality.artifacts import assess_artifact_quality
 from app.core.schemas import ArtifactIn
@@ -167,6 +167,7 @@ def register_artifact_review_routes(
                 'actor_type': actor_type, 'agent_id': agent_id, 'uri': b.uri,
                 'work_package_id': wp['id'] if wp else None,
                 'correlation_id': wp['correlation_id'] if wp else None,
+                'workflow_run_id': latest_task_run_id(c, tenant, project_id, tid),
             })
             quality_report = artifact_version_quality(c, version_id)
             quality_risks = record_project_quality_risks(c, version_id, quality_report, a['id'])
@@ -390,6 +391,7 @@ def register_artifact_review_routes(
                 'artifact_version_id':version_id,'artifact_id':version['artifact_id'],
                 'version_number':version['version_number'],'work_package_id':version['work_package_id'],
                 'decision':decision,'comment':comment,'review_status':status,
+                'workflow_run_id':latest_task_run_id(c, version['tenant_id'], pid, version['task_id']),
                 'authorization_source':authorization_source})
             return {'artifact_version_id':version_id,'artifact_id':version['artifact_id'],
                 'version_number':version['version_number'],'review_status':status,

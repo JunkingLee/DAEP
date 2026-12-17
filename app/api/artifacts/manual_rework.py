@@ -11,9 +11,10 @@ class OpenManualReworkIn(BaseModel):
     responsible_member_id: str = Field(min_length=1, max_length=120)
 
 
-def latest_task_run_id(c, tenant_id, project_id, task_id):
+def latest_task_run_id(c, tenant_id, project_id, task_id, not_after=None):
     row = c.execute("""SELECT id FROM workflow_runs WHERE tenant_id=? AND project_id=? AND task_id=?
-        ORDER BY started_at DESC,id DESC LIMIT 1""", (tenant_id, project_id, task_id)).fetchone()
+        AND (CAST(? AS TEXT) IS NULL OR started_at<=?)
+        ORDER BY started_at DESC,id DESC LIMIT 1""", (tenant_id, project_id, task_id, not_after, not_after)).fetchone()
     return row["id"] if row else None
 
 
@@ -75,7 +76,7 @@ def register_manual_rework_route(app, conn, actor, require_task_access, review_a
             if not project or project["status"] != "ACTIVE":
                 raise HTTPException(409, "Project is closed")
             task = c.execute("SELECT status FROM tasks WHERE id=? FOR UPDATE", (tid,)).fetchone()
-            version = c.execute("""SELECT agent_id,review_status,review_comment,reviewed_by_member_id,reviewed_at
+            version = c.execute("""SELECT agent_id,review_status,review_comment,reviewed_by_member_id,reviewed_at,created_at
                 FROM artifact_versions WHERE id=? AND task_id=? AND tenant_id=?""",
                 (version_id, tid, tenant)).fetchone()
             if not task or not version:
@@ -107,7 +108,20 @@ def register_manual_rework_route(app, conn, actor, require_task_access, review_a
                     or source_event["actor_member_id"] != version["reviewed_by_member_id"]
                     or json.loads(source_event["payload"]).get("comment") != version["review_comment"]):
                 raise HTTPException(409, "The original rejection does not have a matching review record")
-            run_id = latest_task_run_id(c, tenant, pid, tid)
+            # Historical versions predate Run provenance in their audit payload.
+            # Anchor them to the durable server timestamps, never to a newer Run.
+            run_id = latest_task_run_id(c, tenant, pid, tid, version["created_at"])
+            review_run = latest_task_run_id(c, tenant, pid, tid, version["reviewed_at"])
+            submission_event = c.execute("""SELECT payload FROM events WHERE tenant_id=? AND task_id=?
+                AND event_type='artifact.submitted' AND payload::jsonb->>'artifact_version_id'=?
+                ORDER BY created_at DESC,id DESC LIMIT 1""", (tenant, tid, version_id)).fetchone()
+            submission_payload = json.loads(submission_event["payload"]) if submission_event else {}
+            review_payload = json.loads(source_event["payload"])
+            if (not submission_event or not version["created_at"] or run_id != review_run
+                    or run_id != latest_task_run_id(c, tenant, pid, tid)
+                    or submission_payload.get("workflow_run_id", run_id) != run_id
+                    or review_payload.get("workflow_run_id", run_id) != run_id):
+                raise HTTPException(409, "The rejected version belongs to an earlier or unverified Workflow Run")
             rid, stamp = "mrw_" + uuid4().hex, now()
             c.execute("""INSERT INTO artifact_manual_reworks
                 (id,tenant_id,project_id,task_id,run_id,source_version_id,source_review_event_id,

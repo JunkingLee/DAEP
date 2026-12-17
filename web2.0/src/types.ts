@@ -442,3 +442,18 @@ export interface NotificationPrefs {
   reminder_days: number[];
   updated_at?: string;
 }
+
+export interface ManualArtifactRework {
+  id: string;
+  task_id: string;
+  run_id: string | null;
+  source_version_id: string;
+  source_version_number: number;
+  source_review_event_id: string;
+  source_review_reason: string;
+  responsible_member_id: string;
+  responsible_name: string;
+  status: 'OPEN' | 'RESUBMITTED';
+  replacement_version_id: string | null;
+  replacement_version_number: number | null;
+}
