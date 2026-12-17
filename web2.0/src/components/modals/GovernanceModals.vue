@@ -103,6 +103,7 @@ function editVersion() {
   const stages: WorkflowStage[] = JSON.parse(JSON.stringify(version.stages));
   wfStages.value = ensureCanvasPositions(stages.map(stage => ({
     ...stage, node_type: stage.node_config?.node_type,
+    approval_member_id: stage.approval_member_id?.trim() || null,
   })));
   selectedStageKey.value = stages[0]?.key || '';
 }
@@ -232,7 +233,7 @@ watch(
           node_type: s.node_type || s.node_config?.node_type || 'MANUAL',
           node_config: normalizedStageNodeConfig({ ...s, node_type: s.node_type || s.node_config?.node_type || 'MANUAL' }),
           owner_function: s.owner_function || '',
-          approval_member_id: s.approval_member_id || '',
+          approval_member_id: s.approval_member_id?.trim() || null,
           reject_target_key: s.reject_target_key ?? null,
           description: s.description || '',
           next_keys: [...(s.next_keys || [])],
@@ -256,6 +257,7 @@ function loadPresetIntoDraft() {
     node_type: s.node_type || s.node_config?.node_type || 'MANUAL',
     node_config: normalizedStageNodeConfig({ ...s, node_type: s.node_type || s.node_config?.node_type || 'MANUAL' }),
     owner_function: s.owner_function || '',
+    approval_member_id: s.approval_member_id?.trim() || null,
     reject_target_key: s.reject_target_key ?? null,
     description: s.description || '',
     next_keys: [...(s.next_keys || [])],
@@ -280,7 +282,7 @@ function addStage() {
     order: wfStages.value.length + 1,
     node_type: newStage.node_type,
     approval_role: approvalRole,
-    approval_member_id: '',
+    approval_member_id: null,
     owner_function: '',
     sla_seconds: 86400,
     next_keys: [],
@@ -328,7 +330,7 @@ function onDropNewNode(nodeType: WorkflowNodeType, pos: { x: number; y: number }
     order: wfStages.value.length + 1,
     node_type: nodeType,
     approval_role: nodeType === 'MANUAL' ? 'none' : 'none',
-    approval_member_id: '',
+    approval_member_id: null,
     owner_function: nodeType === 'SCRIPT' ? 'developer' : nodeType === 'AGENT' ? 'developer' : nodeType === 'CONDITION' ? 'architect' : '',
     sla_seconds: 86400,
     next_keys: [],
@@ -449,15 +451,21 @@ function setStageSlaHours(stage: WorkflowStage, val: string) {
   stage.sla_seconds = val.trim() === '' || !Number.isFinite(n) || n <= 0 ? null : Math.round(n * 3600);
 }
 
-function setStageApprovalMember(stage: WorkflowStage, memberId: string) {
-  stage.approval_member_id = memberId;
-  if (memberId) stage.approval_role = 'none';
+function setStageApprovalMode(stage: WorkflowStage, mode: string) {
+  // Null means no named approval; an empty string is an unfinished named selection in the editor only.
+  stage.approval_member_id = mode === 'member' ? stage.approval_member_id ?? '' : null;
+  stage.approval_role = mode === 'member' ? 'none' : mode;
 }
 
 async function saveWorkflow() {
   if (!appState.selectedProjectId || isProjectClosed.value) return;
 
   for (const stage of wfStages.value) {
+    if (stage.approval_member_id === '') {
+      selectedStageKey.value = stage.key;
+      showToast(`节点「${stage.name}」请选择指定审批人`, 'error');
+      return;
+    }
     stage.node_config = normalizedStageNodeConfig(stage);
     stage.node_config.node_type = stage.key === 'DONE' ? 'SYSTEM' : stage.node_type;
     if (stage.node_config.node_type === 'AGENT' && !stage.node_config.agent_profile_key) {
@@ -494,6 +502,7 @@ async function saveWorkflow() {
           ...s,
           order: i + 1,
           owner_function: s.owner_function || undefined,
+          approval_member_id: s.approval_role === 'none' ? s.approval_member_id || null : null,
           reject_target_key: s.reject_target_key || null,
           node_config: { ...normalizedStageNodeConfig(s), node_type: s.key === 'DONE' ? 'SYSTEM' : s.node_type },
           ...(s.position ? { position: s.position } : {}),
@@ -1024,17 +1033,10 @@ async function removeProjectMember(mid: string) {
               <div>
                 <label class="block text-[12px] font-medium mb-1">审批方式</label>
                 <select
-                  :value="selectedStage.approval_member_id ? 'member' : selectedStage.approval_role"
+                  aria-label="审批方式"
+                  :value="selectedStage.approval_role === 'none' && selectedStage.approval_member_id != null ? 'member' : selectedStage.approval_role"
                   class="w-full h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
-                  @change="(event) => {
-                    const value = (event.target as HTMLSelectElement).value;
-                    if (value === 'member') {
-                      selectedStage.approval_role = 'none';
-                    } else {
-                      selectedStage.approval_member_id = '';
-                      selectedStage.approval_role = value;
-                    }
-                  }"
+                  @change="setStageApprovalMode(selectedStage, ($event.target as HTMLSelectElement).value)"
                 >
                   <option value="none">无需人工审批</option>
                   <option value="member">指定项目成员</option>
@@ -1046,10 +1048,11 @@ async function removeProjectMember(mid: string) {
               <div>
                 <label class="block text-[12px] font-medium mb-1">指定审批人</label>
                 <select
+                  aria-label="指定审批人"
                   :value="selectedStage.approval_member_id || ''"
-                  :disabled="!selectedStage.approval_member_id && selectedStage.approval_role !== 'none'"
+                  :disabled="selectedStage.approval_role !== 'none' || selectedStage.approval_member_id == null"
                   class="w-full h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
-                  @change="setStageApprovalMember(selectedStage, ($event.target as HTMLSelectElement).value)"
+                  @change="selectedStage.approval_member_id = ($event.target as HTMLSelectElement).value"
                 >
                   <option value="">请选择项目成员</option>
                   <option v-for="member in appState.projectMembers" :key="member.id" :value="member.id">
