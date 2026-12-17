@@ -549,6 +549,8 @@ def test_project_role_change_visible_for_independent_web_approval(daep_server):
             owner_page.get_by_role("button", name="管理成员", exact=True).click()
             request = owner_page.locator("section").filter(
                 has=owner_page.get_by_role("heading", name="发起角色变更审批申请", exact=True))
+            expect(request.get_by_text("申请人不能批准或拒绝自己的申请")).to_be_visible()
+            expect(request.get_by_text("如果你是唯一的 Owner，请联系非申请人的平台管理员")).to_be_visible()
             request.get_by_role("combobox").nth(0).select_option(qa["id"])
             request.get_by_role("combobox").nth(1).select_option("reviewer")
             request.get_by_placeholder("申请说明…").fill(reason)
@@ -560,6 +562,10 @@ def test_project_role_change_visible_for_independent_web_approval(daep_server):
             owner_page.keyboard.press("Escape")
             owner_approvals = open_approvals(owner_page)
             expect(owner_approvals.get_by_text(reason, exact=True)).to_be_visible()
+            self_notice = "你是申请人，不能批准或拒绝自己的申请。"
+            route = "请联系申请人以外的项目 Owner 或平台管理员"
+            expect(owner_approvals.get_by_text(self_notice)).to_be_visible()
+            expect(owner_approvals.get_by_text(route)).to_be_visible()
             expect(owner_approvals.get_by_role("button", name="批准", exact=True)).to_have_count(0)
             expect(owner_approvals.get_by_role("button", name="拒绝", exact=True)).to_have_count(0)
 
@@ -568,6 +574,8 @@ def test_project_role_change_visible_for_independent_web_approval(daep_server):
             approvals = open_approvals(admin_page)
             expect(approvals.get_by_text(reason, exact=True)).to_be_visible()
             expect(approvals.get_by_text("待审批", exact=True)).to_be_visible()
+            expect(approvals.get_by_text(self_notice)).to_have_count(0)
+            expect(approvals.get_by_text(route)).to_have_count(0)
             endpoint = re.compile(rf"/approvals/{approval_id}/decision$")
             with admin_page.expect_response(endpoint) as decided:
                 approvals.get_by_role("button", name="批准", exact=True).click()
@@ -579,6 +587,7 @@ def test_project_role_change_visible_for_independent_web_approval(daep_server):
             admin_page.get_by_role("button", name="项目", exact=True).click()
             history = open_approvals(admin_page)
             expect(history.get_by_text(reason, exact=True)).to_be_visible()
+            expect(history.get_by_text(route)).to_have_count(0)
             expect(history.get_by_text("已批准", exact=True)).to_be_visible()
             members = admin_page.evaluate(
                 """async path => {
