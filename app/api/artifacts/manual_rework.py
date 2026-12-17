@@ -1,4 +1,5 @@
 """Explicit task Artifact Version rework; never a Workflow Agent execution."""
+from datetime import datetime, timedelta
 import json
 from uuid import uuid4
 
@@ -11,11 +12,52 @@ class OpenManualReworkIn(BaseModel):
     responsible_member_id: str = Field(min_length=1, max_length=120)
 
 
-def latest_task_run_id(c, tenant_id, project_id, task_id, not_after=None):
-    row = c.execute("""SELECT id FROM workflow_runs WHERE tenant_id=? AND project_id=? AND task_id=?
-        AND (CAST(? AS TEXT) IS NULL OR started_at<=?)
-        ORDER BY started_at DESC,id DESC LIMIT 1""", (tenant_id, project_id, task_id, not_after, not_after)).fetchone()
-    return row["id"] if row else None
+def _utc_timestamp(value):
+    try:
+        stamp = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return stamp if stamp.utcoffset() == timedelta(0) else None
+
+
+def _run_starts(c, tenant_id, project_id, task_id):
+    rows = c.execute("""SELECT id,started_at FROM workflow_runs
+        WHERE tenant_id=? AND project_id=? AND task_id=?""", (tenant_id, project_id, task_id)).fetchall()
+    starts = [(row["id"], _utc_timestamp(row["started_at"])) for row in rows]
+    return starts if all(stamp is not None for _, stamp in starts) else []
+
+
+def _unique_latest_run(starts):
+    if not starts:
+        return None
+    latest = max(stamp for _, stamp in starts)
+    matches = [run_id for run_id, stamp in starts if stamp == latest]
+    return matches[0] if len(matches) == 1 else None
+
+
+def historical_run_for_timestamp(starts, value):
+    stamp = _utc_timestamp(value)
+    if stamp is None or any(start == stamp for _, start in starts):
+        # Historical events at a Run boundary have no reliable ordering.
+        return None
+    return _unique_latest_run([(run_id, start) for run_id, start in starts if start < stamp])
+
+
+def latest_task_run_id(c, tenant_id, project_id, task_id):
+    return _unique_latest_run(_run_starts(c, tenant_id, project_id, task_id))
+
+
+def verified_source_run(starts, submission_payload, review_payload, created_at, reviewed_at):
+    current = _unique_latest_run(starts)
+    if not current:
+        return None
+    if "workflow_run_id" in submission_payload and "workflow_run_id" in review_payload:
+        return current if submission_payload["workflow_run_id"] == review_payload["workflow_run_id"] == current else None
+    submitted = historical_run_for_timestamp(starts, created_at)
+    reviewed = historical_run_for_timestamp(starts, reviewed_at)
+    return current if (submitted == reviewed == current
+        and submission_payload.get("workflow_run_id", current) == current
+        and review_payload.get("workflow_run_id", current) == current) else None
 
 
 def list_manual_reworks(c, tenant_id, project_id, *, task_id=None, run_id=None):
@@ -51,7 +93,7 @@ def validate_manual_rework_link(c, rework_id, tenant, pid, tid, actor):
     if not c.execute("SELECT 1 FROM assignments WHERE task_id=? AND member_id=?",
                      (tid, row["responsible_member_id"])).fetchone():
         raise HTTPException(409, "The manual rework responsible Member is no longer assigned")
-    if row["run_id"] != latest_task_run_id(c, tenant, pid, tid):
+    if not row["run_id"] or row["run_id"] != latest_task_run_id(c, tenant, pid, tid):
         raise HTTPException(409, "Manual rework is tied to an earlier Workflow Run")
     if row["replacement_version_id"]:
         raise HTTPException(409, "Manual rework already has a replacement version")
@@ -108,19 +150,14 @@ def register_manual_rework_route(app, conn, actor, require_task_access, review_a
                     or source_event["actor_member_id"] != version["reviewed_by_member_id"]
                     or json.loads(source_event["payload"]).get("comment") != version["review_comment"]):
                 raise HTTPException(409, "The original rejection does not have a matching review record")
-            # Historical versions predate Run provenance in their audit payload.
-            # Anchor them to the durable server timestamps, never to a newer Run.
-            run_id = latest_task_run_id(c, tenant, pid, tid, version["created_at"])
-            review_run = latest_task_run_id(c, tenant, pid, tid, version["reviewed_at"])
             submission_event = c.execute("""SELECT payload FROM events WHERE tenant_id=? AND task_id=?
                 AND event_type='artifact.submitted' AND payload::jsonb->>'artifact_version_id'=?
                 ORDER BY created_at DESC,id DESC LIMIT 1""", (tenant, tid, version_id)).fetchone()
             submission_payload = json.loads(submission_event["payload"]) if submission_event else {}
             review_payload = json.loads(source_event["payload"])
-            if (not submission_event or not version["created_at"] or run_id != review_run
-                    or run_id != latest_task_run_id(c, tenant, pid, tid)
-                    or submission_payload.get("workflow_run_id", run_id) != run_id
-                    or review_payload.get("workflow_run_id", run_id) != run_id):
+            run_id = verified_source_run(_run_starts(c, tenant, pid, tid), submission_payload, review_payload,
+                                        version["created_at"], version["reviewed_at"])
+            if not submission_event or not run_id:
                 raise HTTPException(409, "The rejected version belongs to an earlier or unverified Workflow Run")
             rid, stamp = "mrw_" + uuid4().hex, now()
             c.execute("""INSERT INTO artifact_manual_reworks

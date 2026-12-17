@@ -15,7 +15,7 @@ def upgrade():
         tenant_id TEXT NOT NULL REFERENCES public.tenants(id),
         project_id TEXT NOT NULL REFERENCES public.projects(id),
         task_id TEXT NOT NULL REFERENCES public.tasks(id),
-        run_id TEXT REFERENCES public.workflow_runs(id),
+        run_id TEXT NOT NULL REFERENCES public.workflow_runs(id),
         source_version_id TEXT NOT NULL UNIQUE REFERENCES public.artifact_versions(id),
         source_review_event_id TEXT NOT NULL UNIQUE REFERENCES public.events(id),
         source_review_reason TEXT NOT NULL,
