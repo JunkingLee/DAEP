@@ -69,7 +69,10 @@ def test_artifact_rejection_confirms_exact_version_and_preserves_audit(daep_serv
 
             def open_artifacts():
                 page.get_by_label("切换当前项目").select_option(pid)
-                page.locator(".agenda-row").filter(has_text=title).click()
+                page.get_by_role("button", name="项目", exact=True).click()
+                page.get_by_role("button", name="工作与看板").click()
+                expect(page.get_by_role("heading", name="工作与任务看板")).to_be_visible()
+                page.get_by_role("heading", name=title, exact=True).click()
                 drawer = page.get_by_role("dialog", name=title)
                 drawer.get_by_role("button", name="交付物与质量", exact=False).click()
                 return drawer
