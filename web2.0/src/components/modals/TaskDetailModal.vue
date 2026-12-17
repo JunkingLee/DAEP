@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { evidenceTypeLabel, formatSlaDuration, formatTime, taskStatusMeta, workflowNodeTypeMeta } from '../../api';
 import ModalShell from '../ModalShell.vue';
 import StatusTag from '../StatusTag.vue';
@@ -81,6 +81,9 @@ type DetailTab = 'results' | 'overview' | 'artifacts' | 'workpackages' | 'regres
 const activeTab = ref<DetailTab>('overview');
 const loading = ref(false);
 const busy = ref(false);
+type ArtifactRejection = { taskId: string; id: string; number: string; uri: string; reason: string };
+const artifactRejection = ref<ArtifactRejection>();
+const artifactRejectReason = ref<HTMLTextAreaElement>();
 
 type TaskWorkflowContext = { kind: 'legacy'; project_id: string } | {
   kind: 'published'; project_id: string; run_id: string; run_status: string;
@@ -374,6 +377,7 @@ watch(
     workflowContext.value = undefined;
     targetWorkflowStage.value = '';
     reviewing.value = undefined;
+    artifactRejection.value = undefined;
     task.value = null;
     if (tid) {
       activeTab.value = appState.taskFocus;
@@ -516,15 +520,35 @@ async function submitArtifact() {
   }
 }
 
+function isPendingArtifactReview(version: Record<string, unknown>): boolean {
+  return !isProjectClosed.value && version.review_status === 'PENDING' && canReviewArtifact(version);
+}
+
+function prepareArtifactRejection(version: Record<string, unknown>) {
+  const taskId = appState.activeTaskId;
+  if (!taskId || busy.value || artifactRejection.value || !isPendingArtifactReview(version)) return;
+  artifactRejection.value = {
+    taskId, id: String(version.id), number: String(version.version_number),
+    uri: String(version.uri || ''), reason: '',
+  };
+  void nextTick(() => artifactRejectReason.value?.focus());
+}
+
 async function reviewArtifactVersion(vid: string, decision: 'APPROVE' | 'REJECT') {
   const tid = appState.activeTaskId;
-  if (!tid) return;
+  const version = artifactVersions.value.find(item => String(item.id) === vid);
+  if (!tid || busy.value || !version || !isPendingArtifactReview(version)) return;
+  const draft = artifactRejection.value;
+  const comment = decision === 'REJECT' ? draft?.reason.trim() : '质量检查通过';
+  if (!comment || (decision === 'REJECT' && (draft?.id !== vid || draft.taskId !== tid))
+      || (decision === 'APPROVE' && draft)) return;
   busy.value = true;
   try {
     await api(`/api/v1/artifact-versions/${vid}/review`, {
       method: 'POST',
-      body: JSON.stringify({ decision, comment: decision === 'APPROVE' ? '质量检查通过' : '需补充或修复交付物' }),
+      body: JSON.stringify({ decision, comment }),
     });
+    if (artifactRejection.value === draft) artifactRejection.value = undefined;
     await Promise.all([loadAll(tid), refreshCurrentProject()]);
     showToast(decision === 'APPROVE' ? '交付版本已核准' : '交付版本已驳回', 'success');
   } catch (err) {
@@ -1312,6 +1336,34 @@ function toggleDep(depId: string) {
         </section>
 
         <section class="border border-light-outline-variant rounded-lg overflow-hidden">
+          <form
+            v-if="artifactRejection"
+            aria-label="确认驳回交付版本"
+            class="p-4 border-b border-light-outline-variant space-y-3"
+            @submit.prevent="reviewArtifactVersion(artifactRejection.id, 'REJECT')"
+          >
+            <h3 class="text-[14px] font-semibold">确认驳回交付版本 v{{ artifactRejection.number }}</h3>
+            <p class="text-[12px] break-all">版本 ID：{{ artifactRejection.id }}</p>
+            <p v-if="artifactRejection.uri" class="text-[12px] break-all">交付物：{{ artifactRejection.uri }}</p>
+            <label class="block space-y-1 text-[13px]">
+              <span>驳回原因（必填）</span>
+              <textarea
+                ref="artifactRejectReason"
+                v-model="artifactRejection.reason"
+                required
+                maxlength="4000"
+                rows="3"
+                :disabled="busy"
+                class="block w-full rounded border border-light-outline-variant bg-light-surface-container-lowest p-2"
+              ></textarea>
+            </label>
+            <div class="flex gap-2">
+              <button type="button" :disabled="busy" class="h-8 px-3 rounded border border-light-outline-variant"
+                @click="artifactRejection = undefined">取消驳回</button>
+              <button type="submit" :disabled="busy || !artifactRejection.reason.trim() || isProjectClosed"
+                class="h-8 px-3 rounded bg-light-error-container text-on-error-container disabled:opacity-50">确认驳回</button>
+            </div>
+          </form>
           <div v-if="!artifactVersions.length" class="p-6 text-[13px] text-light-on-surface-variant">暂无交付物版本记录。</div>
           <table v-else class="w-full text-left border-collapse text-[13px]">
             <thead>
@@ -1321,7 +1373,7 @@ function toggleDep(depId: string) {
                 <th class="py-2.5 px-4 font-medium">Commit</th>
                 <th class="py-2.5 px-4 font-medium">提交来源</th>
                 <th class="py-2.5 px-4 font-medium">审核状态</th>
-                <th v-if="!isProjectClosed && artifactVersions.some(canReviewArtifact)" class="py-2.5 px-4 font-medium text-right">核准</th>
+                <th v-if="artifactVersions.some(isPendingArtifactReview)" class="py-2.5 px-4 font-medium text-right">核准</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-light-outline-variant">
@@ -1341,11 +1393,19 @@ function toggleDep(depId: string) {
                     :label="String(av.review_status)"
                     :tone="av.review_status === 'APPROVED' ? 'success' : av.review_status === 'REJECTED' ? 'error' : 'warning'"
                   />
+                  <p v-if="av.review_comment" class="mt-1 whitespace-pre-wrap break-words text-[12px]">
+                    {{ av.review_status === 'REJECTED' ? '驳回原因：' : '审核意见：' }}{{ av.review_comment }}
+                  </p>
+                  <p v-if="av.reviewer_name || av.reviewed_by_member_id || av.reviewed_at" class="mt-1 text-[12px] text-light-on-surface-variant">
+                    审核人：{{ av.reviewer_name || av.reviewed_by_member_id || '—' }} · 审核时间：{{ av.reviewed_at ? formatTime(String(av.reviewed_at)) : '—' }}
+                  </p>
                 </td>
-                <td v-if="!isProjectClosed && canReviewArtifact(av)" class="py-2.5 px-4 text-right space-x-1.5">
+                <td v-if="artifactVersions.some(isPendingArtifactReview)" class="py-2.5 px-4 text-right space-x-1.5">
+                  <template v-if="isPendingArtifactReview(av)">
                   <button
                     type="button"
                     class="h-7 px-2 rounded bg-success text-on-success text-[11px] font-medium"
+                    :disabled="busy || !!artifactRejection"
                     @click="reviewArtifactVersion(String(av.id), 'APPROVE')"
                   >
                     通过
@@ -1353,10 +1413,12 @@ function toggleDep(depId: string) {
                   <button
                     type="button"
                     class="h-7 px-2 rounded border border-light-outline-variant text-[11px] font-medium"
-                    @click="reviewArtifactVersion(String(av.id), 'REJECT')"
+                    :disabled="busy || !!artifactRejection"
+                    @click="prepareArtifactRejection(av)"
                   >
                     驳回
                   </button>
+                  </template>
                 </td>
               </tr>
             </tbody>
