@@ -1,5 +1,6 @@
 """A published workflow phase is independent of Agent task progress."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -92,7 +93,9 @@ def test_published_task_drawer_opens_original_run_without_skipping_step(daep_ser
                         value = result.structuredContent or json.loads(result.content[0].text)
                         assert value.get("result", value)["progress"] == 30
 
-            asyncio.run(report_progress())
+            # Keep the SDK event loop separate from Playwright's sync driver.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(lambda: asyncio.run(report_progress())).result(timeout=35)
             assert call("GET", f"/tasks/{task['id']}", pm)["progress"] == 30
             unchanged = call("GET", run_path + "/execution-center", pm)
             assert unchanged["workflow_run"]["current_stage_key"] == "READY"
