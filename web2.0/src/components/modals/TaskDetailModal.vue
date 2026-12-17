@@ -81,6 +81,9 @@ type DetailTab = 'results' | 'overview' | 'artifacts' | 'workpackages' | 'regres
 const activeTab = ref<DetailTab>('overview');
 const loading = ref(false);
 const busy = ref(false);
+type ArtifactRejection = { taskId: string; id: string; number: string; uri: string; reason: string };
+const artifactRejection = ref<ArtifactRejection>();
+const artifactRejectReason = ref<HTMLTextAreaElement>();
 
 type TaskWorkflowContext = { kind: 'legacy'; project_id: string } | {
   kind: 'published'; project_id: string; run_id: string; run_status: string;
@@ -516,10 +519,6 @@ async function submitArtifact() {
     busy.value = false;
   }
 }
-
-type ArtifactRejection = { taskId: string; id: string; number: string; uri: string; reason: string };
-const artifactRejection = ref<ArtifactRejection>();
-const artifactRejectReason = ref<HTMLTextAreaElement>();
 
 function isPendingArtifactReview(version: Record<string, unknown>): boolean {
   return !isProjectClosed.value && version.review_status === 'PENDING' && canReviewArtifact(version);
