@@ -462,4 +462,4 @@ jobs:
           psql "host=127.0.0.1 port=5432 user=postgres dbname=daep_browser_e2e" -v ON_ERROR_STOP=1 -c "CREATE ROLE daep_privileged_login NOLOGIN"
           python -c "import app.main; app.main.bootstrap()"
           alembic upgrade head
-          pytest -q tests/test_agent_management_e2e.py tests/test_task_collaboration_ui_e2e.py tests/test_agent_grant_workbench_e2e.py tests/test_requirement_data_e2e.py tests/test_workflow_publication_e2e.py tests/test_workflow_designer_save_e2e.py
+          pytest -q tests/test_agent_management_e2e.py tests/test_task_collaboration_ui_e2e.py tests/test_agent_grant_workbench_e2e.py tests/test_requirement_data_e2e.py tests/test_workflow_publication_e2e.py tests/test_workflow_designer_save_e2e.py tests/test_task_workflow_context_e2e.py

@@ -113,7 +113,34 @@ def register_task_crud_routes(
                 require_task_access(c,tid,a)
             r=c.execute('SELECT * FROM tasks WHERE id=?',(tid,)).fetchone()
             if not r: raise HTTPException(404,'Task not found')
-            d=dict(r); d['assignees']=[dict(x) for x in c.execute('SELECT m.id,m.name FROM assignments a JOIN members m ON m.id=a.member_id JOIN tasks t ON t.id=a.task_id JOIN requirements rq ON rq.id=t.requirement_id JOIN projects p ON p.id=rq.project_id WHERE a.task_id=? AND m.tenant_id=p.tenant_id',(tid,))]; d['dependencies']=[x['depends_on_task_id'] for x in c.execute('SELECT depends_on_task_id FROM dependencies WHERE task_id=?',(tid,))]; return d
+            d=dict(r); d['assignees']=[dict(x) for x in c.execute('SELECT m.id,m.name FROM assignments a JOIN members m ON m.id=a.member_id JOIN tasks t ON t.id=a.task_id JOIN requirements rq ON rq.id=t.requirement_id JOIN projects p ON p.id=rq.project_id WHERE a.task_id=? AND m.tenant_id=p.tenant_id',(tid,))]; d['dependencies']=[x['depends_on_task_id'] for x in c.execute('SELECT depends_on_task_id FROM dependencies WHERE task_id=?',(tid,))]
+            if a.get('actor_type') != 'AGENT':
+                project = c.execute("""SELECT p.id,p.tenant_id FROM requirements r
+                    JOIN projects p ON p.id=r.project_id WHERE r.id=?""",
+                    (d['requirement_id'],)).fetchone()
+                if project:
+                    run = c.execute("""SELECT id,status,current_stage_key,workflow_version_id,workflow_snapshot_json
+                        FROM workflow_runs WHERE tenant_id=? AND project_id=? AND task_id=?
+                        ORDER BY started_at DESC,id DESC LIMIT 1""",
+                        (project['tenant_id'],project['id'],tid)).fetchone()
+                    context = {'kind':'legacy','project_id':project['id']}
+                    if run and run['workflow_version_id']:
+                        stage_key = run['current_stage_key']
+                        stage_name = stage_key
+                        try:
+                            stages = json.loads(run['workflow_snapshot_json'])
+                            if isinstance(stages, list):
+                                stage = next((item for item in stages
+                                    if isinstance(item,dict) and item.get('key')==stage_key), {})
+                                if isinstance(stage.get('name'), str) and stage['name'].strip():
+                                    stage_name = stage['name']
+                        except (TypeError, ValueError):
+                            pass  # Keep the published context, not the legacy controls.
+                        context = {'kind':'published','project_id':project['id'],'run_id':run['id'],
+                            'run_status':run['status'],'workflow_version_id':run['workflow_version_id'],
+                            'current_stage_key':stage_key,'current_stage_name':stage_name}
+                    d['workflow_context'] = context
+            return d
     @app.get('/api/v1/tasks/{tid}')
     def get_task(tid:str,authorization:str=Header(None)): return task_detail(tid,authorization)
     @app.put('/api/v1/tasks/{tid}/dependencies')

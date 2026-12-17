@@ -36,7 +36,7 @@ interface AppState {
   me: UserProfile | null;
   activePage: NavPageId;
   searchQuery: string;
-  workflowExecutionTarget: {runId:string;executionId:string}|null;
+  workflowExecutionTarget: {runId:string;executionId?:string}|null;
   toast: { visible: boolean; message: string; tone: 'neutral' | 'error' | 'success' };
 
   projects: ProjectItem[];

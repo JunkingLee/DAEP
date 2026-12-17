@@ -1,0 +1,151 @@
+"""A published workflow phase is independent of Agent task progress."""
+import asyncio
+import json
+import os
+from pathlib import Path
+import sys
+import uuid
+
+import pytest
+
+if os.getenv("DAEP_RUN_BROWSER_E2E") != "1":
+    pytest.skip("set DAEP_RUN_BROWSER_E2E=1 for Workflow browser tests", allow_module_level=True)
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from playwright.sync_api import expect, sync_playwright
+from test_agent_management_e2e import ADMIN_PASSWORD, ADMIN_USERNAME, daep_server
+
+
+def test_published_task_drawer_opens_original_run_without_skipping_step(daep_server):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_page()
+            page.set_default_timeout(12000)
+            api_url = daep_server + "/api/v1"
+
+            def call(method, endpoint, token=None, body=None):
+                headers = {"Authorization": f"Bearer {token}"} if token else {}
+                response = page.request.fetch(api_url + endpoint, method=method, headers=headers, data=body)
+                assert response.ok, (endpoint, response.text())
+                return response.json()
+
+            admin = call("POST", "/auth/login", body={
+                "username": ADMIN_USERNAME, "password": ADMIN_PASSWORD,
+            })["access_token"]
+            suffix = uuid.uuid4().hex[:8]
+            pid = call("POST", "/projects", admin, {"name": f"Run context {suffix}"})["id"]
+            base = f"/projects/{pid}"
+            username, password = f"run-context-{suffix}", f"test-run-context-{suffix}"
+            member = call("POST", "/members", admin, {
+                "name": "Run context PM", "username": username, "password": password,
+            })
+            call("POST", base + "/members", admin, {"member_id": member["id"], "role": "manager"})
+            pm = call("POST", "/auth/login", body={"username": username, "password": password})["access_token"]
+            requirement = call("POST", "/requirements", admin, {"project_id": pid, "title": "Run context"})["id"]
+            title, legacy_title = f"Published task {suffix}", f"Legacy task {suffix}"
+            stages = [{"key": key, "name": label, "order": index + 1, "next_keys": next_keys,
+                       "node_config": {"node_type": "MANUAL", "actor_member_ids": [member["id"]]}}
+                      for index, (key, label, next_keys) in enumerate((
+                          ("READY", "Locked intake", ["IN_PROGRESS"]),
+                          ("IN_PROGRESS", "Locked execution", ["REVIEW"]),
+                          ("REVIEW", "Locked review", []),
+                      ))]
+            version = call("POST", base + "/workflow-versions", admin, {"stages": stages})
+            # A mutable project graph must not supply names or edges for this published Run.
+            call("PUT", base + "/workflow", admin, {"enabled": True, "stages": [
+                {**stage, "name": "Legacy " + stage["key"]} for stage in stages
+            ]})
+            task = call("POST", "/tasks", admin, {"requirement_id": requirement, "title": title,
+                "workflow_version_id": version["id"], "assignee_member_ids": [member["id"]]})
+            legacy = call("POST", "/tasks", admin, {"requirement_id": requirement, "title": legacy_title,
+                "assignee_member_ids": [member["id"]]})
+            assert call("GET", f"/tasks/{legacy['id']}", pm)["workflow_context"]["kind"] == "legacy"
+            run = next(run for run in call("GET", base + "/workflow-runs", pm)["items"]
+                       if run["task_id"] == task["id"])
+            run_path = base + f"/workflow-runs/{run['id']}"
+            before = call("GET", run_path + "/execution-center", pm)
+            assert before["workflow_run"]["current_stage_key"] == "READY"
+            assert [step["key"] if "key" in step else step["step_key"] for step in before["steps"]] == ["READY"]
+
+            agent = call("POST", "/agents", pm, {"name": f"Run context agent {suffix}"})
+            call("POST", f"/agents/{agent['agent']['id']}/projects", admin, {
+                "project_id": pid, "role": "member", "work_function": "developer",
+            })
+            grant = call("POST", f"/tasks/{task['id']}/agent-grants", pm, {"agent_id": agent["agent"]["id"],
+                "requested_scope": ["task.read", "task.progress.report"]})
+            call("POST", f"/agent-grants/{grant['id']}/accept", agent["token"])
+
+            async def report_progress():
+                root = Path(__file__).resolve().parents[1]
+                env = {**os.environ, "DAEP_API_URL": daep_server, "DAEP_AGENT_TOKEN": agent["token"]}
+                env.pop("DAEP_MEMBER_TOKEN", None)
+                params = StdioServerParameters(command=sys.executable, args=[str(root / "daep_mcp/server.py")], env=env)
+                async with stdio_client(params) as (reader, writer):
+                    async with ClientSession(reader, writer) as host:
+                        await host.initialize()
+                        result = await host.call_tool("report_task_progress", {
+                            "task_id": task["id"], "progress": 30, "note": "RUN_TAG: browser workflow context",
+                        })
+                        assert not result.isError, result
+                        value = result.structuredContent or json.loads(result.content[0].text)
+                        assert value.get("result", value)["progress"] == 30
+
+            asyncio.run(report_progress())
+            assert call("GET", f"/tasks/{task['id']}", pm)["progress"] == 30
+            unchanged = call("GET", run_path + "/execution-center", pm)
+            assert unchanged["workflow_run"]["current_stage_key"] == "READY"
+            assert unchanged["timeline"] == before["timeline"]
+            assert unchanged["steps"] == before["steps"]
+
+            page.add_init_script("localStorage.setItem('daep.web.access_token', " + json.dumps(pm) + ")")
+            page.goto(daep_server, wait_until="domcontentloaded")
+            page.get_by_label("切换当前项目").select_option(pid)
+            page.locator(".agenda-row").filter(has_text=legacy_title).click()
+            legacy_drawer = page.get_by_role("dialog", name=legacy_title)
+            expect(legacy_drawer.get_by_role("button", name="流转阶段", exact=True)).to_be_visible()
+            expect(legacy_drawer.get_by_role("option", name="[推荐下一步] Legacy IN_PROGRESS (IN_PROGRESS)", exact=True)).to_have_count(1)
+            legacy_drawer.get_by_role("button", name="关闭窗口").click()
+            expect(legacy_drawer).to_be_hidden()
+
+            # An older or partial response must not be guessed to be legacy.
+            legacy_url = api_url + f"/tasks/{legacy['id']}"
+            def omit_context(route):
+                response = route.fetch()
+                data = response.json()
+                del data["workflow_context"]
+                route.fulfill(response=response, json=data)
+
+            page.route(legacy_url, omit_context)
+            page.locator(".agenda-row").filter(has_text=legacy_title).click()
+            expect(legacy_drawer.get_by_text("暂无法确认此任务的工作流类型，阶段操作暂不可用。")).to_be_visible()
+            expect(legacy_drawer.get_by_role("button", name="流转阶段", exact=True)).to_have_count(0)
+            legacy_drawer.get_by_role("button", name="关闭窗口").click()
+            expect(legacy_drawer).to_be_hidden()
+            page.unroute(legacy_url, omit_context)
+
+            page.locator(".agenda-row").filter(has_text=title).click()
+            drawer = page.get_by_role("dialog", name=title)
+            box = drawer.get_by_role("region", name="发布版工作流运行")
+            expect(drawer.get_by_text("任务进度 30%", exact=True)).to_be_visible()
+            expect(box.get_by_text("当前运行阶段：Locked intake（READY）", exact=True)).to_be_visible()
+            expect(drawer.get_by_text("推荐下一步", exact=False)).to_have_count(0)
+            expect(drawer.get_by_role("button", name="流转阶段", exact=True)).to_have_count(0)
+            expect(drawer.get_by_role("button", name="审核通过 (DONE)", exact=True)).to_have_count(0)
+            with page.expect_response(lambda response: response.url == api_url + run_path + "/execution-center"
+                                      and response.request.method == "GET") as loaded:
+                box.get_by_role("button", name="前往此 Run 的执行中心").click()
+            assert loaded.value.ok, loaded.value.text()
+            assert loaded.value.json()["workflow_run"]["id"] == run["id"]
+            expect(drawer).to_be_hidden()
+            page.get_by_role("button", name="开始 Human Step", exact=True).click()
+            page.get_by_role("button", name="完成 Human Step", exact=True).click()
+            expect(page.get_by_role("button", name="开始 Human Step", exact=True)).to_be_visible()
+            progressed = call("GET", run_path + "/execution-center", pm)
+            assert progressed["workflow_run"]["current_stage_key"] == "IN_PROGRESS"
+            assert any(row["kind"] == "RUN_EVENT" and row["title"] == "STEP_ACTIVATED"
+                       for row in progressed["timeline"])
+            assert progressed["workflow_run"]["id"] == run["id"]
+        finally:
+            browser.close()

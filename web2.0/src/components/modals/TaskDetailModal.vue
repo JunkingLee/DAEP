@@ -6,6 +6,7 @@ import StatusTag from '../StatusTag.vue';
 import {
   api,
   appState,
+  canAccessPage,
   isManager,
   isProjectClosed,
   isReviewer,
@@ -81,7 +82,27 @@ const activeTab = ref<DetailTab>('overview');
 const loading = ref(false);
 const busy = ref(false);
 
+type TaskWorkflowContext = { kind: 'legacy'; project_id: string } | {
+  kind: 'published'; project_id: string; run_id: string; run_status: string;
+  workflow_version_id: string; current_stage_key: string; current_stage_name: string;
+};
 const task = ref<Record<string, unknown> | null>(null);
+const workflowContext = ref<TaskWorkflowContext>();
+const publishedRun = computed(() =>
+  workflowContext.value?.kind === 'published' && workflowContext.value.project_id === appState.selectedProjectId
+    ? workflowContext.value : undefined,
+);
+const legacyWorkflow = computed(() =>
+  workflowContext.value?.kind === 'legacy' && workflowContext.value.project_id === appState.selectedProjectId,
+);
+
+function openPublishedRun() {
+  const run = publishedRun.value;
+  if (!run || !canAccessPage('workflow-executions')) return;
+  appState.workflowExecutionTarget = { runId: run.run_id };
+  appState.activeTaskId = null;
+  navigateTo('workflow-executions');
+}
 const artifactVersions = ref<Array<Record<string, unknown>>>([]);
 const artifactQuality = ref<Record<string, unknown> | null>(null);
 const workPackages = ref<Array<Record<string, unknown>>>([]);
@@ -175,6 +196,7 @@ const collabGrantForm = reactive({
 });
 
 const currentWorkflowStage = computed(() => {
+  if (!legacyWorkflow.value) return null;
   const status = String(task.value?.status || '');
   return (appState.workflow?.stages || []).find((s) => s.key === status) || null;
 });
@@ -185,6 +207,7 @@ const reviewRejectTarget = computed(() => {
 });
 
 const availableStageOptions = computed(() => {
+  if (!legacyWorkflow.value) return [];
   const stages = [...(appState.workflow?.stages || [])].sort((a, b) => a.order - b.order);
   const status = String(task.value?.status || '');
   const cur = currentWorkflowStage.value;
@@ -305,12 +328,13 @@ function showPanel(tab: DetailTab) {
 async function loadAll(tid: string) {
   if (appState.activeTaskId !== tid) return;
   const seq = ++detailSeq;
+  workflowContext.value = undefined;
   loading.value = true;
   resultError.value = '';
   try {
     const [context,tData,avRes,wtRes,aaRes,waeRes] = await Promise.all([
       api<TaskWorkspace>(`/api/v1/tasks/${tid}/workspace`).catch(() => undefined),
-      api<Record<string, unknown>>(`/api/v1/tasks/${tid}`),
+      api<Record<string, unknown> & { workflow_context?: TaskWorkflowContext }>(`/api/v1/tasks/${tid}`),
       api<Rows>(`/api/v1/tasks/${tid}/artifact-versions`),
       api<Rows>(`/api/v1/tasks/${tid}/work-timeline`).catch(() => ({items:[]})),
       api<Rows>(`/api/v1/tasks/${tid}/agent-assignments`).catch(() => ({items:[]})),
@@ -324,6 +348,7 @@ async function loadAll(tid: string) {
     workspace.value = context;
     if (!context) resultError.value = '暂时无法读取交付记录';
     task.value = tData;
+    workflowContext.value = tData.workflow_context;
     progressForm.progress = Number(tData.progress ?? 0);
     selectedDeps.value = Array.isArray(tData.dependencies) ? tData.dependencies.map(String) : [];
     artifactVersions.value = avRes.items || [];
@@ -346,6 +371,8 @@ watch(
     detailSeq++;
     assignee.value = '';
     workspace.value = undefined;
+    workflowContext.value = undefined;
+    targetWorkflowStage.value = '';
     reviewing.value = undefined;
     task.value = null;
     if (tid) {
@@ -403,7 +430,7 @@ async function reportBlocked() {
 
 async function transitionStage() {
   const tid = appState.activeTaskId;
-  if (!tid || !targetWorkflowStage.value) return;
+  if (!tid || !legacyWorkflow.value || !targetWorkflowStage.value) return;
   busy.value = true;
   try {
     await api(`/api/v1/tasks/${tid}/workflow-transition`, {
@@ -422,7 +449,7 @@ async function transitionStage() {
 
 async function reviewTask(decision: 'APPROVE' | 'REJECT') {
   const tid = appState.activeTaskId;
-  if (!tid) return;
+  if (!tid || !legacyWorkflow.value) return;
   busy.value = true;
   try {
     await api(`/api/v1/tasks/${tid}/review`, {
@@ -779,12 +806,12 @@ function toggleDep(depId: string) {
       <div class="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant">
         <div class="flex flex-wrap items-center gap-2.5">
           <StatusTag
-            :label="taskStatusMeta(String(task.status), appState.workflow?.stages).label"
-            :tone="taskStatusMeta(String(task.status), appState.workflow?.stages).tone"
-            :icon="taskStatusMeta(String(task.status), appState.workflow?.stages).icon"
+            :label="taskStatusMeta(String(task.status), legacyWorkflow ? appState.workflow?.stages : undefined).label"
+            :tone="taskStatusMeta(String(task.status), legacyWorkflow ? appState.workflow?.stages : undefined).tone"
+            :icon="taskStatusMeta(String(task.status), legacyWorkflow ? appState.workflow?.stages : undefined).icon"
           />
           <span class="text-[13px] font-mono tabular-nums font-semibold text-light-on-surface">
-            进度 {{ task.progress }}%
+            {{ legacyWorkflow ? '进度' : '任务进度' }} {{ task.progress }}%
           </span>
           <span v-if="Array.isArray(task.assignees) && task.assignees.length" class="text-[12px] text-light-on-surface-variant">
             负责人: {{ (task.assignees as Array<{ name: string }>).map((a) => a.name).join('、') }}
@@ -1014,8 +1041,27 @@ function toggleDep(depId: string) {
             </div>
           </section></details>
 
-          <!-- Review & Workflow Transition -->
-          <section class="p-4 rounded-lg border border-light-outline-variant space-y-3">
+          <!-- Published Run stages and Task lifecycle are distinct. -->
+          <section v-if="publishedRun" aria-label="发布版工作流运行" class="p-4 rounded-lg border border-light-outline-variant space-y-2">
+            <h3 class="text-[14px] font-semibold text-light-on-surface">发布版工作流运行</h3>
+            <p>当前运行阶段：{{ publishedRun.current_stage_name }}（{{ publishedRun.current_stage_key }}）</p>
+            <p class="text-[12px] text-light-on-surface-variant">
+              Run {{ publishedRun.run_id }} · {{ publishedRun.run_status }}
+            </p>
+            <p class="text-[12px] text-light-on-surface-variant">任务进度独立记录。请在该运行的执行中心办理步骤、门禁或任务交付。</p>
+            <button
+              v-if="canAccessPage('workflow-executions')"
+              type="button"
+              class="h-8 px-3 rounded border border-light-outline-variant text-[12px] font-medium"
+              @click="openPublishedRun"
+            >前往此 Run 的执行中心</button>
+          </section>
+          <section v-else-if="!legacyWorkflow" role="status" class="p-4 rounded-lg border border-light-outline-variant text-[12px]">
+            {{ loading ? '正在加载工作流运行信息…' : '暂无法确认此任务的工作流类型，阶段操作暂不可用。' }}
+            <button v-if="!loading" type="button" class="text-light-primary" @click="loadAll(String(task.id))">重新加载</button>
+          </section>
+          <!-- Legacy workflow transition and review. -->
+          <section v-else class="p-4 rounded-lg border border-light-outline-variant space-y-3">
             <div class="flex items-center justify-between gap-2">
               <h3 class="text-[14px] font-semibold text-light-on-surface">阶段流转与审核</h3>
               <span v-if="currentWorkflowStage" class="text-[11px] font-mono text-light-on-surface-variant">

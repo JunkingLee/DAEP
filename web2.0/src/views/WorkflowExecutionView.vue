@@ -588,7 +588,7 @@ async function load(){
     leaseRecoveries.value=recovery.items||[];runs.value=l.items||[];runsTotal.value=l.total||0;runsHasMore.value=l.has_more||false;
     interventions.value=q.items||[];interventionsTotal.value=q.total||0;interventionAssignees.value=assignees.items||[];slaMetrics.value=metrics;feedbackItems.value=feedback.items||[];workerInstances.value=workers.items||[];workerMetrics.value=workerPerf;workflowObservability.value=workflowObs;workflowQuality.value=workflowQualityData;
     if(selected.value&&!runs.value.some(x=>x.id===selected.value?.id)){selected.value=null;selectedExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;}
-    if (!executionCenterLoading.value && !selected.value && runs.value.length && workspace.value === 'runs') void openRun(runs.value[0]);
+    if (!appState.workflowExecutionTarget && !executionCenterLoading.value && !selected.value && runs.value.length && workspace.value === 'runs') void openRun(runs.value[0]);
   }catch(e){error.value=e instanceof Error?e.message:'加载 Workflow 执行数据失败';}
   finally{if(sequence===listRequest) loading.value=false;}
 }
@@ -1293,19 +1293,21 @@ async function loadMoreExecutionEvents(executionId:string){
 watch([projectId,statusFilter,stageFilter,runSearch,interventionCategoryFilter],()=>{requestIndex++;restartReason.value='';restartIdempotencyKey.value='';selected.value=null;executionCenter.value=null;executionCenterLoading.value=false;sdlcTrace.value=null;sdlcTraceLoading.value=false;selectedExecutions.value=[];taskHistoryExecutions.value=[];selectedRunAuditEvents.value=[];selectedRunAuditMeta.value={total:0,has_more:false,offset:0};loadingMoreRunAudit.value=false;executionEvents.value={};executionEventMeta.value={};loadingExecutionEvents.value={};orchestrationDecision.value=null;terminationReason.value='';void load();});
 let viewReady=false;
 let consumingExecutionTarget=false;
-async function consumeExecutionTarget(target:{runId:string;executionId:string}|null){
+async function consumeExecutionTarget(target:{runId:string;executionId?:string}|null){
   if(!target||consumingExecutionTarget)return;
   consumingExecutionTarget=true;
   try{
     await openQueueRun(target.runId);
-    await nextTick();
-    const exists=selectedExecutions.value.some(item=>item.id===target.executionId)||taskHistoryExecutions.value.some(item=>item.id===target.executionId);
-    if(exists){
-      highlightedExecutionId.value=target.executionId;
+    if (target.executionId && selected.value?.id === target.runId) {
       await nextTick();
-      document.getElementById('workflow-execution-'+target.executionId)?.scrollIntoView({behavior:'smooth',block:'center'});
-    }else{
-      showToast('已打开对应 Workflow Run，但未找到目标 Execution；请检查执行记录是否已归档或被过滤。','error');
+      const exists=selectedExecutions.value.some(item=>item.id===target.executionId)||taskHistoryExecutions.value.some(item=>item.id===target.executionId);
+      if(exists){
+        highlightedExecutionId.value=target.executionId;
+        await nextTick();
+        document.getElementById('workflow-execution-'+target.executionId)?.scrollIntoView({behavior:'smooth',block:'center'});
+      }else{
+        showToast('已打开对应 Workflow Run，但未找到目标 Execution；请检查执行记录是否已归档或被过滤。','error');
+      }
     }
     if(appState.workflowExecutionTarget===target)appState.workflowExecutionTarget=null;
   }finally{
