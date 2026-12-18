@@ -1566,6 +1566,10 @@ async function removeProjectMember(mid: string) {
       <!-- Submit Role Change Request -->
       <section v-if="!isProjectClosed" class="p-4 rounded-lg border border-light-outline-variant space-y-3">
         <h3 class="text-[14px] font-semibold">发起角色变更审批申请</h3>
+        <p class="text-[13px] text-light-on-surface-variant">
+          申请人不能批准或拒绝自己的申请。提交前，请确认有其他项目 Owner 或平台管理员可审批。
+          如果你是唯一的 Owner，请联系非申请人的平台管理员。
+        </p>
         <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
           <select v-model="roleReqForm.member_id" class="h-9 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px]">
             <option value="">选择成员…</option>
