@@ -1,5 +1,6 @@
 from app.core.database.connection import conn
 from tests.api_support import ADMIN, client, setup_project_task
+from tests.technical_acceptance_support import scope_technical_task, technical_approve, technical_proof
 
 
 def test_project_requirement_task_message_flow():
@@ -383,12 +384,15 @@ def test_rc26_full_role_delivery_to_project_closure_e2e():
         json={'target_stage':'REVIEW'})
     assert blocked.status_code in (403,409),blocked.text
 
+    scope = scope_technical_task(tid, headers=manager_h)
     evidence=client.post(f'/api/v1/tasks/{tid}/artifacts',headers=tester_h,json={
         'artifact_type':'test_report','uri':'https://example.invalid/full-e2e-report',
+        'technical_acceptance':technical_proof(scope),
         'commit_sha':'full-e2e-test','metadata':{'test_summary':{'total':12,'passed':12,'failed':0}}})
     assert evidence.status_code==200,evidence.text
     assert client.post(f'/api/v1/tasks/{tid}/workflow-transition',headers=tester_h,
         json={'target_stage':'REVIEW'}).status_code==200
+    technical_approve(evidence.json()['artifact_version_id'], scope, headers=reviewer_h)
     approved=client.post(f'/api/v1/tasks/{tid}/review',headers=reviewer_h,json={
         'decision':'APPROVE','comment':'Test evidence verified'})
     assert approved.status_code==200,approved.text
@@ -451,6 +455,14 @@ def test_rc26_stage8_two_member_agent_delivery_to_requirement_acceptance_e2e():
     assert api_package.status_code==200 and test_package.status_code==200
     api_child=api_package.json()['task_id']
     test_child=test_package.json()['task_id']
+    parent_scope = scope_technical_task(parent_id, headers=owner_h)
+    for child in (api_child, test_child):
+        child_scope = client.get(f'/api/v1/tasks/{child}', headers=owner_h).json()['technical_acceptance']
+        assert child_scope['work_package'] and child_scope['state'] == 'UNSCOPED_REQUIRED'
+        unsupported = client.put(f'/api/v1/tasks/{child}/technical-acceptance-scope', headers=owner_h, json={
+            'baseline_sha256': child_scope['baseline_sha256'], 'criterion_ids': ['AC-01'], 'reason': 'No independent Run'})
+        assert unsupported.status_code == 409, unsupported.text
+        assert scope_technical_task(child, headers=owner_h, ids=[], reason='Supports the parent bundle')['state'] == 'NOT_APPLICABLE'
 
     # A message sent between independently authenticated local-Agent members is
     # durably visible to the recipient and can be acknowledged idempotently.
@@ -496,6 +508,7 @@ def test_rc26_stage8_two_member_agent_delivery_to_requirement_acceptance_e2e():
 
     parent_artifact=client.post(f'/api/v1/tasks/{parent_id}/artifacts',headers=owner_h,json={
         'artifact_type':'delivery_bundle','uri':'https://example.invalid/checkout-delivery',
+        'technical_acceptance':technical_proof(parent_scope),
         'commit_sha':'delivery-e2e-commit','metadata':{'child_artifacts':2}})
     assert parent_artifact.status_code==200,parent_artifact.text
     # The parent timeline must include coordination messages and its own final bundle,
@@ -507,8 +520,12 @@ def test_rc26_stage8_two_member_agent_delivery_to_requirement_acceptance_e2e():
                for item in timeline_items)
     assert any(item.get('kind')=='artifact' and item.get('artifact',{}).get('commit_sha')=='delivery-e2e-commit'
                for item in timeline_items)
+    premature_close=client.post(f'/api/v1/tasks/{parent_id}/review',headers=owner_h,json={
+        'decision':'APPROVE','comment':'Child DONE does not confirm the parent bundle'})
+    assert premature_close.status_code==409,premature_close.text
+    technical_approve(parent_artifact.json()['artifact_version_id'], parent_scope, headers=owner_h)
     closed=client.post(f'/api/v1/tasks/{parent_id}/review',headers=owner_h,json={
-        'decision':'APPROVE','comment':'Both member deliveries accepted'})
+        'decision':'APPROVE','comment':'Both member deliveries and parent technical evidence accepted'})
     assert closed.status_code==200 and closed.json()['status']=='DONE',closed.text
 
     report=client.get(f"/api/v1/requirements/{requirement.json()['id']}/acceptance-report",

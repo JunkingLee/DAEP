@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 from app.core.database.connection import conn
 from tests.api_support import ADMIN, client, setup_project_task, bind_agent_to_task_project
+from tests.technical_acceptance_support import scope_technical_task, technical_approve, technical_proof
 
 
 def test_agent_lifecycle_unbind_rebind_and_audit_attribution_rc9():
@@ -113,9 +114,10 @@ def test_agent_lifecycle_unbind_rebind_and_audit_attribution_rc9():
     assert new_assignment_id!=assignment_id
     accepted_legacy=client.post(f'/api/v1/agent-assignments/{new_assignment_id}/accept',headers=agent_h)
     assert accepted_legacy.status_code==200 and accepted_legacy.json()['status']=='ACCEPTED'
+    scope = scope_technical_task(tid_a)
     delivered=client.post(f'/api/v1/tasks/{tid_a}/artifacts',headers=agent_h,json={
         'artifact_type':'git_commit','uri':'https://example.invalid/rc9-agent-final',
-        'commit_sha':'a9e0002','metadata':{'acceptance_criterion':0}})
+        'commit_sha':'a9e0002','metadata':{'acceptance_criterion':0},'technical_acceptance':technical_proof(scope)})
     assert delivered.status_code==200,delivered.text
 
     # Agent progress can report implementation state but cannot request human review.
@@ -128,6 +130,7 @@ def test_agent_lifecycle_unbind_rebind_and_audit_attribution_rc9():
     agent_approval=client.post(f'/api/v1/tasks/{tid_a}/review',headers=agent_h,json={
         'decision':'APPROVE'})
     assert agent_approval.status_code==403,agent_approval.text
+    technical_approve(delivered.json()['artifact_version_id'], scope)
     human_review=client.post(f'/api/v1/tasks/{tid_a}/review',headers=ADMIN,json={
         'decision':'APPROVE','comment':'Reviewed Agent delivery evidence'})
     assert human_review.status_code==200 and human_review.json()['status']=='DONE'

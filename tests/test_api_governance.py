@@ -2,6 +2,7 @@ import json
 from app.core.database.connection import conn
 from app.core.time import now
 from tests.api_support import ADMIN, client, setup_project_task
+from tests.technical_acceptance_support import scope_technical_task, technical_approve, technical_proof
 
 
 def test_rc26_stage19_project_governance_includes_message_reliability_and_review_closure():
@@ -364,13 +365,19 @@ def test_rc32_workflow_gate_review_role_matrix_is_enforced_end_to_end():
 
     # A gate requiring evidence remains closed until the designated execution
     # role submits evidence; the project reviewer then owns the approval step.
+    scope = scope_technical_task(tid, headers=manager_h)
     evidence=client.post(f'/api/v1/tasks/{tid}/artifacts',headers=tester_h,json={
         'artifact_type':'test_report','uri':'https://example.invalid/rc32-report',
+        'technical_acceptance':technical_proof(scope),
         'commit_sha':'rc32-test','metadata':{'test_summary':{'total':8,'passed':8,'failed':0}}})
     assert evidence.status_code==200,evidence.text
     moved=client.post(f'/api/v1/tasks/{tid}/workflow-transition',headers=tester_h,
                       json={'target_stage':'REVIEW'})
     assert moved.status_code==200,moved.text
+    no_technical_record=client.post(f'/api/v1/tasks/{tid}/workflow-transition',headers=ADMIN,
+        json={'target_stage':'DONE'})
+    assert no_technical_record.status_code==409 and 'technical scope' in no_technical_record.text, no_technical_record.text
+    technical_approve(evidence.json()['artifact_version_id'], scope, headers=reviewer_h)
     approved=client.post(f'/api/v1/tasks/{tid}/review',headers=reviewer_h,json={
         'decision':'APPROVE','comment':'RC32 evidence verified'})
     assert approved.status_code==200,approved.text

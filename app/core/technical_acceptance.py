@@ -8,8 +8,8 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 SCOPE_EVENT = "task.technical_acceptance.scoped"
-REQUIRED_EVENT = "task.technical_acceptance.required"
 DIGEST = r"^[0-9a-f]{64}$"
+CRITERION_ID = r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
 
 
 class StrictInput(BaseModel):
@@ -35,7 +35,7 @@ class TechnicalEvidence(StrictInput):
 
 
 class TechnicalCheck(StrictInput):
-    criterion_id: str = Field(pattern=r"^AC-[0-9]+$", max_length=12)
+    criterion_id: str = Field(pattern=CRITERION_ID)
     outcome: Literal["PASS", "FAIL", "NOT_RUN"]
     note: str = Field(min_length=1, max_length=1000)
     evidence: list[TechnicalEvidence] = Field(default_factory=list, max_length=4)
@@ -69,31 +69,60 @@ def criteria_from_requirement(raw):
             for i, item in enumerate(rows) if isinstance(item, str) and item.strip()]
 
 
-def mark_technical_scope_required(c, event, actor_id, task_id, requirement):
-    if criteria_from_requirement(requirement["acceptance_criteria"]):
-        event(c, REQUIRED_EVENT, actor_id, task_id, {"requirement_id": requirement["id"]})
+def current_technical_baseline(c, origin):
+    """Read the sole authoritative current source; don't copy the QA snapshot.
+
+    Standalone develop works without the pilot migration. In a combined build,
+    an opted-in requirement must use the versioned baseline, not stale text.
+    """
+    current = None
+    if c.execute("SELECT to_regclass('public.acceptance_baselines') AS name").fetchone()["name"]:
+        current = c.execute("""SELECT id,generation,manifest FROM acceptance_baselines
+            WHERE tenant_id=? AND project_id=? AND requirement_id=? ORDER BY generation DESC LIMIT 1""",
+            (origin["tenant_id"], origin["project_id"], origin["requirement_id"])).fetchone()
+    if current:
+        manifest = current["manifest"]
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("criteria"), list) or not manifest["criteria"]:
+            raise HTTPException(409, "The current versioned acceptance baseline is invalid")
+        source = {"kind": "VERSIONED", "id": current["id"], "generation": current["generation"],
+                  **{key: manifest[key] for key in ("repository", "commit_sha", "path", "blob_sha256")}}
+        criteria = manifest["criteria"]
+    else:
+        source = {"kind": "REQUIREMENT_TEXT"}
+        criteria = criteria_from_requirement(origin["acceptance_criteria"])
+    return source, criteria, content_digest(
+        {"requirement_id": origin["requirement_id"], "source": source, "criteria": criteria}
+    )
+
+
+def new_task_requires_scope(c, origin, task_id):
+    return c.execute("""SELECT 1 FROM events WHERE tenant_id=?
+        AND payload::jsonb->>'technical_acceptance_scope_version'='1'
+        AND ((event_type='task.created' AND task_id=?)
+          OR (event_type='task.work_package.created' AND task_id=(
+                SELECT parent_task_id FROM task_work_packages WHERE child_task_id=? AND tenant_id=?
+              ) AND payload::jsonb->>'child_task_id'=?)) LIMIT 1""",
+        (origin["tenant_id"], task_id, task_id, origin["tenant_id"], task_id)).fetchone() is not None
 
 
 def task_technical_scope(c, task_id):
     origin = c.execute("""SELECT r.id AS requirement_id,r.status AS requirement_status,
-        r.acceptance_criteria,p.tenant_id,p.id AS project_id,t.status AS task_status
+        r.acceptance_criteria,p.tenant_id,p.id AS project_id,t.status AS task_status,
+        EXISTS(SELECT 1 FROM task_work_packages w WHERE w.child_task_id=t.id AND w.tenant_id=p.tenant_id
+               AND w.project_id=p.id) AS work_package
         FROM tasks t JOIN requirements r ON r.id=t.requirement_id
         JOIN projects p ON p.id=r.project_id WHERE t.id=?""", (task_id,)).fetchone()
     if not origin:
         return None
-    criteria = criteria_from_requirement(origin["acceptance_criteria"])
-    baseline = content_digest({"requirement_id": origin["requirement_id"], "criteria": criteria})
+    baseline_source, criteria, baseline = current_technical_baseline(c, origin)
     selected = c.execute("""SELECT payload FROM events WHERE tenant_id=? AND task_id=? AND event_type=?
         ORDER BY (payload::jsonb->>'generation')::integer DESC LIMIT 1""",
         (origin["tenant_id"], task_id, SCOPE_EVENT)).fetchone()
     scope = json.loads(selected["payload"]) if selected else None
-    required = scope or c.execute("""SELECT 1 FROM events WHERE tenant_id=? AND task_id=? AND event_type=?
-        LIMIT 1""", (origin["tenant_id"], task_id, REQUIRED_EVENT)).fetchone()
-    run = c.execute("""SELECT wr.id,wr.workflow_version_id,wr.workflow_snapshot_sha256 FROM workflow_runs wr
-        WHERE wr.tenant_id=? AND wr.project_id=? AND (wr.task_id=? OR wr.task_id=(
-            SELECT parent_task_id FROM task_work_packages WHERE child_task_id=? AND tenant_id=? AND project_id=?
-        )) ORDER BY (wr.task_id=?) DESC,wr.started_at DESC,wr.id DESC LIMIT 1""",
-        (origin["tenant_id"], origin["project_id"], task_id, task_id, origin["tenant_id"], origin["project_id"], task_id)).fetchone()
+    required = scope or baseline_source["kind"] == "VERSIONED" or new_task_requires_scope(c, origin, task_id)
+    run = c.execute("""SELECT id,workflow_version_id,workflow_snapshot_sha256 FROM workflow_runs
+        WHERE tenant_id=? AND project_id=? AND task_id=? ORDER BY started_at DESC,id DESC LIMIT 1""",
+        (origin["tenant_id"], origin["project_id"], task_id)).fetchone()
     if scope and scope["baseline_sha256"] != baseline:
         state = "STALE"
     elif not criteria:
@@ -104,7 +133,7 @@ def task_technical_scope(c, task_id):
         state = "SCOPED" if scope["criterion_ids"] else "NOT_APPLICABLE"
     selected_ids = set(scope["criterion_ids"]) if scope and state == "SCOPED" else set()
     return {
-        "state": state, "task_id": task_id, "requirement_id": origin["requirement_id"], "baseline_sha256": baseline,
+        "state": state, "task_id": task_id, "work_package": origin["work_package"], "requirement_id": origin["requirement_id"], "baseline_sha256": baseline, "baseline_source": baseline_source,
         "scope_sha256": scope["scope_sha256"] if scope and state in ("SCOPED", "NOT_APPLICABLE") else None,
         "generation": scope["generation"] if scope else 0, "reason": scope["reason"] if scope else "",
         "criteria": [{**row, "applicable": row["id"] in selected_ids} for row in criteria],
@@ -129,6 +158,8 @@ def configure_technical_scope(c, task_id, scope, body, actor_id, event):
     if not scope["criteria"]:
         raise HTTPException(409, "Requirement has no acceptance criteria")
     selected = set(body.criterion_ids)
+    if selected and scope["work_package"]:
+        raise HTTPException(409, "A Work Package is supporting work; assign these criteria to an independent Task and Run")
     criteria = [row["id"] for row in scope["criteria"] if row["id"] in selected]
     if len(criteria) != len(selected):
         raise HTTPException(422, "Scope refers to an unknown requirement criterion")
@@ -136,7 +167,8 @@ def configure_technical_scope(c, task_id, scope, body, actor_id, event):
     if scope["state"] in ("SCOPED", "NOT_APPLICABLE") and criteria == previous and body.reason == scope["reason"]:
         return public_technical_scope(scope)
     payload = {"requirement_id": scope["requirement_id"], "baseline_sha256": scope["baseline_sha256"],
-               "criterion_ids": criteria, "reason": body.reason, "generation": scope["generation"] + 1}
+               "baseline_source": scope["baseline_source"], "criterion_ids": criteria,
+               "reason": body.reason, "generation": scope["generation"] + 1}
     payload["scope_sha256"] = content_digest({"task_id": task_id, **payload})
     event(c, SCOPE_EVENT, actor_id, task_id, payload, tenant_override=scope["tenant_id"])
     return public_technical_scope(task_technical_scope(c, task_id))
@@ -155,7 +187,7 @@ def submission_manifest(scope, body, artifact_version_id):
         raise HTTPException(422, "Technical evidence exceeds the maximum encoded size")
     return {
         **body_json, "requirement_id": scope["requirement_id"], "artifact_version_id": artifact_version_id,
-        "baseline_sha256": scope["baseline_sha256"], "run_id": scope["run_id"],
+        "baseline_sha256": scope["baseline_sha256"], "baseline_source": scope["baseline_source"], "run_id": scope["run_id"],
         "workflow_version_id": scope["workflow_version_id"], "workflow_sha256": scope["workflow_sha256"],
     }
 
@@ -169,6 +201,8 @@ def review_blockers(scope, manifest, version_id):
         return ["BASELINE_CHANGED"]
     if scope["state"] != "SCOPED":
         return []
+    if scope["work_package"]:
+        return ["TECHNICAL_WORK_PACKAGE_SCOPE_UNSUPPORTED"]
     if not scope["run_id"]:
         return ["TECHNICAL_RUN_MISSING"]
     if not manifest:

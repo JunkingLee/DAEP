@@ -5,7 +5,7 @@ import uuid
 from fastapi import Header, HTTPException
 from app.core.schemas import RequirementIn, TaskIn, TaskDependenciesIn
 from app.core.technical_acceptance import (
-    ScopeIn, configure_technical_scope, mark_technical_scope_required,
+    ScopeIn, configure_technical_scope,
     public_technical_scope, task_technical_scope,
 )
 
@@ -95,8 +95,7 @@ def register_task_crud_routes(
                 c.execute('INSERT INTO assignments VALUES(?,?)',(tid,mid))
                 c.execute("INSERT INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,'other',?) ON CONFLICT(project_id,member_id) DO NOTHING",(req['project_id'],mid,'member',now()))
             for dep in b.dependencies: c.execute('INSERT INTO dependencies VALUES(?,?)',(tid,dep))
-            event(c,'task.created',a['id'],tid,{'title':b.title})
-            mark_technical_scope_required(c,event,a['id'],tid,req)
+            event(c,'task.created',a['id'],tid,{'title':b.title,'technical_acceptance_scope_version':1})
             from app.workflow.stores.runs import start_workflow_run
             project_row=c.execute('SELECT tenant_id FROM projects WHERE id=?',(req['project_id'],)).fetchone()
             if b.workflow_version_id:

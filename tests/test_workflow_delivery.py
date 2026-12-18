@@ -1,5 +1,6 @@
 """Published Run completion and human Task delivery are distinct."""
 from tests.api_support import ADMIN, bind_agent_to_task_project, client, setup_project_task
+from tests.technical_acceptance_support import scope_technical_task, technical_approve, technical_proof
 
 
 def test_published_manual_terminal_delivery_requires_evidence_and_finalizes_once():
@@ -58,14 +59,15 @@ def test_published_manual_terminal_delivery_requires_evidence_and_finalizes_once
     call("POST", path + "/finalize-delivery", worker, {}, 403)
     call("POST", path + "/finalize-delivery", reviewer_h, {}, 409)
 
+    scope = scope_technical_task(tid)
     evidence = call("POST", task_path + "/artifacts", agent_h, {
         "artifact_type": "test_report", "uri": "https://example.invalid/published-delivery-report",
         "metadata": {"test_summary": {"total": 2, "passed": 2, "failed": 0}},
+        "technical_acceptance": technical_proof(scope),
     })
     assert call("GET", "/api/v1/agents/me/grants", agent_h)["items"]
     call("POST", path + "/finalize-delivery", reviewer_h, {}, 409)
-    call("POST", f"/api/v1/artifact-versions/{evidence['artifact_version_id']}/review", reviewer_h,
-         {"decision": "APPROVE", "comment": "Delivery report verified"})
+    technical_approve(evidence['artifact_version_id'], scope, headers=reviewer_h)
     # Changing the Task via a project-default transition must not create a second Run.
     call("POST", task_path + "/workflow-transition", ADMIN, {"target_stage": "REVIEW"}, 409)
     assert call("GET", task_path)["status"] == "IN_PROGRESS"
@@ -91,3 +93,75 @@ def test_published_manual_terminal_delivery_requires_evidence_and_finalizes_once
     accepted = call("POST", req_path + "/acceptance", reviewer_h,
                     {"decision": "APPROVE", "verified_criteria": [0]})
     assert accepted["status"] == "ACCEPTED"
+
+
+def test_corrective_restart_keeps_approved_history_but_requires_a_new_run_bound_artifact():
+    def call(method, path, body=None, status=200):
+        response = client.request(method, "/api/v1" + path, headers=ADMIN, json=body)
+        assert response.status_code == status, (path, response.text)
+        return response.json()
+
+    pid = call("POST", "/projects", {"name": "Corrective technical rerun"})["id"]
+    base = f"/projects/{pid}"
+    requirement = call("POST", "/requirements", {"project_id": pid, "title": "Original product baseline",
+                                                  "acceptance_criteria": ["Match request and response"]})
+    owned = {"node_type": "MANUAL", "actor_member_ids": ["member-admin"]}
+    version = call("POST", base + "/workflow-versions", {"stages": [
+        {"key": "READY", "name": "Check delivery", "order": 1, "next_keys": ["DONE"], "node_config": owned},
+        {"key": "DONE", "name": "End Run", "order": 2, "node_config": owned},
+    ]})
+    task = call("POST", "/tasks", {"requirement_id": requirement["id"], "title": "Deliver unchanged baseline",
+                                 "workflow_version_id": version["id"]})
+    tid = task["id"]
+    task_path = f"/tasks/{tid}"
+    scope = scope_technical_task(tid)
+    old_run = scope["run_id"]
+    assert old_run
+
+    def complete_run(run_id):
+        target = base + f"/workflow-runs/{run_id}"
+        for _ in range(2):
+            state = call("GET", target + "/execution-center")["workflow_run"]
+            step = state["current_step_instance_id"]
+            human = call("POST", target + f"/steps/{step}/human-execution",
+                         {"actor_member_id": "member-admin", "idempotency_key": step})["human_execution"]
+            call("POST", target + f"/human-executions/{human['id']}/complete")
+        assert call("GET", target + "/execution-center")["workflow_run"]["status"] == "COMPLETED"
+        return target
+
+    def submit(label):
+        artifact = call("POST", task_path + "/artifacts", {
+            "artifact_type": "test_report", "uri": "https://example.invalid/" + label,
+            "metadata": {"test_summary": {"total": 1, "passed": 1, "failed": 0}},
+            "technical_acceptance": technical_proof(scope),
+        })
+        return artifact["artifact_version_id"]
+
+    first = submit("A2-before-correction")
+    technical_approve(first, scope)
+    original_path = complete_run(old_run)
+    assert call("POST", original_path + "/finalize-delivery", {"comment": "First delivery"})["status"] == "DONE"
+
+    restarted = call("POST", original_path + "/restart", {
+        "reason": f"QA reported original criterion gap for historical artifact {first}",
+        "idempotency_key": "gap129-corrective-restart",
+    })
+    new_run = restarted["id"]
+    assert new_run != old_run and restarted["parent_run_id"] == old_run
+    current = call("GET", task_path)
+    assert current["requirement_id"] == requirement["id"] and current["technical_acceptance"]["run_id"] == new_run
+    held = call("GET", task_path + "/artifact-versions")["items"][0]
+    assert held["id"] == first and held["review_status"] == "APPROVED"
+    assert held["technical_acceptance"]["run_id"] == old_run
+    assert held["technical_acceptance_blockers"] == ["TECHNICAL_EVIDENCE_STALE"]
+    corrected_path = complete_run(new_run)
+    call("POST", corrected_path + "/finalize-delivery", {"comment": "Cannot reuse historical A2"}, 409)
+    new_artifact = submit("A3-after-correction")
+    confirmed = technical_approve(new_artifact, scope)
+    assert confirmed["technical_acceptance"]["run_id"] == new_run
+    assert call("POST", corrected_path + "/finalize-delivery", {"comment": "A3 evidence matched"})["status"] == "DONE"
+    versions = call("GET", task_path + "/artifact-versions")["items"]
+    assert [(v["id"], v["review_status"]) for v in versions] == [(new_artifact, "APPROVED"), (first, "APPROVED")]
+    report = call("GET", f"/requirements/{requirement['id']}/acceptance-report")
+    assert report["status"] == "OPEN" and report["ready_for_acceptance"] is True
+    assert report["tasks"][0]["latest_artifact_version"]["id"] == new_artifact

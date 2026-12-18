@@ -140,6 +140,7 @@ RC 不等于 Production GA。真实生产环境仍需完成 PostgreSQL、OIDC、
 - [Production Operations](docs/RC21_PRODUCTION_OPERATIONS.md)
 - [Security & Gaps](docs/SECURITY_AND_GAPS.md)
 - [DAEP 1.1 项目成员角色与审批](docs/PROJECT_ROLE_CHANGES.md)
+- [任务技术验收与证据](docs/TASK_TECHNICAL_ACCEPTANCE.md)
 - [RC9 Authorization Matrix](docs/RC9_AUTHORIZATION_MATRIX.md)
 - [MCP Adapter](daep_mcp/README.md)
 

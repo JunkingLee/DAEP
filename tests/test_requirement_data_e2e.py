@@ -183,11 +183,28 @@ def test_requirement_acceptance_requires_explicit_checks_by_project_reviewer(dae
                     "assignee_member_ids": [author["id"]],
                 }, admin_token)
                 tid = task["id"]
+                initial = task["technical_acceptance"]
+                criterion_ids = [criterion["id"] for criterion in initial["criteria"]]
+                scope = call(f"/api/v1/tasks/{tid}/technical-acceptance-scope", "PUT", {
+                    "baseline_sha256": initial["baseline_sha256"], "criterion_ids": criterion_ids,
+                    "reason": "The browser test task delivers all listed criteria",
+                }, admin_token)
+                artifact_url = "https://example.invalid/browser-evidence"
                 artifact = call(f"/api/v1/tasks/{tid}/artifacts", "POST", {
-                    "artifact_type": "test_report", "uri": "https://example.invalid/browser-evidence",
+                    "artifact_type": "test_report", "uri": artifact_url,
                     "metadata": {"test_summary": {"total": 2, "passed": 2, "failed": 0}},
+                    "technical_acceptance": {
+                        "scope_sha256": scope["scope_sha256"],
+                        "checks": [{"criterion_id": cid, "outcome": "PASS", "note": "Isolated QA fixture",
+                                    "evidence": [{"reference": artifact_url, "sha256": "b" * 64}]} for cid in criterion_ids],
+                    },
                 }, author["token"])
                 call(f"/api/v1/tasks/{tid}/progress", "POST", {"progress": 100}, author["token"])
+                call(f"/api/v1/artifact-versions/{artifact['artifact_version_id']}/review", "POST", {
+                    "decision": "APPROVE", "comment": "Fixture technical evidence verified",
+                    "technical_acceptance": {"scope_sha256": scope["scope_sha256"],
+                                             "confirmed_criterion_ids": criterion_ids},
+                }, reviewer["token"])
                 call(f"/api/v1/tasks/{tid}/review", "POST", {"decision": "APPROVE"}, reviewer["token"])
                 report = call(f"/api/v1/requirements/{rid}/acceptance-report", token=reviewer["token"])
                 assert report["ready_for_acceptance"] is True, report
@@ -481,11 +498,26 @@ def test_stdio_mcp_host_connects_to_live_daep_for_feedback_and_evidence(daep_ser
                         "agent_id": aid, "requested_scope": ["task.read", "task.artifact.submit"],
                     })
                     assert (await invoke("accept_agent_task_grant", grant_id=grant["id"]))["status"] == "ACCEPTED"
+                    unassigned = (await invoke("get_task_detail", task_id=tid))["technical_acceptance"]
+                    assert unassigned["state"] == "UNSCOPED_REQUIRED"
+                    assert unassigned["criteria"][0]["text"] == "Every Monday starts a new report"
+                    scope = call("PUT", f"/api/v1/tasks/{tid}/technical-acceptance-scope", admin, {
+                        "baseline_sha256": unassigned["baseline_sha256"], "criterion_ids": ["AC-01"],
+                        "reason": "The deliverable validates the weekly boundary",
+                    })
+                    assert (await invoke("get_task_detail", task_id=tid))["technical_acceptance"]["scope_sha256"] == scope["scope_sha256"]
                     evidence = {"test_summary": {"total": 3, "passed": 3, "failed": 0}, "coverage_percent": 91}
                     sent = await invoke("submit_agent_task_artifact", task_id=tid, artifact_type="test_report",
-                                        uri="https://example.invalid/weekly-report", metadata=evidence)
+                                        uri="https://example.invalid/weekly-report", metadata=evidence,
+                                        technical_acceptance={"scope_sha256": scope["scope_sha256"], "checks": [
+                                            {"criterion_id": "AC-01", "outcome": "PASS", "note": "Validated UTC boundary",
+                                             "evidence": [{"reference": "https://example.invalid/weekly-boundary", "sha256": "c" * 64}]},
+                                        ]})
                     versions = await invoke("list_task_artifact_versions", task_id=tid)
                     assert versions["items"][0]["metadata"] == evidence
+                    assert versions["items"][0]["technical_acceptance"]["run_id"] == scope["run_id"]
+                    assert versions["items"][0]["technical_acceptance"]["checks"][0]["note"] == "Validated UTC boundary"
+                    assert not versions["items"][0]["technical_acceptance_blockers"]
                     quality = await invoke("get_task_artifact_quality", task_id=tid)
                     assert quality["latest"]["artifact_version_id"] == sent["artifact_version_id"]
                     assert quality["latest"]["review_status"] == "PENDING"

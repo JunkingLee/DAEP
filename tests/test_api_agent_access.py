@@ -4,6 +4,7 @@ from app.core.database.connection import conn
 from app.core.database.context import _agent_ctx
 from app.workflow.engine.transitions import record_task_review_stage
 from tests.api_support import ADMIN, client, setup_project_task, bind_agent_to_task_project
+from tests.technical_acceptance_support import scope_technical_task, technical_approve, technical_proof
 
 
 def test_agent_collaboration_proposal_full_lifecycle_and_human_decision_boundary():
@@ -288,9 +289,14 @@ def test_agent_cannot_review_accept_or_close_and_disable_revokes_grants():
     governance_write=client.put(f'/api/v1/projects/{pid}/workflow',headers=ah,json={
         'enabled':True,'stages':[{'key':'OPEN','name':'Open','order':1,'approval_role':'none','sla_seconds':None}]})
     assert governance_write.status_code==403,governance_write.text
+    scope = scope_technical_task(tid)
+    assert client.get(f'/api/v1/tasks/{tid}', headers=ah).json()['technical_acceptance']['criteria'] == scope['criteria']
+    assert client.put(f'/api/v1/tasks/{tid}/technical-acceptance-scope',headers=ah,json={
+        'baseline_sha256':scope['baseline_sha256'],'criterion_ids':[],'reason':'Requires project manager'}).status_code==403
     artifact=client.post(f'/api/v1/tasks/{tid}/artifacts',headers=ADMIN,json={
         'artifact_type':'test_report','uri':'https://example.invalid/governance-proof',
-        'commit_sha':'governance-proof','metadata':{'verified':True,'test_summary':{'total':1,'passed':1,'failed':0}}})
+        'commit_sha':'governance-proof','technical_acceptance':technical_proof(scope),
+        'metadata':{'verified':True,'test_summary':{'total':1,'passed':1,'failed':0}}})
     assert artifact.status_code==200,artifact.text
     admin_progress=client.post(f'/api/v1/tasks/{tid}/progress',headers=ADMIN,json={'progress':100})
     assert admin_progress.status_code==200,admin_progress.text
@@ -316,6 +322,7 @@ def test_agent_cannot_review_accept_or_close_and_disable_revokes_grants():
     reenabled=client.patch(f"/api/v1/agents/{agent['id']}",headers=owner_headers,json={
         'name':agent['name'],'description':agent['description'],'status':'ACTIVE'})
     assert reenabled.status_code==200,reenabled.text
+    technical_approve(artifact.json()['artifact_version_id'], scope)
     human_review=client.post(f'/api/v1/tasks/{tid}/review',headers=ADMIN,json={'decision':'APPROVE'})
     assert human_review.status_code==200,human_review.text
     assert client.get('/api/v1/mcp/context',headers=ah).status_code==401

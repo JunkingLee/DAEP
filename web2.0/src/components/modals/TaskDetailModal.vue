@@ -116,6 +116,8 @@ type TechnicalCheck = { criterion_id: string; outcome: 'PASS' | 'FAIL' | 'NOT_RU
 type TechnicalScope = {
   state: 'NO_CRITERIA' | 'LEGACY_UNSCOPED' | 'UNSCOPED_REQUIRED' | 'SCOPED' | 'NOT_APPLICABLE' | 'STALE';
   requirement_id: string;
+  work_package?: boolean;
+  baseline_source?: { kind: string; repository?: string; commit_sha?: string; path?: string };
   baseline_sha256: string | null;
   scope_sha256: string | null;
   run_id: string | null;
@@ -147,7 +149,7 @@ async function saveTechnicalScope() {
   const tid = appState.activeTaskId;
   const scope = technicalScope.value;
   if (!tid || !scope?.baseline_sha256 || !isManager.value || isProjectClosed.value || busy.value
-      || !technicalReason.value.trim() || (!technicalExplicitNA.value && !technicalIds.value.length)) return;
+      || !technicalReason.value.trim() || (!technicalExplicitNA.value && (scope.work_package || !technicalIds.value.length))) return;
   busy.value = true;
   try {
     await api(`/api/v1/tasks/${tid}/technical-acceptance-scope`, {
@@ -178,7 +180,7 @@ function technicalSubmission() {
   if (scope?.state !== 'SCOPED' || !scope.scope_sha256) return undefined;
   return { scope_sha256: scope.scope_sha256, checks: applicableCriteria.value.flatMap(({ id }) => {
     const entry = technicalNotes.value[id];
-    return entry ? [{ criterion_id: id, outcome: entry.outcome, note: entry.note.trim(),
+    return entry?.note.trim() ? [{ criterion_id: id, outcome: entry.outcome, note: entry.note.trim(),
       evidence: entry.reference.trim() ? [{ reference: entry.reference.trim(), sha256: entry.sha256.trim() }] : [] }] : [];
   }) };
 }
@@ -1082,18 +1084,24 @@ function toggleDep(depId: string) {
             <h3 class="font-semibold">任务承担的验收标准（AC）</h3>
             <p role="status">{{ scopeLabels[technicalScope.state] }}</p>
             <p v-if="technicalScope.baseline_sha256" class="break-all font-mono text-[12px]">验收基线 {{ technicalScope.baseline_sha256 }}</p>
+            <p v-if="technicalScope.baseline_source?.kind === 'VERSIONED'" class="break-all text-[12px]">
+              规格来源 {{ technicalScope.baseline_source.repository }} · {{ technicalScope.baseline_source.path }} · {{ technicalScope.baseline_source.commit_sha }}
+            </p>
+            <p v-if="technicalScope.work_package" class="text-[12px]">子工作包只做支持工作。请明确标为不适用并填写理由；需承担 AC 时建立有独立 Run 的任务。</p>
             <p v-if="technicalScope.reason">分配依据：{{ technicalScope.reason }}</p>
             <form v-if="isManager && !isProjectClosed && technicalScope.baseline_sha256 && technicalScope.criteria.length" class="space-y-2" @submit.prevent="saveTechnicalScope">
               <label v-for="criterion in technicalScope.criteria" :key="criterion.id" class="flex gap-2">
-                <input v-model="technicalIds" :value="criterion.id" type="checkbox" :disabled="busy || technicalExplicitNA" />
+                <input v-model="technicalIds" :value="criterion.id" type="checkbox" :disabled="busy || technicalExplicitNA || technicalScope.work_package" />
                 <span>{{ criterion.id }} · {{ criterion.text }}</span>
               </label>
               <label class="flex gap-2"><input v-model="technicalExplicitNA" type="checkbox" :disabled="busy" />此任务明确不适用任何 AC</label>
               <textarea v-model="technicalReason" aria-label="AC 分配理由" placeholder="说明分配或不适用的依据" class="w-full border rounded p-2" :disabled="busy"></textarea>
-              <button type="submit" class="text-light-primary" :disabled="busy || !technicalReason.trim() || (!technicalExplicitNA && !technicalIds.length)">保存 AC 分配</button>
+              <button type="submit" class="text-light-primary" :disabled="busy || !technicalReason.trim() || (!technicalExplicitNA && (technicalScope.work_package || !technicalIds.length))">保存 AC 分配</button>
             </form>
             <ul v-else class="space-y-1">
-              <li v-for="criterion in applicableCriteria" :key="criterion.id">{{ criterion.id }} · {{ criterion.text }}</li>
+              <li v-for="criterion in technicalScope.criteria" :key="criterion.id">
+                {{ criterion.id }} · {{ criterion.text }}（{{ criterion.applicable ? '本任务适用' : '仅需求参考' }}）
+              </li>
             </ul>
             <p class="text-[12px] text-light-on-surface-variant">这里只审任务技术证据，不代替需求 QA 签收。</p>
           </section>

@@ -6,6 +6,7 @@ from app.core.database.connection import conn
 from app.core.time import now
 from app.workflow.engine.transitions import record_task_review_stage
 from tests.api_support import ADMIN, client, setup_project_task, bind_agent_to_task_project
+from tests.technical_acceptance_support import scope_technical_task, technical_approve, technical_proof
 
 
 def test_artifact_versions_are_monotonic_immutable_and_reviewed_by_exact_version():
@@ -59,14 +60,13 @@ def test_artifact_versions_are_monotonic_immutable_and_reviewed_by_exact_version
     assert rejected.status_code==200,rejected.text
     assert rejected.json()['review_status']=='REJECTED'
 
+    scope = scope_technical_task(tid)
     resubmitted=client.post(f'/api/v1/tasks/{tid}/artifacts',headers=agent_headers,json={
         'artifact_type':'git_commit','uri':'https://example.invalid/version-three',
-        'commit_sha':'a000003','metadata':{'iteration':'resubmission'}})
+        'commit_sha':'a000003','metadata':{'iteration':'resubmission'},'technical_acceptance':technical_proof(scope)})
     assert resubmitted.status_code==200,resubmitted.text
     assert resubmitted.json()['version_number']==4
-    approved=client.post(f"/api/v1/artifact-versions/{resubmitted.json()['artifact_version_id']}/review",
-        headers=ADMIN,json={'decision':'APPROVE','comment':'Latest version verified'})
-    assert approved.status_code==200,approved.text
+    technical_approve(resubmitted.json()['artifact_version_id'], scope)
 
     # The Agent can read only the artifacts and quality evidence of its granted task.
     agent_artifacts=client.get(f'/api/v1/tasks/{tid}/artifacts',headers=agent_headers)
