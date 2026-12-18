@@ -194,8 +194,13 @@ def test_agent_token_cannot_impersonate_owner_on_member_and_governance_apis():
     assert client.get('/api/v1/projects',headers=agent_headers).status_code==403
 
     # Human-only governance and workflow mutations cannot be performed via Owner ID.
-    role_request=client.post(f'/api/v1/projects/{pid}/role-change-requests',headers=owner_headers,json={
-        'member_id':target.json()['id'],'new_role':'reviewer','reason':'Require a formal reviewer role'})
+    target_headers={'Authorization':'Bearer '+target.json()['token']}
+    role_request=client.post(f'/api/v1/projects/{pid}/role-change-requests/self',headers=target_headers,json={
+        'new_role':'reviewer','reason':'Require a formal reviewer role'})
+    assert client.post(f'/api/v1/projects/{pid}/role-change-requests/self',headers=agent_headers,json={
+        'new_role':'reviewer','reason':'Agent cannot change project membership'}).status_code==403
+    assert client.patch(f"/api/v1/projects/{pid}/members/{target.json()['id']}/role",headers=agent_headers,json={
+        'expected_role':'member','new_role':'reviewer','reason':'Agent cannot grant project roles'}).status_code==403
     assert role_request.status_code==200,role_request.text
     approval_id=role_request.json()['approval_id']
     assert client.post(f'/api/v1/projects/{pid}/approvals/{approval_id}/decision',

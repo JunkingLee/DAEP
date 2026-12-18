@@ -15,6 +15,8 @@ import WorkflowCanvasEditor from '../WorkflowCanvasEditor.vue';
 import {
   api,
   appState,
+  currentProjectRole,
+  isAdmin,
   isManager,
   isProjectClosed,
   refreshCurrentProject,
@@ -647,8 +649,48 @@ async function saveRiskRemediation() {
 
 // 5. Project Members Modal (daep_4)
 const candidates = ref<MemberCandidate[]>([]);
-const addForm = reactive({ member_id: '', role: 'member', work_function: 'developer' });
+const addForm = reactive({ member_id: '', role: 'member', work_function: 'developer', reason: '' });
 const roleReqForm = reactive({ member_id: '', new_role: 'reviewer', reason: '' });
+const directRole = ref<{ id: string; name: string; previousRole: 'member' | 'reviewer'; newRole: 'member' | 'reviewer' | 'manager'; reason: string } | null>(null);
+const directError = ref('');
+const legacyTargetRole = computed(() => appState.projectMembers.find((member) => member.id === roleReqForm.member_id)?.project_role);
+const legacyRoleRequired = computed(() => legacyTargetRole.value === 'manager' || roleReqForm.new_role === 'manager');
+
+function openDirectRole(member: { id: string; name: string; project_role: string }) {
+  if (!isManager.value || isProjectClosed.value || member.id === appState.me?.id ||
+      (member.project_role !== 'member' && member.project_role !== 'reviewer')) return;
+  directError.value = '';
+  directRole.value = { id: member.id, name: member.name, previousRole: member.project_role,
+    newRole: member.project_role === 'member' ? 'reviewer' : 'member', reason: '' };
+}
+
+watch(() => [appState.selectedProjectId, appState.modals.projectMembers], () => {
+  directRole.value = null;
+  directError.value = '';
+});
+
+async function submitDirectRole() {
+  const pid = appState.selectedProjectId;
+  const target = directRole.value;
+  if (!pid || !target || !isManager.value || isProjectClosed.value || busy.value || !target.reason.trim()) return;
+  const newRole = target.newRole;
+  directError.value = '';
+  busy.value = true;
+  try {
+    await api(`/api/v1/projects/${pid}/members/${target.id}/role`, {
+      method: 'PATCH',
+      body: JSON.stringify({ expected_role: target.previousRole, new_role: newRole, reason: target.reason.trim() }),
+    });
+    if (pid !== appState.selectedProjectId) return;
+    directRole.value = null;
+    await Promise.all([loadCandidates(), refreshCurrentProject()]);
+    showToast('成员角色已生效', 'success');
+  } catch (err) {
+    if (pid === appState.selectedProjectId) directError.value = err instanceof Error ? err.message : '修改角色失败';
+  } finally {
+    busy.value = false;
+  }
+}
 
 async function loadCandidates() {
   if (!appState.selectedProjectId) return;
@@ -663,6 +705,8 @@ watch(
   (open) => {
     if (open) {
       addForm.member_id = '';
+      addForm.role = 'member';
+      addForm.reason = '';
       roleReqForm.member_id = '';
       roleReqForm.reason = '';
       loadCandidates();
@@ -670,14 +714,18 @@ watch(
   }
 );
 async function addMemberToProject() {
-  if (!appState.selectedProjectId || isProjectClosed.value || !addForm.member_id) return;
+  if (!appState.selectedProjectId || isProjectClosed.value || !addForm.member_id ||
+      (addForm.role === 'manager' && !addForm.reason.trim())) return;
   busy.value = true;
   try {
     await api(`/api/v1/projects/${appState.selectedProjectId}/members`, {
       method: 'POST',
-      body: JSON.stringify(addForm),
+      body: JSON.stringify({ member_id: addForm.member_id, role: addForm.role, work_function: addForm.work_function,
+        ...(addForm.role === 'manager' ? { reason: addForm.reason.trim() } : {}) }),
     });
     addForm.member_id = '';
+    addForm.role = 'member';
+    addForm.reason = '';
     await Promise.all([loadCandidates(), refreshCurrentProject()]);
     showToast('成员已加入项目', 'success');
   } catch (err) {
@@ -700,7 +748,7 @@ async function updateWorkFunction(mid: string, workFunction: string) {
   }
 }
 async function requestRoleChange() {
-  if (!appState.selectedProjectId || isProjectClosed.value || !roleReqForm.member_id) return;
+  if (!appState.selectedProjectId || isProjectClosed.value || !roleReqForm.member_id || !legacyRoleRequired.value) return;
   busy.value = true;
   try {
     await api(`/api/v1/projects/${appState.selectedProjectId}/role-change-requests`, {
@@ -1490,11 +1538,16 @@ async function removeProjectMember(mid: string) {
       <section v-if="!isProjectClosed" class="p-4 rounded-lg border border-light-outline-variant bg-light-surface-container-low/40 space-y-3">
         <h3 class="text-[14px] font-semibold">添加项目成员</h3>
         <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
-          <select v-model="addForm.member_id" class="sm:col-span-2 h-9 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px]">
+          <select v-model="addForm.member_id" aria-label="待加入成员" class="sm:col-span-2 h-9 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px]">
             <option value="">选择租户内活跃成员…</option>
             <option v-for="c in candidates.filter((x) => !x.already_member)" :key="c.id" :value="c.id">
               {{ c.name }} ({{ c.username }})
             </option>
+          </select>
+          <select v-model="addForm.role" aria-label="加入时项目角色" class="h-9 px-2.5 rounded border border-light-outline-variant text-[13px]">
+            <option value="member">普通成员</option>
+            <option value="reviewer">审核人员</option>
+            <option value="manager">项目管理员 (Manager)</option>
           </select>
           <select v-model="addForm.work_function" class="h-9 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px]">
             <option value="developer">开发 (developer)</option>
@@ -1505,13 +1558,16 @@ async function removeProjectMember(mid: string) {
           </select>
           <button
             type="button"
-            :disabled="busy || !addForm.member_id"
+            :disabled="busy || !addForm.member_id || (addForm.role === 'manager' && !addForm.reason.trim())"
             class="h-9 px-3 rounded bg-light-primary text-light-on-primary text-[13px] font-medium disabled:opacity-50"
             @click="addMemberToProject"
           >
             + 加入项目
           </button>
         </div>
+        <label v-if="addForm.role === 'manager'" class="block text-sm">任命原因
+          <input v-model="addForm.reason" maxlength="1000" required class="border rounded p-2">
+        </label>
       </section>
 
       <!-- Current Members List -->
@@ -1548,9 +1604,12 @@ async function removeProjectMember(mid: string) {
                   <option value="other">{{ workFunctionLabel('other') }}</option>
                 </select>
               </td>
-              <td v-if="!isProjectClosed" class="py-2.5 px-4 text-right">
+              <td v-if="!isProjectClosed" class="py-2.5 px-4 text-right space-x-2">
+                <button v-if="isManager && m.id !== appState.me?.id && ['member', 'reviewer'].includes(m.project_role)"
+                  type="button" class="text-[12px] text-light-primary hover:underline"
+                  :disabled="busy" @click="openDirectRole(m)">修改角色</button>
                 <button
-                  v-if="m.project_role !== 'owner'"
+                  v-if="m.project_role !== 'owner' && (m.project_role !== 'manager' || isAdmin || currentProjectRole === 'owner')"
                   type="button"
                   class="text-[12px] text-light-error hover:underline"
                   @click="removeProjectMember(m.id)"
@@ -1563,10 +1622,34 @@ async function removeProjectMember(mid: string) {
         </table>
       </section>
 
-      <!-- Submit Role Change Request -->
+      <form v-if="directRole && !isProjectClosed" aria-label="直接修改成员角色" class="p-4 rounded-lg border border-light-outline-variant space-y-2"
+        @submit.prevent="submitDirectRole">
+        <h3 class="text-[14px] font-semibold">直接修改成员角色</h3>
+        <p class="text-sm">{{ directRole.name }} 当前是 {{ projectRoleLabel(directRole.previousRole) }}。确认后立即生效并留审计，不生成你的审批单。</p>
+        <label class="block text-sm">新角色
+          <select v-model="directRole.newRole" class="border rounded p-2" :disabled="busy">
+            <option v-if="directRole.previousRole === 'reviewer'" value="member">普通成员</option>
+            <option v-if="directRole.previousRole === 'member'" value="reviewer">审核人员</option>
+            <option value="manager">项目管理员 (Manager)</option>
+          </select>
+        </label>
+        <p v-if="directRole.newRole === 'manager'" class="text-sm">项目管理员可管理本项目成员，也可任命其他项目管理员；不能授予 Owner 或撤销其他 Manager。</p>
+        <label class="block text-sm">变更原因
+          <input v-model="directRole.reason" :disabled="busy" maxlength="1000" required class="border rounded p-2">
+        </label>
+        <p v-if="directError" role="alert" class="text-sm text-light-error">{{ directError }}</p>
+        <div class="flex gap-2">
+          <button type="button" :disabled="busy" class="border rounded px-3 py-1.5" @click="directRole = null">取消修改</button>
+          <button type="submit" :disabled="busy || !directRole.reason.trim()" class="border rounded px-3 py-1.5 disabled:opacity-50">确认修改角色</button>
+        </div>
+      </form>
+
+      <!-- Privileged role changes retain independent approval. -->
       <section v-if="!isProjectClosed" class="p-4 rounded-lg border border-light-outline-variant space-y-3">
         <h3 class="text-[14px] font-semibold">发起角色变更审批申请</h3>
         <p class="text-[13px] text-light-on-surface-variant">
+          普通成员/审核人员的直接授权或任命 Manager，请使用成员行的「修改角色」。
+          如需调整现任 Manager 权限，可在此提交独立审批，由非申请人的 Owner 或平台管理员处理。
           申请人不能批准或拒绝自己的申请。提交前，请确认有其他项目 Owner 或平台管理员可审批。
           如果你是唯一的 Owner，请联系非申请人的平台管理员。
         </p>
@@ -1585,7 +1668,7 @@ async function removeProjectMember(mid: string) {
           <input v-model="roleReqForm.reason" type="text" placeholder="申请说明…" class="h-9 px-2.5 rounded border border-light-outline-variant text-[13px]" />
           <button
             type="button"
-            :disabled="busy || !roleReqForm.member_id"
+            :disabled="busy || !roleReqForm.member_id || !roleReqForm.reason.trim() || !legacyRoleRequired"
             class="h-9 px-3 rounded border border-light-outline-variant text-[13px] font-medium hover:bg-light-surface-container-low disabled:opacity-50"
             @click="requestRoleChange"
           >

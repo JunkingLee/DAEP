@@ -96,8 +96,8 @@ def test_rc20_role_change_requires_independent_owner_approval_and_audit_export()
     assert client.post(f'/api/v1/projects/{pid}/members',headers=ADMIN,json={'member_id':third['id'],'role':'member'}).status_code==200
     manager_h={'Authorization':'Bearer '+token}
     forbidden_grant=client.post(f'/api/v1/projects/{pid}/members',headers=manager_h,json={'member_id':third['id'],'role':'manager'})
-    assert forbidden_grant.status_code==403
-    rejected_req=client.post(f'/api/v1/projects/{pid}/role-change-requests',headers=manager_h,json={'member_id':third['id'],'new_role':'reviewer','reason':'Request reviewer access'})
+    assert forbidden_grant.status_code==409
+    rejected_req=client.post(f'/api/v1/projects/{pid}/role-change-requests',headers=manager_h,json={'member_id':third['id'],'new_role':'manager','reason':'Request manager access'})
     assert rejected_req.status_code==200
     rejected_id=rejected_req.json()['approval_id']
     manager_decision=client.post(
@@ -110,14 +110,14 @@ def test_rc20_role_change_requires_independent_owner_approval_and_audit_export()
     assert rejected.status_code==200 and rejected.json()['status']=='REJECTED'
 
     pending = client.post(f'/api/v1/projects/{pid}/role-change-requests', headers=ADMIN, json={
-        'member_id': third['id'], 'new_role': 'reviewer', 'reason': 'A new request for the independent owner',
+        'member_id': third['id'], 'new_role': 'manager', 'reason': 'A new request for the independent owner',
     })
     assert pending.status_code == 200, pending.text
     pending_id = pending.json()['approval_id']
 
     other_pid, other_member_id, _, _ = setup_project_task()
     other_project_request = client.post(f'/api/v1/projects/{other_pid}/role-change-requests', headers=ADMIN, json={
-        'member_id': other_member_id, 'new_role': 'reviewer', 'reason': 'Different project',
+        'member_id': other_member_id, 'new_role': 'manager', 'reason': 'Different project',
     })
     assert other_project_request.status_code == 200, other_project_request.text
 
@@ -535,3 +535,199 @@ def test_rc26_stage7_acceptance_frontend_exposes_report_and_explicit_criteria_co
     frontend_root=Path(__file__).resolve().parents[1]
     assert (frontend_root / 'web2.0' / 'src' / 'App.vue').is_file()
     assert not (frontend_root / 'web').exists()
+
+
+def test_role_management_separates_direct_grants_and_independent_self_requests():
+    from concurrent.futures import ThreadPoolExecutor
+
+    pid, target_id, target_token, _ = setup_project_task()
+    base = f'/api/v1/projects/{pid}'
+    self_path = base + '/role-change-requests/self'
+    direct_path = base + f'/members/{target_id}/role'
+    target_headers = {'Authorization': f'Bearer {target_token}'}
+
+    def project_member(name, role):
+        row = client.post('/api/v1/members', headers=ADMIN, json={'name': name}).json()
+        added = client.post(base + '/members', headers=ADMIN, json={'member_id': row['id'], 'role': role})
+        assert added.status_code == 200, added.text
+        return row['id'], {'Authorization': 'Bearer ' + row['token']}
+
+    manager_id, manager_headers = project_member('Direct role administrator', 'manager')
+    reviewer_id, reviewer_headers = project_member('Other project reviewer', 'reviewer')
+
+    def current_role(member_id):
+        rows = client.get(base + '/members', headers=ADMIN).json()
+        return next(item['project_role'] for item in rows if item['id'] == member_id)
+
+    def change(path, headers, old, new, reason='Independent audit evidence'):
+        return client.patch(path, headers=headers, json={'expected_role': old, 'new_role': new, 'reason': reason})
+
+    assert change(direct_path, target_headers, 'member', 'reviewer').status_code == 403
+    assert change(direct_path, reviewer_headers, 'member', 'reviewer').status_code == 403
+    outsider_pid, outsider_id, _, _ = setup_project_task()
+    other_project_grant = f'/api/v1/projects/{outsider_pid}/members/{outsider_id}/role'
+    assert change(other_project_grant, manager_headers, 'member', 'manager').status_code == 403
+    assert change(base + f'/members/{manager_id}/role', manager_headers, 'member', 'reviewer').status_code == 403
+    assert change(direct_path, manager_headers, 'member', 'owner').status_code == 422
+    assert change(base + f'/members/{manager_id}/role', ADMIN, 'member', 'reviewer').status_code == 403
+    assert change(direct_path, manager_headers, 'member', 'reviewer', ' ').status_code == 422
+    outdated_path = client.post(base + '/role-change-requests', headers=manager_headers,
+                                json={'member_id': target_id, 'new_role': 'reviewer', 'reason': 'Legacy caller'})
+    assert outdated_path.status_code == 409
+    assert current_role(target_id) == 'member'
+    # Re-adding with an old role may finish first or conflict, but cannot overwrite the direct grant.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        add_member = pool.submit(client.post, base + '/members', headers=manager_headers,
+                                 json={'member_id': target_id, 'role': 'member', 'work_function': 'tester'})
+        changed = pool.submit(change, direct_path, manager_headers, 'member', 'reviewer').result()
+        repeated_add = add_member.result()
+    assert changed.status_code == 200, changed.text
+    assert repeated_add.status_code in (200, 409), repeated_add.text
+    assert current_role(target_id) == 'reviewer'
+    assert change(direct_path, manager_headers, 'member', 'reviewer').status_code == 409
+    assert client.get(base + '/approvals?status=ALL', headers=ADMIN).json()['items'] == []
+    direct_events = client.get(base + '/audit?event_type=project.role_change.assigned', headers=ADMIN).json()['items']
+    assert len(direct_events) == 1
+    assert direct_events[0]['actor_member_id'] == manager_id
+    expected = {'project_id': pid, 'member_id': target_id, 'previous_role': 'member',
+                'new_role': 'reviewer', 'reason': 'Independent audit evidence'}
+    assert {key: direct_events[0]['payload'][key] for key in expected} == expected
+
+    req = {'new_role': 'member', 'reason': 'Apply for my ordinary role'}
+    assert client.post(self_path, headers=target_headers, json={**req, 'member_id': reviewer_id}).status_code == 422
+    assert client.post(self_path, headers=target_headers, json={**req, 'new_role': 'manager'}).status_code == 422
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: client.post(self_path, headers=target_headers, json=req), range(2)))
+    assert sorted(r.status_code for r in results) == [200, 409], [r.text for r in results]
+    approval = next(r.json() for r in results if r.status_code == 200)
+    assert approval['payload']['member_id'] == target_id
+    assert approval['payload']['request_kind'] == 'SELF'
+    assert approval['status'] == 'PENDING'
+    assert current_role(target_id) == 'reviewer'
+    assert change(direct_path, manager_headers, 'reviewer', 'member').status_code == 409
+    assert client.get(self_path, headers=reviewer_headers).json()['items'] == []
+    assert [item['id'] for item in client.get(self_path, headers=target_headers).json()['items']] == [approval['approval_id']]
+
+    # Privileged third-party request remains an independently controlled legacy operation.
+    legacy = client.post(base + '/role-change-requests', headers=ADMIN,
+                        json={'member_id': reviewer_id, 'new_role': 'manager', 'reason': 'Existing higher role process'})
+    assert legacy.status_code == 200, legacy.text
+    manager_inbox = {item['id']: item for item in client.get(base + '/approvals?status=ALL', headers=manager_headers).json()['items']}
+    assert manager_inbox[approval['approval_id']]['can_decide'] is True
+    assert manager_inbox[legacy.json()['approval_id']]['can_decide'] is False
+
+    def decision(approval_id, headers):
+        return client.post(base + f'/approvals/{approval_id}/decision', headers=headers,
+                           json={'decision': 'APPROVE', 'reason': 'Independent decision'})
+
+    assert decision(legacy.json()['approval_id'], manager_headers).status_code == 403
+    assert decision(approval['approval_id'], target_headers).status_code == 403
+    allowed = decision(approval['approval_id'], manager_headers)
+    assert allowed.status_code == 200, allowed.text
+    assert current_role(target_id) == 'member'
+    assert decision(approval['approval_id'], manager_headers).status_code == 409
+    assert current_role(reviewer_id) == 'reviewer'
+    decided = client.get(self_path, headers=target_headers).json()['items'][0]
+    assert decided['status'] == 'APPROVED' and decided['decided_by'] == manager_id
+    audits = client.get(base + '/audit?event_type=project.role_change.approved', headers=ADMIN).json()['items']
+    assert [record['payload']['approval_id'] for record in audits] == [approval['approval_id']]
+
+    promoted = change(direct_path, manager_headers, 'member', 'manager', 'Appoint project peer')
+    assert promoted.status_code == 200, promoted.text
+    assert current_role(target_id) == 'manager'
+    assert change(direct_path, manager_headers, 'member', 'reviewer').status_code == 403
+    assert client.delete(base + f'/members/{target_id}', headers=manager_headers).status_code == 403
+    assert client.post(base + '/role-change-requests', headers=target_headers,
+                       json={'member_id': target_id, 'new_role': 'reviewer', 'reason': 'Self-change'}).status_code == 403
+    mine = client.get(self_path, headers=target_headers).json()['items']
+    assert len(mine) == 1 and mine[0]['id'] == approval['approval_id']
+
+    candidate = client.post('/api/v1/members', headers=ADMIN, json={'name': 'New appointed manager'}).json()
+    join = {'member_id': candidate['id'], 'role': 'manager', 'reason': 'Appoint on joining'}
+    assert client.post(base + '/members', headers=reviewer_headers, json=join).status_code == 403
+    assert client.post(base + '/members', headers=manager_headers,
+                       json={'member_id': candidate['id'], 'role': 'owner', 'reason': 'Not permitted'}).status_code == 403
+    assert client.post(base + '/members', headers=manager_headers,
+                       json={'member_id': candidate['id'], 'role': 'manager'}).status_code == 422
+    joined = client.post(base + '/members', headers=manager_headers, json=join)
+    assert joined.status_code == 200, joined.text
+    assert current_role(candidate['id']) == 'manager'
+    events = client.get(base + '/audit', headers=ADMIN).json()['items']
+    assigned, = [event for event in events if event['event_type'] == 'project.role_change.assigned'
+                 and event['payload']['new_role'] == 'manager']
+    assert assigned['actor_member_id'] == manager_id
+    assert assigned['payload']['reason'] == 'Appoint project peer'
+    added, = [event for event in events if event['event_type'] == 'project.member.role_set'
+              and event['payload']['member_id'] == candidate['id']]
+    assert added['actor_member_id'] == manager_id
+    assert added['payload']['reason'] == 'Appoint on joining' and added['payload']['previous_role'] is None
+
+    # An ordinary pending request created before the split has no SELF marker.
+    # Seed the durable old payload, not a new request created under the updated API.
+    import json
+    from uuid import uuid4
+
+    legacy_subject, _ = project_member('Pre-upgrade pending request target', 'member')
+    approval_id = 'apr_' + uuid4().hex
+    payload = {'member_id': legacy_subject, 'previous_role': 'member', 'new_role': 'reviewer',
+               'reason': 'Ordinary pending request saved before upgrade'}
+    with conn() as db:
+        tenant = db.execute('SELECT tenant_id FROM projects WHERE id=?', (pid,)).fetchone()['tenant_id']
+        db.execute(
+            "INSERT INTO project_approvals(id,project_id,tenant_id,requester_member_id,action,payload,status,created_at) "
+            "VALUES(?,?,?,?,?,?,'PENDING',?)",
+            (approval_id, pid, tenant, target_id, 'PROJECT_ROLE_CHANGE', json.dumps(payload), '2026-12-17T09:00:00+00:00'),
+        )
+    history = {item['id']: item for item in client.get(base + '/approvals?status=ALL', headers=manager_headers).json()['items']}
+    assert history[approval_id]['status'] == 'PENDING' and history[approval_id]['can_decide'] is False
+    assert history[approval_id]['payload'] == payload
+    blocked_by_history = change(base + f'/members/{legacy_subject}/role', manager_headers, 'member', 'reviewer')
+    assert blocked_by_history.status_code == 409
+    assert decision(approval_id, manager_headers).status_code == 403
+    assert current_role(legacy_subject) == 'member'
+    independent_admin = decision(approval_id, ADMIN)
+    assert independent_admin.status_code == 200, independent_admin.text
+    assert current_role(legacy_subject) == 'reviewer'
+
+
+def test_role_change_preserves_configured_reviewer_and_removed_member_history():
+    pid, ordinary_id, ordinary_token, _ = setup_project_task()
+    base = f'/api/v1/projects/{pid}'
+    reviewer = client.post('/api/v1/members', headers=ADMIN, json={'name': 'Last configured workflow reviewer'}).json()
+    reviewer_id = reviewer['id']
+    reviewer_headers = {'Authorization': 'Bearer ' + reviewer['token']}
+    assert client.post(base + '/members', headers=ADMIN, json={'member_id': reviewer_id, 'role': 'reviewer'}).status_code == 200
+    configured = client.put(base + '/workflow', headers=ADMIN, json={'enabled': True, 'stages': [
+        {'key': 'OPEN', 'name': '需求', 'order': 1, 'approval_role': 'none', 'sla_seconds': None},
+        {'key': 'REVIEW', 'name': '审核', 'order': 2, 'approval_role': 'reviewer', 'sla_seconds': 7200},
+        {'key': 'DONE', 'name': '完成', 'order': 3, 'approval_role': 'none', 'sla_seconds': None},
+    ]})
+    assert configured.status_code == 200, configured.text
+
+    blocked = client.patch(base + f'/members/{reviewer_id}/role', headers=ADMIN,
+                           json={'new_role': 'member', 'expected_role': 'reviewer', 'reason': 'Role review'})
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()['detail']['approval_role'] == 'reviewer'
+    request = client.post(base + '/role-change-requests/self', headers=reviewer_headers,
+                          json={'new_role': 'member', 'reason': 'Self-service request'})
+    assert request.status_code == 200, request.text
+    blocked_approval = client.post(base + f"/approvals/{request.json()['approval_id']}/decision", headers=ADMIN,
+                                   json={'decision': 'APPROVE', 'reason': 'Role review'})
+    assert blocked_approval.status_code == 409, blocked_approval.text
+    assert blocked_approval.json()['detail']['stage_key'] == 'REVIEW'
+
+    regular_headers = {'Authorization': 'Bearer ' + ordinary_token}
+    before_removal = client.post(base + '/role-change-requests/self', headers=regular_headers,
+                                 json={'new_role': 'reviewer', 'reason': 'Waiting before removal'})
+    assert before_removal.status_code == 200, before_removal.text
+    approval_id = before_removal.json()['approval_id']
+    removed = client.delete(base + f'/members/{ordinary_id}', headers=ADMIN)
+    assert removed.status_code == 200 and removed.json()['cancelled_approval_count'] == 1, removed.text
+    assert client.post(base + '/members', headers=ADMIN, json={'member_id': ordinary_id, 'role': 'member'}).status_code == 200
+    rows = client.get(base + '/role-change-requests/self', headers=regular_headers).json()['items']
+    assert len(rows) == 1 and rows[0]['id'] == approval_id and rows[0]['status'] == 'CANCELLED'
+    stale = client.post(base + f'/approvals/{approval_id}/decision', headers=ADMIN,
+                        json={'decision': 'APPROVE', 'reason': 'Do not accept a retired request'})
+    assert stale.status_code == 409, stale.text
+    assert next(row['project_role'] for row in client.get(base + '/members', headers=ADMIN).json()
+                if row['id'] == ordinary_id) == 'member'

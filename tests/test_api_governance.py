@@ -215,10 +215,16 @@ def test_rc36_platform_admin_project_creation_and_project_manager_scope():
     assert client.post(f"/api/v1/projects/{outsider_project['id']}/members",headers=manager_h,json={
         'member_id':target['id'],'role':'member'}).status_code==403
 
-    # A manager cannot grant another manager role; only the project owner/platform admin can.
-    manager_escalation=client.post(f"/api/v1/projects/{project_a['id']}/members",headers=manager_h,json={
-        'member_id':target['id'],'role':'manager'})
-    assert manager_escalation.status_code==403,manager_escalation.text
+    # A Manager can appoint a peer in an assigned project, but only with an audit reason.
+    peer=client.post('/api/v1/members',headers=ADMIN,json={'name':'RC36 Peer Manager'}).json()
+    appointment={'member_id':peer['id'],'role':'manager','reason':'Delegated project administration'}
+    absent_reason=client.post(f"/api/v1/projects/{project_a['id']}/members",headers=manager_h,json={
+        'member_id':peer['id'],'role':'manager'})
+    assert absent_reason.status_code==422,absent_reason.text
+    outside_scope=client.post(f"/api/v1/projects/{outsider_project['id']}/members",headers=manager_h,json=appointment)
+    assert outside_scope.status_code==403,outside_scope.text
+    appointed=client.post(f"/api/v1/projects/{project_a['id']}/members",headers=manager_h,json=appointment)
+    assert appointed.status_code==200 and appointed.json()['role']=='manager',appointed.text
     regular_add=client.post(f"/api/v1/projects/{project_a['id']}/members",headers=manager_h,json={
         'member_id':target['id'],'role':'member','work_function':'developer'})
     assert regular_add.status_code==200,regular_add.text

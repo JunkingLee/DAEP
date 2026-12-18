@@ -263,7 +263,7 @@ export interface ApprovalItem {
   project_id: string;
   action: string;
   payload: Record<string, unknown>;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
   can_decide: boolean;
   requester_member_id: string;
   decided_by: string | null;
