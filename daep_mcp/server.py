@@ -248,10 +248,12 @@ def report_task_blocked(task_id: str, reason: str) -> dict:
     return call('POST',f'/api/v1/tasks/{task_id}/blocked',{'reason':reason})
 
 @mcp.tool()
-def submit_task_artifact(task_id: str, artifact_type: str, uri: str, commit_sha: str = '', metadata: dict | None = None) -> dict:
+def submit_task_artifact(task_id: str, artifact_type: str, uri: str, commit_sha: str = '', metadata: dict | None = None,
+                         manual_rework_id: str | None = None) -> dict:
     """Attach an engineering artifact or repository reference to a task."""
     return call('POST',f'/api/v1/tasks/{task_id}/artifacts',{
-        'artifact_type':artifact_type,'uri':uri,'commit_sha':commit_sha or None,'metadata':_artifact_metadata(metadata)})
+        'artifact_type':artifact_type,'uri':uri,'commit_sha':commit_sha or None,'metadata':_artifact_metadata(metadata),
+        **({'manual_rework_id': manual_rework_id} if manual_rework_id else {})})
 
 @mcp.tool()
 def register_local_agent(project_id: str, agent_name: str, capabilities: list, protocols: list = None, status: str = 'AVAILABLE', metadata: dict = None) -> dict:
@@ -389,11 +391,13 @@ def report_agent_task_blocked(task_id: str, reason: str) -> dict:
 
 
 @mcp.tool()
-def submit_agent_task_artifact(task_id: str, artifact_type: str, uri: str, commit_sha: str = '', metadata: dict | None = None) -> dict:
+def submit_agent_task_artifact(task_id: str, artifact_type: str, uri: str, commit_sha: str = '', metadata: dict | None = None,
+                         manual_rework_id: str | None = None) -> dict:
     """Submit an artifact for a task accepted by this Agent identity before requesting human review."""
     if not artifact_type.strip() or not uri.strip(): raise ValueError('artifact_type and uri are required')
     return call('POST',f'/api/v1/tasks/{task_id}/artifacts',{
-        'artifact_type':artifact_type,'uri':uri,'commit_sha':commit_sha or None,'metadata':_artifact_metadata(metadata)})
+        'artifact_type':artifact_type,'uri':uri,'commit_sha':commit_sha or None,'metadata':_artifact_metadata(metadata),
+        **({'manual_rework_id': manual_rework_id} if manual_rework_id else {})})
 
 
 @mcp.tool()

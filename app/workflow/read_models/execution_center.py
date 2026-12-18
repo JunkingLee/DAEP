@@ -6,6 +6,8 @@ a second source of truth or persist a duplicate projection.
 """
 from __future__ import annotations
 
+from app.api.artifacts.manual_rework import list_manual_reworks
+
 import json
 from typing import Any
 
@@ -413,6 +415,7 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
         "execution_events": execution_events,
         "interventions": interventions,
         "branch_selections": branch_selections,
+        "manual_artifact_reworks": list_manual_reworks(c, tenant_id, project_id, run_id=workflow_run_id),
         "rework_links": rework_links,
         "rework_chains": rework_chains,
         "timeline": timeline,

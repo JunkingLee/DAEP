@@ -3,6 +3,7 @@ import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { evidenceTypeLabel, formatSlaDuration, formatTime, taskStatusMeta, workflowNodeTypeMeta } from '../../api';
 import ModalShell from '../ModalShell.vue';
 import StatusTag from '../StatusTag.vue';
+import type { ManualArtifactRework } from '../../types';
 import {
   api,
   appState,
@@ -84,6 +85,11 @@ const busy = ref(false);
 type ArtifactRejection = { taskId: string; id: string; number: string; uri: string; reason: string };
 const artifactRejection = ref<ArtifactRejection>();
 const artifactRejectReason = ref<HTMLTextAreaElement>();
+const manualReworks = ref<ManualArtifactRework[]>([]);
+const manualReworkDraft = ref<{taskId: string; versionId: string; number: string; reason: string; memberId: string}>();
+const availableManualReworks = computed(() => manualReworks.value.filter(item =>
+  item.status === 'OPEN' && item.responsible_member_id === appState.me?.id,
+));
 
 type TaskWorkflowContext = { kind: 'legacy'; project_id: string } | {
   kind: 'published'; project_id: string; run_id: string; run_status: string;
@@ -175,6 +181,7 @@ const selectedDeps = ref<string[]>([]);
 const targetWorkflowStage = ref('');
 
 const artifactForm = reactive({
+  manual_rework_id: '',
   artifact_type: 'design_doc',
   uri: '',
   commit_sha: '',
@@ -338,7 +345,7 @@ async function loadAll(tid: string) {
     const [context,tData,avRes,wtRes,aaRes,waeRes] = await Promise.all([
       api<TaskWorkspace>(`/api/v1/tasks/${tid}/workspace`).catch(() => undefined),
       api<Record<string, unknown> & { workflow_context?: TaskWorkflowContext }>(`/api/v1/tasks/${tid}`),
-      api<Rows>(`/api/v1/tasks/${tid}/artifact-versions`),
+      api<Rows & {manual_reworks?: ManualArtifactRework[]}>(`/api/v1/tasks/${tid}/artifact-versions`),
       api<Rows>(`/api/v1/tasks/${tid}/work-timeline`).catch(() => ({items:[]})),
       api<Rows>(`/api/v1/tasks/${tid}/agent-assignments`).catch(() => ({items:[]})),
       appState.selectedProjectId
@@ -355,6 +362,8 @@ async function loadAll(tid: string) {
     progressForm.progress = Number(tData.progress ?? 0);
     selectedDeps.value = Array.isArray(tData.dependencies) ? tData.dependencies.map(String) : [];
     artifactVersions.value = avRes.items || [];
+    manualReworks.value = avRes.manual_reworks || [];
+    if (!availableManualReworks.value.some(item => item.id === artifactForm.manual_rework_id)) artifactForm.manual_rework_id = '';
     timelineItems.value = wtRes.items || [];
     agentAssignments.value = aaRes.items || [];
     workflowAgentExecutions.value = waeRes.items || [];
@@ -378,6 +387,9 @@ watch(
     targetWorkflowStage.value = '';
     reviewing.value = undefined;
     artifactRejection.value = undefined;
+    manualReworkDraft.value = undefined;
+    manualReworks.value = [];
+    artifactForm.manual_rework_id = '';
     task.value = null;
     if (tid) {
       activeTab.value = appState.taskFocus;
@@ -507,10 +519,12 @@ async function submitArtifact() {
         uri: artifactForm.uri,
         commit_sha: artifactForm.commit_sha || null,
         metadata,
+        ...(artifactForm.manual_rework_id ? { manual_rework_id: artifactForm.manual_rework_id } : {}),
       }),
     });
     artifactForm.uri = '';
     artifactForm.commit_sha = '';
+    artifactForm.manual_rework_id = '';
     await Promise.all([loadAll(tid), refreshCurrentProject()]);
     showToast('交付物已提交并记录版本', 'success');
   } catch (err) {
@@ -553,6 +567,41 @@ async function reviewArtifactVersion(vid: string, decision: 'APPROVE' | 'REJECT'
     showToast(decision === 'APPROVE' ? '交付版本已核准' : '交付版本已驳回', 'success');
   } catch (err) {
     showToast(err instanceof Error ? err.message : '操作失败', 'error');
+  } finally {
+    busy.value = false;
+  }
+}
+
+function canOpenManualRework(version: Record<string, unknown>): boolean {
+  return !isProjectClosed.value && version.review_status === 'REJECTED' &&
+    String(artifactVersions.value[0]?.id) === String(version.id) && canReviewArtifact(version) &&
+    !manualReworks.value.some(item => item.source_version_id === String(version.id));
+}
+
+function prepareManualRework(version: Record<string, unknown>) {
+  const taskId = appState.activeTaskId;
+  if (!taskId || busy.value || artifactRejection.value || !canOpenManualRework(version)) return;
+  manualReworkDraft.value = {
+    taskId, versionId: String(version.id), number: String(version.version_number),
+    reason: String(version.review_comment || ''), memberId: '',
+  };
+}
+
+async function openManualRework() {
+  const draft = manualReworkDraft.value;
+  const version = draft && artifactVersions.value.find(item => String(item.id) === draft.versionId);
+  if (!draft?.memberId || draft.taskId !== appState.activeTaskId || busy.value ||
+      !version || !canOpenManualRework(version)) return;
+  busy.value = true;
+  try {
+    await api(`/api/v1/artifact-versions/${draft.versionId}/manual-rework`, {
+      method: 'POST', body: JSON.stringify({ responsible_member_id: draft.memberId }),
+    });
+    if (manualReworkDraft.value === draft) manualReworkDraft.value = undefined;
+    await loadAll(draft.taskId);
+    showToast('人工返工已登记；工作流阶段未改变', 'success');
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '登记人工返工失败', 'error');
   } finally {
     busy.value = false;
   }
@@ -1322,6 +1371,15 @@ function toggleDep(depId: string) {
               </button>
             </div>
             <div class="flex flex-wrap items-center gap-3 text-[12px]">
+              <label v-if="availableManualReworks.length" class="flex items-center gap-1.5">
+                <span>关联人工返工（可选）</span>
+                <select v-model="artifactForm.manual_rework_id" :disabled="busy" class="border rounded px-2 py-1">
+                  <option value="">普通新版本，不关联返工</option>
+                  <option v-for="item in availableManualReworks" :key="item.id" :value="item.id">
+                    v{{ item.source_version_number }} · {{ item.id }}
+                  </option>
+                </select>
+              </label>
               <span class="text-light-on-surface-variant">可选 CI 元数据：</span>
               <label class="flex items-center gap-1.5">
                 <span class="text-light-on-surface-variant">测试覆盖率 (%):</span>
@@ -1364,6 +1422,25 @@ function toggleDep(depId: string) {
                 class="h-8 px-3 rounded bg-light-error-container text-on-error-container disabled:opacity-50">确认驳回</button>
             </div>
           </form>
+          <form v-if="manualReworkDraft" aria-label="登记人工返工" @submit.prevent="openManualRework"
+            class="p-4 border-b border-light-outline-variant space-y-2">
+            <h3 class="font-semibold">登记 v{{ manualReworkDraft.number }} 的人工返工</h3>
+            <p class="text-[12px] break-all">原版本：{{ manualReworkDraft.versionId }}</p>
+            <p class="text-[12px] whitespace-pre-wrap">原驳回原因：{{ manualReworkDraft.reason }}</p>
+            <p class="text-[12px]">此操作不会推进或退回 Workflow，也不会创建 Agent 执行。</p>
+            <label class="block text-[13px]">
+              返工责任人
+              <select v-model="manualReworkDraft.memberId" :disabled="busy" required class="border rounded px-2 py-1">
+                <option value="">选择当前任务成员</option>
+                <option v-for="member in (task.assignees as Array<{id: string; name: string}>)" :key="member.id" :value="member.id">{{ member.name }}</option>
+              </select>
+            </label>
+            <div class="flex gap-2">
+              <button type="button" :disabled="busy" class="border rounded px-2 py-1" @click="manualReworkDraft = undefined">取消登记</button>
+              <button type="submit" :disabled="busy || !manualReworkDraft.memberId || isProjectClosed"
+                class="bg-light-primary text-white rounded px-2 py-1 disabled:opacity-50">确认登记返工</button>
+            </div>
+          </form>
           <div v-if="!artifactVersions.length" class="p-6 text-[13px] text-light-on-surface-variant">暂无交付物版本记录。</div>
           <table v-else class="w-full text-left border-collapse text-[13px]">
             <thead>
@@ -1373,7 +1450,7 @@ function toggleDep(depId: string) {
                 <th class="py-2.5 px-4 font-medium">Commit</th>
                 <th class="py-2.5 px-4 font-medium">提交来源</th>
                 <th class="py-2.5 px-4 font-medium">审核状态</th>
-                <th v-if="artifactVersions.some(isPendingArtifactReview)" class="py-2.5 px-4 font-medium text-right">核准</th>
+                <th v-if="artifactVersions.some(item => isPendingArtifactReview(item) || canOpenManualRework(item))" class="py-2.5 px-4 font-medium text-right">核准</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-light-outline-variant">
@@ -1400,7 +1477,7 @@ function toggleDep(depId: string) {
                     审核人：{{ av.reviewer_name || av.reviewed_by_member_id || '—' }} · 审核时间：{{ av.reviewed_at ? formatTime(String(av.reviewed_at)) : '—' }}
                   </p>
                 </td>
-                <td v-if="artifactVersions.some(isPendingArtifactReview)" class="py-2.5 px-4 text-right space-x-1.5">
+                <td v-if="artifactVersions.some(item => isPendingArtifactReview(item) || canOpenManualRework(item))" class="py-2.5 px-4 text-right space-x-1.5">
                   <template v-if="isPendingArtifactReview(av)">
                   <button
                     type="button"
@@ -1419,10 +1496,24 @@ function toggleDep(depId: string) {
                     驳回
                   </button>
                   </template>
+                  <button v-if="canOpenManualRework(av)" type="button" :disabled="busy || !!manualReworkDraft"
+                    class="h-7 px-2 rounded border border-light-outline-variant text-[11px]" @click="prepareManualRework(av)">
+                    登记人工返工
+                  </button>
                 </td>
               </tr>
             </tbody>
           </table>
+        </section>
+        <section v-if="manualReworks.length" aria-label="任务人工返工记录" class="border rounded p-4 space-y-3">
+          <h3 class="font-semibold">任务人工返工记录</h3>
+          <article v-for="item in manualReworks" :key="item.id" class="text-[13px] break-all">
+            <p>{{ item.status === 'OPEN' ? '待重交' : '已重交（不等于已审核）' }} · 责任人 {{ item.responsible_name }} · {{ item.id }}</p>
+            <p>原版本 v{{ item.source_version_number }}（{{ item.source_version_id }}） · 原审核 {{ item.source_review_event_id }}</p>
+            <p>Run：{{ item.run_id || '未关联 Run' }}</p>
+            <p class="whitespace-pre-wrap">原驳回原因：{{ item.source_review_reason }}</p>
+            <p v-if="item.replacement_version_id">重交版本 v{{ item.replacement_version_number }}（{{ item.replacement_version_id }}）</p>
+          </article>
         </section>
       </div>
 
