@@ -193,5 +193,27 @@ def test_published_workflow_in_execution_center(daep_server):
                                       headers=headers)
             assert report.ok, report.text()
             assert report.json()["versioned_acceptance"]["receipt"]["snapshot_sha256"] == snapshot
+            assert report.json()["versioned_acceptance"]["receipt"]["decided_by"] == reviewer["id"]
+            receipt_id = report.json()["versioned_acceptance"]["receipt"]["event_id"]
+            history = page.request.get(daep_server + "/api/v1" + requirement_path + "/acceptance-receipts/" + receipt_id,
+                                       headers=headers)
+            assert history.ok, history.text()
+
+            # Render the legacy accepted-state shape without changing a real receipt.
+            def historical_report(route):
+                response = route.fetch()
+                payload = response.json()
+                state = payload["versioned_acceptance"]
+                state.update(candidate=None, receipt=None, blockers=["TECHNICAL_REVIEW_REQUIRED"])
+                route.fulfill(response=response, json=payload)
+
+            qa_page.route(re.compile(r"/acceptance-report$"), historical_report)
+            modal, _ = open_report()
+            readonly = modal.get_by_test_id("acceptance-historical-receipt")
+            expect(readonly).to_contain_text("不需要重新签收")
+            expect(readonly).to_contain_text(receipt_id)
+            expect(readonly).to_contain_text(snapshot)
+            expect(modal.get_by_test_id("acceptance-blockers")).to_have_count(0)
+            expect(modal.get_by_role("button", name="验收通过 (ACCEPT)")).to_have_count(0)
         finally:
             browser.close()

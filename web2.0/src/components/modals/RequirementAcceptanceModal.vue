@@ -32,6 +32,7 @@ interface VersionedAcceptance {
   } | null;
   blockers: string[];
   receipt: { event_id: string; snapshot_sha256: string } | null;
+  recent_decisions?: Array<{ event_id: string; snapshot_sha256: string; decision: string }>;
 }
 
 interface AcceptanceReport {
@@ -66,6 +67,8 @@ const comment = ref('');
 
 const versioned = computed(() => report.value?.versioned_acceptance);
 const candidate = computed(() => versioned.value?.candidate);
+const historicalMode = computed(() => report.value?.status === "ACCEPTED" && !!versioned.value && !candidate.value);
+const historicalApproval = computed(() => versioned.value?.recent_decisions?.find(row => row.decision === "APPROVE"));
 const checkedIds = ref<string[]>([]);
 const reload = ref(0);
 const blockerLabels: Record<string, string> = {
@@ -198,7 +201,7 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
           />
           <StatusTag
             v-if="versioned"
-            :label="versionReady ? '证据已登记，待人工核验' : '验收条件未满足'"
+            :label="report.status === 'ACCEPTED' ? '已验收 · 只读' : versionReady ? '证据已登记，待人工核验' : '验收条件未满足'"
             :tone="versionReady ? 'success' : 'warning'"
           />
           <StatusTag
@@ -227,8 +230,12 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
           <p class="font-mono text-[12px]">制品摘要 {{ candidate.artifact_sha256 }}</p>
           <p class="font-mono text-[12px]">快照摘要 <span data-testid="acceptance-snapshot">{{ candidate.snapshot_sha256 }}</span></p>
         </div>
+        <div v-else-if="historicalMode" data-testid="acceptance-historical-receipt" role="status" class="space-y-1">
+          <p>已验收的历史记录，仅供查阅，不需要重新签收。</p>
+          <p v-if="historicalApproval">原签收记录 {{ historicalApproval.event_id }} · 原签收快照 {{ historicalApproval.snapshot_sha256 }}</p>
+        </div>
         <p v-else role="status" class="text-warning">尚无可核对的交付快照，暂不能提交验收决定。</p>
-        <ul v-if="versioned.blockers.length" data-testid="acceptance-blockers" role="status" class="text-warning">
+        <ul v-if="!historicalMode && versioned.blockers.length" data-testid="acceptance-blockers" role="status" class="text-warning">
           <li v-for="code in versioned.blockers" :key="code">{{ blockerLabels[code] || '验收受阻' }}（{{ code }}）</li>
         </ul>
         <p v-if="versioned.receipt" class="text-[12px] text-light-on-surface-variant">
@@ -261,7 +268,7 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
               <span>{{ item.id }} · {{ item.text }}（要求：{{ kindLabel(item.evidence_kind) }}）</span>
             </label>
             <div class="ml-6 mt-2 space-y-1 text-[12px] text-light-on-surface-variant">
-              <p v-if="!candidate?.evidence.some(e => e.criterion_id === item.id)">未登记本条证据</p>
+              <p v-if="!historicalMode && !candidate?.evidence.some(e => e.criterion_id === item.id)">未登记本条证据</p>
               <div v-for="e in candidate?.evidence.filter(row => row.criterion_id === item.id)" :key="e.sha256">
                 <p>{{ kindLabel(e.kind) }} · {{ e.result }} · {{ e.environment }} · {{ e.uri }}</p>
                 <p class="font-mono">证据摘要 {{ e.sha256 }}</p>

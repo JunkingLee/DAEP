@@ -19,6 +19,10 @@ def test_pilot_signs_exact_snapshot_and_preserves_rejected_history():
     reviewer = call("POST", "/api/v1/members", {"name": "Pilot acceptance reviewer"})
     qa = {"Authorization": "Bearer " + reviewer["token"]}
     call("POST", base + "/members", {"member_id": reviewer["id"], "role": "reviewer"})
+    technician = call("POST", "/api/v1/members", {"name": "Pilot technical reviewer"})
+    tech = {"Authorization": "Bearer " + technician["token"]}
+    call("POST", base + "/members", {"member_id": technician["id"], "role": "reviewer"})
+    assert technician["id"] != reviewer["id"]
     req = call("POST", "/api/v1/requirements", {"project_id": pid, "title": "Pilot playback",
         "acceptance_criteria": ["Legacy text is not the pilot baseline"]})
     req_url = f"/api/v1/requirements/{req['id']}"
@@ -59,7 +63,7 @@ def test_pilot_signs_exact_snapshot_and_preserves_rejected_history():
     assert [item["id"] for item in scope["criteria"]] == ["playback"]
     artifact = call("POST", task_url + "/artifacts", {**artifact_body,
         "technical_acceptance": technical_proof(scope)}, headers=worker)
-    technical_approve(artifact["artifact_version_id"], scope, headers=qa)
+    technical_approve(artifact["artifact_version_id"], scope, headers=tech)
     call("POST", run_url + "/finalize-delivery", {}, headers=qa)
     raw = call("GET", report_url, headers=qa)["versioned_acceptance"]
     candidate = raw["candidate"]
@@ -118,7 +122,7 @@ def test_pilot_signs_exact_snapshot_and_preserves_rejected_history():
     body2 = {**artifact_body, "metadata": {**artifact_body["metadata"], "workflow_run_id": restarted["id"],
         "artifact_sha256": "e"*64}, "technical_acceptance": technical_proof(scope2, digest="f"*64)}
     artifact2 = call("POST", task_url + "/artifacts", body2, headers=worker)
-    technical_approve(artifact2["artifact_version_id"], scope2, headers=qa)
+    technical_approve(artifact2["artifact_version_id"], scope2, headers=tech)
     call("POST", new_run_url + "/finalize-delivery", {}, headers=qa)
     amended = call("GET", report_url, headers=qa)["versioned_acceptance"]
     assert amended["candidate"]["artifact_version_id"] == artifact2["artifact_version_id"]
@@ -163,6 +167,7 @@ def test_pilot_signs_exact_snapshot_and_preserves_rejected_history():
     assert call("GET", receipt_url, headers=qa) == old_receipt
     report = call("GET", report_url, headers=qa)["versioned_acceptance"]
     assert report["receipt"]["event_id"] == sign_body["event_id"]
+    assert report["receipt"]["decided_by"] == reviewer["id"]
     assert report["receipt"]["snapshot_sha256"] == current_snapshot
     assert len(report["recent_decisions"]) == 2
     call("POST", task_url + "/artifacts", artifact_body, headers=worker, status=409)
