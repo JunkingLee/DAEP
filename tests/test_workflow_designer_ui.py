@@ -80,8 +80,16 @@ def test_workflow_stage_approval_target_is_project_scoped_human():
 
 
 def test_workflow_approval_membership_is_preserved_on_project_member_removal():
-    assert "Cannot remove a project member who is directly configured as a Workflow approver" in MAIN_APP
-    assert "Cannot remove the last project member for a Workflow approval role" in MAIN_APP
+    project_routes = ROOT / "app" / "api" / "projects"
+    safeguard = (project_routes / "member_role_changes.py").read_text(encoding="utf-8")
+    membership = (project_routes / "members.py").read_text(encoding="utf-8")
+    approvals = (project_routes / "governance.py").read_text(encoding="utf-8")
+    assert "Cannot remove a project member who is directly configured as a Workflow approver" in safeguard
+    assert "the last project member for a Workflow approval role" in safeguard
+    assert "protect_workflow_approver(c, pid, member_id, target['role'], removing=True)" in membership
+    assert "protect_workflow_approver(c, pid, member_id, previous_role)" in approvals
+    assert "protect_workflow_approver(c, pid, payload['member_id'], current)" in approvals
+
 def test_workflow_transition_services_are_extracted_from_application_composition():
     transitions = (ROOT / "app" / "workflow" / "engine" / "transitions.py").read_text(encoding="utf-8")
     for marker in ("build_workflow_transition_services", "def transition_task_workflow", "def enforce_task_review_request", "def enforce_orchestrated_stage_exit", "task.workflow.transitioned"):

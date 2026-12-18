@@ -589,9 +589,9 @@ def test_role_management_separates_direct_grants_and_independent_self_requests()
     direct_events = client.get(base + '/audit?event_type=project.role_change.assigned', headers=ADMIN).json()['items']
     assert len(direct_events) == 1
     assert direct_events[0]['actor_member_id'] == manager_id
-    assert direct_events[0]['payload'] == {'project_id': pid, 'member_id': target_id,
-                                           'previous_role': 'member', 'new_role': 'reviewer',
-                                           'reason': 'Independent audit evidence'}
+    expected = {'project_id': pid, 'member_id': target_id, 'previous_role': 'member',
+                'new_role': 'reviewer', 'reason': 'Independent audit evidence'}
+    assert {key: direct_events[0]['payload'][key] for key in expected} == expected
 
     req = {'new_role': 'member', 'reason': 'Apply for my ordinary role'}
     assert client.post(self_path, headers=target_headers, json={**req, 'member_id': reviewer_id}).status_code == 422
@@ -661,6 +661,33 @@ def test_role_management_separates_direct_grants_and_independent_self_requests()
               and event['payload']['member_id'] == candidate['id']]
     assert added['actor_member_id'] == manager_id
     assert added['payload']['reason'] == 'Appoint on joining' and added['payload']['previous_role'] is None
+
+    # An ordinary pending request created before the split has no SELF marker.
+    # Seed the durable old payload, not a new request created under the updated API.
+    import json
+    from uuid import uuid4
+
+    legacy_subject, _ = project_member('Pre-upgrade pending request target', 'member')
+    approval_id = 'apr_' + uuid4().hex
+    payload = {'member_id': legacy_subject, 'previous_role': 'member', 'new_role': 'reviewer',
+               'reason': 'Ordinary pending request saved before upgrade'}
+    with conn() as db:
+        tenant = db.execute('SELECT tenant_id FROM projects WHERE id=?', (pid,)).fetchone()['tenant_id']
+        db.execute(
+            "INSERT INTO project_approvals(id,project_id,tenant_id,requester_member_id,action,payload,status,created_at) "
+            "VALUES(?,?,?,?,?,?,'PENDING',?)",
+            (approval_id, pid, tenant, target_id, 'PROJECT_ROLE_CHANGE', json.dumps(payload), '2026-12-17T09:00:00+00:00'),
+        )
+    history = {item['id']: item for item in client.get(base + '/approvals?status=ALL', headers=manager_headers).json()['items']}
+    assert history[approval_id]['status'] == 'PENDING' and history[approval_id]['can_decide'] is False
+    assert history[approval_id]['payload'] == payload
+    blocked_by_history = change(base + f'/members/{legacy_subject}/role', manager_headers, 'member', 'reviewer')
+    assert blocked_by_history.status_code == 409
+    assert decision(approval_id, manager_headers).status_code == 403
+    assert current_role(legacy_subject) == 'member'
+    independent_admin = decision(approval_id, ADMIN)
+    assert independent_admin.status_code == 200, independent_admin.text
+    assert current_role(legacy_subject) == 'reviewer'
 
 
 def test_role_change_preserves_configured_reviewer_and_removed_member_history():

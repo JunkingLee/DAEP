@@ -103,14 +103,20 @@ def _route_block(route, next_route):
 def test_rc30_role_project_scope_matrix_contract():
     # Every project-scoped write surface must enforce live project membership,
     # rather than relying on the browser's role-aware navigation.
-    route_pairs = [
-        ("@app.post('/api/v1/projects/{pid}/members')", "@app.patch('/api/v1/projects/{pid}/members/{member_id}/function')"),
-        ("@app.patch('/api/v1/projects/{pid}/members/{member_id}/function')", "@app.post('/api/v1/projects/{pid}/role-change-requests')"),
-        ("@app.post('/api/v1/projects/{pid}/role-change-requests')", "@app.get('/api/v1/projects/{pid}/role-change-requests')"),
+    write_routes = [
+        "@app.post('/api/v1/projects/{pid}/members')",
+        "@app.patch('/api/v1/projects/{pid}/members/{member_id}/function')",
+        "@app.patch('/api/v1/projects/{pid}/members/{member_id}/role')",
+        "@app.post('/api/v1/projects/{pid}/role-change-requests')",
     ]
-    for route, next_route in route_pairs:
-        block = _route_block(route, next_route)
-        assert "require_project_access(c,pid,a,write=True)" in block or "require_project_access(c,pid,a)" in block
+    for route in write_routes:
+        assert "require_project_access(c,pid,a,write=True)" in _route_block(route, "@app.").replace(" ", "")
+    self_request = _route_block("@app.post('/api/v1/projects/{pid}/role-change-requests/self')", "@app.")
+    assert "require_member_actor(a)" in self_request
+    assert "lock_role_changes(c, pid, a)" in self_request
+    assert "member_role(c, pid, a['id'], lock=True)" in self_request
+    lock = _route_block("def lock_role_changes(c, pid, a):", "def member_role(")
+    assert "require_project_access(c, pid, a)" in lock
 
 
 def test_rc30_workflow_gate_governance_writes_are_project_scoped():
@@ -170,7 +176,9 @@ def test_rc31_mutation_endpoint_scope_matrix_is_explicit():
         "@app.post('/api/v1/tasks/{tid}/artifacts')": ["require_task_access(c, tid, a, assigned_only=True)"],
         "@app.post('/api/v1/tasks/{tid}/review')": ["Reviewer role required"],
         "@app.post('/api/v1/projects/{pid}/members')": ["require_project_access(c,pid,a,write=True)"],
-        "@app.post('/api/v1/projects/{pid}/role-change-requests')": ["require_project_access(c,pid,a,write=True)"],
+        "@app.post('/api/v1/projects/{pid}/role-change-requests')": ["require_project_access(c, pid, a, write=True)", "require_member_actor(a)"],
+        "@app.patch('/api/v1/projects/{pid}/members/{member_id}/role')": ["require_project_access(c, pid, a, write=True)", "require_member_actor(a)"],
+        "@app.post('/api/v1/projects/{pid}/role-change-requests/self')": ["lock_role_changes(c, pid, a)", "require_member_actor(a)"],
         "@app.post('/api/v1/projects/{pid}/agents/register')": ["require_project_access(c,pid,a)"],
         "@app.post('/api/v1/projects/{pid}/agents/heartbeat')": ["require_project_access(c,pid,a)"],
         "@app.post('/api/v1/tasks/{tid}/delegations')": ["require_task_access(c,tid,a,assigned_only=True)"],
@@ -260,7 +268,7 @@ def test_rc41_member_auth_and_lifecycle_require_fresh_credentials_after_enable()
 def test_rc41_project_member_removal_and_role_change_ui_contract():
     assert "@app.delete('/api/v1/projects/{pid}/members/{member_id}')" in MAIN
     assert "project.member.removed" in MAIN
-    assert "Use a project role-change request to change an existing member role" in MAIN
+    assert "Use the dedicated role-change operation for an existing member" in MAIN
     members=(ROOT / "web2.0" / "src" / "components" / "ProjectMembersPanel.vue").read_text(encoding="utf-8")
     governance=(ROOT / "web2.0" / "src" / "components" / "modals" / "GovernanceModals.vue").read_text(encoding="utf-8")
     assert "method: 'DELETE'" in members
