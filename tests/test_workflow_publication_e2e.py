@@ -91,12 +91,22 @@ def test_published_workflow_in_execution_center(daep_server):
             runs = page.request.get(daep_server + "/api/v1" + base + "/workflow-runs", headers=headers)
             assert runs.ok, runs.text()
             run_id, = [run["id"] for run in runs.json()["items"] if run["task_id"] == task["id"]]
+            scope = before.json()["technical_acceptance"]
+            scoped = page.request.put(daep_server + "/api/v1" + task_path + "/technical-acceptance-scope",
+                headers=headers, data={"baseline_sha256": scope["baseline_sha256"],
+                    "criterion_ids": [criterion_id], "reason": "Owns fixed-window playback"})
+            assert scoped.ok, scoped.text()
+            digest = scoped.json()["scope_sha256"]
             artifact = post(task_path + "/artifacts", artifact_type="test_report",
+                            technical_acceptance={"scope_sha256": digest, "run_id": run_id, "checks": [
+                                {"criterion_id": criterion_id, "outcome": "PASS", "note": "Fixture check",
+                                 "evidence": [{"reference": "https://example.invalid/technical", "sha256": "e"*64}]}]},
                             uri="https://example.invalid/runtime-delivery", commit_sha="9"*40,
                             metadata={"test_summary": {"total": 2, "passed": 2, "failed": 0},
                                       "artifact_sha256": "c" * 64, "workflow_run_id": run_id})
             post("/artifact-versions/" + artifact["artifact_version_id"] + "/review",
-                 decision="APPROVE", comment="Verified delivery report")
+                 decision="APPROVE", comment="Verified delivery report",
+                 technical_acceptance={"scope_sha256": digest, "confirmed_criterion_ids": [criterion_id]})
             with page.expect_response(lambda response: response.url.endswith("/finalize-delivery")
                                       and response.request.method == "POST") as finalized:
                 delivery.get_by_role("button", name="确认任务交付", exact=True).click()

@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 from tests.api_support import ADMIN, client, setup_project_task
+from tests.technical_acceptance_support import scope_technical_task, technical_approve, technical_proof
 
 
 def test_pilot_signs_exact_snapshot_and_preserves_rejected_history():
@@ -32,7 +33,7 @@ def test_pilot_signs_exact_snapshot_and_preserves_rejected_history():
     call("POST", req_url + "/acceptance-baseline", manifest, headers=qa, status=403)
 
     version = call("POST", base + "/workflow-versions", {"stages": [
-        {"key": "DONE", "name": "Delivery terminal", "order": 1, "node_config":
+        {"key": "READY", "name": "Delivery checkpoint", "order": 1, "node_config":
             {"node_type": "MANUAL", "actor_member_ids": [reviewer["id"]]}},
     ]})
     task_input = {"requirement_id": req["id"], "title": "Pilot playback task",
@@ -53,9 +54,12 @@ def test_pilot_signs_exact_snapshot_and_preserves_rejected_history():
     artifact_body = {"artifact_type": "test_report", "uri": "https://example.invalid/pilot/artifact", "commit_sha": "9"*40,
         "metadata": {"workflow_run_id": run["id"], "artifact_sha256": "c"*64,
             "test_summary": {"total": 2, "passed": 2, "failed": 0}}}
-    artifact = call("POST", task_url + "/artifacts", artifact_body, headers=worker)
-    call("POST", f"/api/v1/artifact-versions/{artifact['artifact_version_id']}/review",
-        {"decision": "APPROVE"}, headers=qa)
+    scope = scope_technical_task(task["id"])
+    assert scope["baseline_source"]["id"] == baseline["id"]
+    assert [item["id"] for item in scope["criteria"]] == ["playback"]
+    artifact = call("POST", task_url + "/artifacts", {**artifact_body,
+        "technical_acceptance": technical_proof(scope)}, headers=worker)
+    technical_approve(artifact["artifact_version_id"], scope, headers=qa)
     call("POST", run_url + "/finalize-delivery", {}, headers=qa)
     raw = call("GET", report_url, headers=qa)["versioned_acceptance"]
     candidate = raw["candidate"]
@@ -81,9 +85,43 @@ def test_pilot_signs_exact_snapshot_and_preserves_rejected_history():
     old_receipt = call("GET", receipt_url, headers=qa)
 
     # An amended approved spec cannot reuse the old evidence or rejection snapshot.
-    baseline2 = call("POST", req_url + "/acceptance-baseline", {**manifest, "commit_sha": "e"*40})
+    # An import and a specification amendment serialize on the same Requirement.
+    # Import may win first, but the new baseline must never inherit the old evidence.
+    baseline_race = Barrier(2)
+    def amend_or_import(path, body, headers):
+        baseline_race.wait(timeout=10)
+        result = client.post(path, headers=headers, json=body)
+        return result.status_code, result.json()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        amendment = pool.submit(amend_or_import, req_url + "/acceptance-baseline",
+            {**manifest, "commit_sha": "e"*40}, ADMIN)
+        import_old = pool.submit(amend_or_import, evidence_url,
+            {"snapshot_sha256": candidate["snapshot_sha256"], "evidence": [evidence]}, qa)
+        amendment_status, baseline2 = amendment.result(timeout=30)
+        import_status, imported_old = import_old.result(timeout=30)
+    assert amendment_status == 200, baseline2
+    assert import_status in (200, 409), imported_old
     assert baseline2["id"] != baseline["id"] and baseline2["generation"] == 2
     amended = call("GET", report_url, headers=qa)["versioned_acceptance"]
+    assert amended["candidate"] is None and amended["blockers"] == ["TECHNICAL_REVIEW_REQUIRED"]
+    restarted = call("POST", run_url + "/restart", {"reason": "Apply amended baseline",
+        "idempotency_key": "pilot-amended-baseline"})
+    new_run_url = base + "/workflow-runs/" + restarted["id"]
+    scope2 = scope_technical_task(task["id"])
+    assert scope2["baseline_sha256"] != scope["baseline_sha256"]
+    step2 = call("GET", new_run_url + "/execution-center", headers=qa)["workflow_run"]["current_step_instance_id"]
+    human2 = call("POST", new_run_url + f"/steps/{step2}/human-execution", {
+        "actor_member_id": reviewer["id"], "idempotency_key": step2,
+    }, headers=qa)["human_execution"]
+    call("POST", new_run_url + f"/human-executions/{human2['id']}/complete", headers=qa)
+    body2 = {**artifact_body, "metadata": {**artifact_body["metadata"], "workflow_run_id": restarted["id"],
+        "artifact_sha256": "e"*64}, "technical_acceptance": technical_proof(scope2, digest="f"*64)}
+    artifact2 = call("POST", task_url + "/artifacts", body2, headers=worker)
+    technical_approve(artifact2["artifact_version_id"], scope2, headers=qa)
+    call("POST", new_run_url + "/finalize-delivery", {}, headers=qa)
+    amended = call("GET", report_url, headers=qa)["versioned_acceptance"]
+    assert amended["candidate"]["artifact_version_id"] == artifact2["artifact_version_id"]
     assert amended["candidate"]["evidence"] == [] and amended["blockers"] == ["EVIDENCE_MISSING"]
     call("POST", evidence_url, {"snapshot_sha256": candidate["snapshot_sha256"],
         "evidence": [evidence]}, headers=qa, status=409)

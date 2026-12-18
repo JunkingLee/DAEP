@@ -1,6 +1,7 @@
 """Workflow task transition and stage-gate services."""
 import json
 from fastapi import HTTPException
+from app.core.technical_acceptance import lock_technical_requirement, require_confirmed_technical_delivery
 from app.workflow.engine.governance import project_workflow_config
 
 def build_workflow_transition_services(*, begin_serialized_write, _lock_agent_policy_task, task_project, active_workflow_run_stages, project_workflow_config, enforce_workflow_exit, enforce_workflow_transition, enforce_workflow_stage, enforce_project_gate, project_gate_config, _close_task_agent_grants, event, now, _agent_ctx):
@@ -110,12 +111,14 @@ def build_workflow_transition_services(*, begin_serialized_write, _lock_agent_po
 
     def transition_task_workflow(c,tid,target_stage,actor_member_id,comment=''):
         begin_serialized_write(c)
+        if target_stage == 'DONE':
+            lock_technical_requirement(c, tid)
         _lock_agent_policy_task(c,tid)
         from app.api.requirements.versioned_acceptance import protect_accepted_pilot_task
         protect_accepted_pilot_task(c, tid)
         pid=task_project(c,tid)
         if not pid: raise HTTPException(404,'Task not found')
-        task=c.execute('SELECT status,progress FROM tasks WHERE id=?',(tid,)).fetchone()
+        task=c.execute('SELECT status,progress FROM tasks WHERE id=? FOR UPDATE',(tid,)).fetchone()
         if not task: raise HTTPException(404,'Task not found')
         # Pin every transition gate to the ACTIVE Run snapshot, never mutable project config.
         workflow_stages=active_workflow_run_stages(c,pid,tid,task['status'])
@@ -130,6 +133,7 @@ def build_workflow_transition_services(*, begin_serialized_write, _lock_agent_po
         enforce_workflow_transition(c,pid,task['status'],target_stage,workflow_stages)
         enforce_workflow_stage(c,pid,target_stage,actor_member_id,tid,workflow_stages)
         if target_stage == 'DONE':
+            require_confirmed_technical_delivery(c,tid)
             enforce_agent_execution_acceptance(c,pid,tid)
         progress=100 if target_stage=='DONE' else (100 if target_stage=='REVIEW' else task['progress'])
         stamp=now()

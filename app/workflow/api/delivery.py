@@ -1,6 +1,8 @@
 """Explicit human Task delivery after a published Workflow Run completes."""
 import json
 
+from app.core.technical_acceptance import lock_technical_requirement, require_confirmed_technical_delivery
+
 from fastapi import Header, HTTPException
 from pydantic import BaseModel, Field
 
@@ -111,6 +113,7 @@ def register_workflow_delivery_route(app, services, task_review_authorization, n
             if not run:
                 raise HTTPException(404, "Workflow Run not found")
             tid = run["task_id"]
+            lock_technical_requirement(c, tid)
             task = c.execute("""SELECT t.status,t.progress FROM tasks t JOIN requirements r
                 ON r.id=t.requirement_id WHERE t.id=? AND r.project_id=? FOR UPDATE OF t""", (tid,pid)).fetchone()
             if not task:
@@ -135,6 +138,7 @@ def register_workflow_delivery_route(app, services, task_review_authorization, n
                 WHERE task_id=? ORDER BY version_number DESC LIMIT 1""",(tid,)).fetchone()
             if not evidence or evidence["review_status"] != "APPROVED" or evidence["created_at"] < run["started_at"]:
                 raise HTTPException(409, "The latest Task artifact version must be submitted for this Run and human-approved")
+            require_confirmed_technical_delivery(c,tid,evidence["id"])
             report = quality["artifact_version_quality"](c, evidence["id"])
             if not report or report["status"] == "FAIL":
                 raise HTTPException(409, "Artifact quality gate failed; task delivery is blocked")

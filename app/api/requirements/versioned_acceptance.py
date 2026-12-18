@@ -9,6 +9,7 @@ from uuid import uuid4
 from fastapi import Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.technical_acceptance import require_confirmed_technical_delivery
 from app.workflow.api.delivery import enforce_published_run_complete
 
 SHA256_PATTERN = "^[0-9a-f]{64}$"
@@ -146,6 +147,12 @@ def current_candidate_basis(c, tenant, pid, rid):
             or delivery_data.get("workflow_version_id") != run["workflow_version_id"]
             or delivery_data.get("artifact_version_id") != artifact["id"]):
         return None, ["ARTIFACT_NOT_DELIVERED"]
+    try:
+        require_confirmed_technical_delivery(c, tid, artifact["id"])
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        return None, ["TECHNICAL_REVIEW_REQUIRED"]
     try:
         metadata = json.loads(artifact["metadata"] or "{}")
     except (ValueError, TypeError):

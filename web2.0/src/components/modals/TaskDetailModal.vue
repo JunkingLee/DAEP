@@ -112,6 +112,83 @@ function openPublishedRun() {
   appState.activeTaskId = null;
   navigateTo('workflow-executions');
 }
+type TechnicalCheck = { criterion_id: string; outcome: 'PASS' | 'FAIL' | 'NOT_RUN'; note: string; evidence: Array<{ reference: string; sha256: string }> };
+type TechnicalScope = {
+  state: 'NO_CRITERIA' | 'LEGACY_UNSCOPED' | 'UNSCOPED_REQUIRED' | 'SCOPED' | 'NOT_APPLICABLE' | 'STALE';
+  requirement_id: string;
+  requirement_title?: string;
+  requirement_description?: string;
+  work_package?: boolean;
+  can_mark_not_applicable?: boolean;
+  baseline_source?: { kind: string; repository?: string; commit_sha?: string; path?: string };
+  baseline_sha256: string | null;
+  scope_sha256: string | null;
+  run_id: string | null;
+  criteria: Array<{ id: string; text: string; applicable: boolean }>;
+  reason: string | null;
+};
+type TechnicalArtifact = { scope_sha256: string; baseline_sha256: string; run_id: string; artifact_version_id: string; checks: TechnicalCheck[] };
+const technicalScope = ref<TechnicalScope>();
+const technicalIds = ref<string[]>([]);
+const technicalReason = ref('');
+const technicalExplicitNA = ref(false);
+const technicalNotes = ref<Record<string, { outcome: TechnicalCheck['outcome']; note: string; reference: string; sha256: string }>>({});
+const technicalReview = ref<{ versionId: string; comment: string; confirmed: boolean }>();
+const applicableCriteria = computed(() => technicalScope.value?.criteria.filter(item => item.applicable) || []);
+const scopeLabels: Record<TechnicalScope['state'], string> = {
+  NO_CRITERIA: '需求暂无 AC', LEGACY_UNSCOPED: '历史任务，未分配 AC', UNSCOPED_REQUIRED: '未分配 AC，暂不能通过技术审核',
+  SCOPED: '已分配', NOT_APPLICABLE: '明确不适用', STALE: '验收基线已变化，请重新分配',
+};
+watch(technicalScope, (scope, old) => {
+  technicalIds.value = scope?.criteria.filter(item => item.applicable).map(item => item.id) || [];
+  technicalReason.value = scope?.reason || '';
+  technicalExplicitNA.value = scope?.state === 'NOT_APPLICABLE';
+  if (!scope || scope.scope_sha256 !== old?.scope_sha256 || scope.run_id !== old?.run_id) {
+    technicalReview.value = undefined;
+    technicalNotes.value = Object.fromEntries(applicableCriteria.value.map(({ id }) => [id, { outcome: 'NOT_RUN', note: '', reference: '', sha256: '' }]));
+  }
+}, { flush: 'sync' });
+async function saveTechnicalScope() {
+  const tid = appState.activeTaskId;
+  const scope = technicalScope.value;
+  if (!tid || !scope?.baseline_sha256 || !isManager.value || isProjectClosed.value || busy.value
+      || !technicalReason.value.trim() || (technicalExplicitNA.value && scope.can_mark_not_applicable === false)
+      || (!technicalExplicitNA.value && (scope.work_package || !technicalIds.value.length))) return;
+  busy.value = true;
+  try {
+    await api(`/api/v1/tasks/${tid}/technical-acceptance-scope`, {
+      method: 'PUT', body: JSON.stringify({ baseline_sha256: scope.baseline_sha256,
+        criterion_ids: technicalExplicitNA.value ? [] : technicalIds.value, reason: technicalReason.value.trim() }),
+    });
+    await loadAll(tid);
+    showToast('任务 AC 分配已保存', 'success');
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '保存 AC 分配失败', 'error');
+  } finally { busy.value = false; }
+}
+function artifactTechnical(version: Record<string, unknown>) {
+  return version.technical_acceptance as TechnicalArtifact | null | undefined;
+}
+function technicalBlockers(version: Record<string, unknown>): string[] {
+  return Array.isArray(version.technical_acceptance_blockers) ? version.technical_acceptance_blockers.map(String) : [];
+}
+function technicallyBlocked(version: Record<string, unknown>) {
+  const scope = technicalScope.value;
+  const manifest = artifactTechnical(version);
+  return technicalBlockers(version).length > 0 || scope?.state === 'STALE' || scope?.state === 'UNSCOPED_REQUIRED'
+    || (scope?.state === 'SCOPED' && (!manifest || manifest.scope_sha256 !== scope.scope_sha256
+      || manifest.run_id !== scope.run_id || manifest.artifact_version_id !== String(version.id)));
+}
+function technicalSubmission() {
+  const scope = technicalScope.value;
+  if (scope?.state !== 'SCOPED' || !scope.scope_sha256 || !scope.run_id) return undefined;
+  return { scope_sha256: scope.scope_sha256, run_id: scope.run_id, checks: applicableCriteria.value.flatMap(({ id }) => {
+    const entry = technicalNotes.value[id];
+    return entry?.note.trim() ? [{ criterion_id: id, outcome: entry.outcome, note: entry.note.trim(),
+      evidence: entry.reference.trim() ? [{ reference: entry.reference.trim(), sha256: entry.sha256.trim() }] : [] }] : [];
+  }) };
+}
+
 const artifactVersions = ref<Array<Record<string, unknown>>>([]);
 const artifactQuality = ref<Record<string, unknown> | null>(null);
 const workPackages = ref<Array<Record<string, unknown>>>([]);
@@ -344,7 +421,7 @@ async function loadAll(tid: string) {
   try {
     const [context,tData,avRes,wtRes,aaRes,waeRes] = await Promise.all([
       api<TaskWorkspace>(`/api/v1/tasks/${tid}/workspace`).catch(() => undefined),
-      api<Record<string, unknown> & { workflow_context?: TaskWorkflowContext }>(`/api/v1/tasks/${tid}`),
+      api<Record<string, unknown> & { workflow_context?: TaskWorkflowContext; technical_acceptance?: TechnicalScope }>(`/api/v1/tasks/${tid}`),
       api<Rows & {manual_reworks?: ManualArtifactRework[]}>(`/api/v1/tasks/${tid}/artifact-versions`),
       api<Rows>(`/api/v1/tasks/${tid}/work-timeline`).catch(() => ({items:[]})),
       api<Rows>(`/api/v1/tasks/${tid}/agent-assignments`).catch(() => ({items:[]})),
@@ -358,6 +435,7 @@ async function loadAll(tid: string) {
     workspace.value = context;
     if (!context) resultError.value = '暂时无法读取交付记录';
     task.value = tData;
+    technicalScope.value = tData.technical_acceptance;
     workflowContext.value = tData.workflow_context;
     progressForm.progress = Number(tData.progress ?? 0);
     selectedDeps.value = Array.isArray(tData.dependencies) ? tData.dependencies.map(String) : [];
@@ -387,6 +465,8 @@ watch(
     targetWorkflowStage.value = '';
     reviewing.value = undefined;
     artifactRejection.value = undefined;
+    technicalScope.value = undefined;
+    technicalReview.value = undefined;
     manualReworkDraft.value = undefined;
     manualReworks.value = [];
     artifactForm.manual_rework_id = '';
@@ -519,6 +599,7 @@ async function submitArtifact() {
         uri: artifactForm.uri,
         commit_sha: artifactForm.commit_sha || null,
         metadata,
+        technical_acceptance: technicalSubmission(),
         ...(artifactForm.manual_rework_id ? { manual_rework_id: artifactForm.manual_rework_id } : {}),
       }),
     });
@@ -553,15 +634,23 @@ async function reviewArtifactVersion(vid: string, decision: 'APPROVE' | 'REJECT'
   const version = artifactVersions.value.find(item => String(item.id) === vid);
   if (!tid || busy.value || !version || !isPendingArtifactReview(version)) return;
   const draft = artifactRejection.value;
-  const comment = decision === 'REJECT' ? draft?.reason.trim() : '质量检查通过';
+  if (decision === 'APPROVE' && technicallyBlocked(version)) return;
+  const scoped = decision === 'APPROVE' && technicalScope.value?.state === 'SCOPED';
+  if (scoped && (technicalReview.value?.versionId !== vid || !technicalReview.value.confirmed)) return;
+  const comment = decision === 'REJECT' ? draft?.reason.trim()
+    : (scoped ? technicalReview.value?.comment.trim() : '质量检查通过');
   if (!comment || (decision === 'REJECT' && (draft?.id !== vid || draft.taskId !== tid))
       || (decision === 'APPROVE' && draft)) return;
   busy.value = true;
   try {
     await api(`/api/v1/artifact-versions/${vid}/review`, {
       method: 'POST',
-      body: JSON.stringify({ decision, comment }),
+      body: JSON.stringify({ decision, comment, ...(scoped ? {
+        technical_acceptance: { scope_sha256: artifactTechnical(version)?.scope_sha256,
+          confirmed_criterion_ids: applicableCriteria.value.map(item => item.id) },
+      } : {}) }),
     });
+    technicalReview.value = undefined;
     if (artifactRejection.value === draft) artifactRejection.value = undefined;
     await Promise.all([loadAll(tid), refreshCurrentProject()]);
     showToast(decision === 'APPROVE' ? '交付版本已核准' : '交付版本已驳回', 'success');
@@ -995,6 +1084,38 @@ function toggleDep(depId: string) {
             </p>
           </section>
 
+          <section v-if="technicalScope" data-testid="task-technical-scope" class="p-4 rounded-lg border border-light-outline-variant space-y-2 text-[13px]">
+            <h3 class="font-semibold">任务承担的验收标准（AC）</h3>
+            <p role="status">{{ scopeLabels[technicalScope.state] }}</p>
+            <p v-if="technicalScope.baseline_sha256" class="break-all font-mono text-[12px]">验收基线 {{ technicalScope.baseline_sha256 }}</p>
+            <p v-if="technicalScope.baseline_source?.kind === 'VERSIONED'" class="break-all text-[12px]">
+              规格来源 {{ technicalScope.baseline_source.repository }} · {{ technicalScope.baseline_source.path }} · {{ technicalScope.baseline_source.commit_sha }}
+            </p>
+            <details v-if="technicalScope.requirement_description" class="text-[12px]">
+              <summary class="cursor-pointer">原始需求说明{{ technicalScope.baseline_source?.kind === 'VERSIONED' ? '（参考，以锁定规格为准）' : '（属于当前基准）' }}</summary>
+              <p class="font-medium mt-1">{{ technicalScope.requirement_title }}</p>
+              <p class="whitespace-pre-wrap break-words">{{ technicalScope.requirement_description }}</p>
+            </details>
+            <p v-if="technicalScope.work_package" class="text-[12px]">子工作包只做支持工作。请明确标为不适用并填写理由；需承担 AC 时建立有独立 Run 的任务。</p>
+            <p v-if="technicalScope.reason">分配依据：{{ technicalScope.reason }}</p>
+            <form v-if="isManager && !isProjectClosed && technicalScope.baseline_sha256 && technicalScope.criteria.length" class="space-y-2" @submit.prevent="saveTechnicalScope">
+              <label v-for="criterion in technicalScope.criteria" :key="criterion.id" class="flex gap-2">
+                <input v-model="technicalIds" :value="criterion.id" type="checkbox" :disabled="busy || technicalExplicitNA || technicalScope.work_package" />
+                <span>{{ criterion.id }} · {{ criterion.text }}</span>
+              </label>
+              <label class="flex gap-2"><input v-model="technicalExplicitNA" type="checkbox" :disabled="busy || technicalScope.can_mark_not_applicable === false" />此任务明确不适用任何 AC</label>
+              <p v-if="technicalScope.can_mark_not_applicable === false" class="text-[12px]">已登记技术证据，不能改成不适用；如需调整，须重新分配并提交新制品证据。</p>
+              <textarea v-model="technicalReason" aria-label="AC 分配理由" placeholder="说明分配或不适用的依据" class="w-full border rounded p-2" :disabled="busy"></textarea>
+              <button type="submit" class="text-light-primary" :disabled="busy || !technicalReason.trim() || (!technicalExplicitNA && (technicalScope.work_package || !technicalIds.length))">保存 AC 分配</button>
+            </form>
+            <ul v-else class="space-y-1">
+              <li v-for="criterion in technicalScope.criteria" :key="criterion.id">
+                {{ criterion.id }} · {{ criterion.text }}（{{ criterion.applicable ? '本任务适用' : '仅需求参考' }}）
+              </li>
+            </ul>
+            <p class="text-[12px] text-light-on-surface-variant">这里只审任务技术证据，不代替需求 QA 签收。</p>
+          </section>
+
           <!-- Execution Monitoring & Human Intervention -->
           <section class="p-4 rounded-lg border border-light-outline-variant space-y-3">
             <div class="flex items-center justify-between gap-2">
@@ -1341,6 +1462,20 @@ function toggleDep(depId: string) {
           </div>
 
           <div v-if="showManualArtifact && !isProjectClosed" class="pt-3 border-t border-light-outline-variant space-y-3">
+            <fieldset v-if="technicalScope?.state === 'SCOPED'" class="space-y-2 text-[13px]" :disabled="busy">
+              <legend class="font-medium">技术证据（可留待补测）</legend>
+              <div v-for="(entry, id) in technicalNotes" :key="id" class="flex flex-wrap gap-2">
+                <label>{{ id }}
+                  <select v-model="entry.outcome" :aria-label="id + ' 检查结果'" class="border rounded p-1">
+                    <option value="NOT_RUN">未测试</option><option value="PASS">通过</option><option value="FAIL">失败</option>
+                  </select>
+                </label>
+                <input v-model="entry.note" :aria-label="id + ' 技术说明'" placeholder="技术说明" class="border rounded p-1" />
+                <input v-model="entry.reference" :aria-label="id + ' 证据引用'" placeholder="证据 URI / 引用" class="border rounded p-1" />
+                <input v-model="entry.sha256" :aria-label="id + ' 证据 SHA256'" placeholder="证据 SHA256" class="border rounded p-1" />
+              </div>
+            </fieldset>
+
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
               <select v-model="artifactForm.artifact_type" class="h-9 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px]">
                 <option value="design_doc">design_doc（设计文档）</option>
@@ -1470,6 +1605,18 @@ function toggleDep(depId: string) {
                     :label="String(av.review_status)"
                     :tone="av.review_status === 'APPROVED' ? 'success' : av.review_status === 'REJECTED' ? 'error' : 'warning'"
                   />
+                  <div v-if="artifactTechnical(av)" data-testid="artifact-technical-evidence" class="mt-2 space-y-1 break-all text-[12px]">
+                    <p>技术证据 · Run {{ artifactTechnical(av)?.run_id }} · 制品 {{ artifactTechnical(av)?.artifact_version_id }}</p>
+                    <p>验收基线 {{ artifactTechnical(av)?.baseline_sha256 }}</p>
+                    <p>任务范围 {{ artifactTechnical(av)?.scope_sha256 }}</p>
+                    <div v-for="check in artifactTechnical(av)?.checks" :key="check.criterion_id">
+                      <p>{{ check.criterion_id }} · {{ check.outcome }} · {{ check.note }}</p>
+                      <p v-for="item in check.evidence" :key="item.reference">{{ item.reference }} · {{ item.sha256 }}</p>
+                    </div>
+                  </div>
+                  <p v-if="technicalBlockers(av).length" data-testid="artifact-technical-blockers" role="status" class="text-warning text-[12px]">
+                    技术审核受阻：{{ technicalBlockers(av).join('、') }}
+                  </p>
                   <p v-if="av.review_comment" class="mt-1 whitespace-pre-wrap break-words text-[12px]">
                     {{ av.review_status === 'REJECTED' ? '驳回原因：' : '审核意见：' }}{{ av.review_comment }}
                   </p>
@@ -1482,11 +1629,19 @@ function toggleDep(depId: string) {
                   <button
                     type="button"
                     class="h-7 px-2 rounded bg-success text-on-success text-[11px] font-medium"
-                    :disabled="busy || !!artifactRejection"
-                    @click="reviewArtifactVersion(String(av.id), 'APPROVE')"
+                    :disabled="busy || !!artifactRejection || technicallyBlocked(av)"
+                    @click="technicalScope?.state === 'SCOPED'
+                      ? technicalReview = { versionId: String(av.id), comment: '', confirmed: false }
+                      : reviewArtifactVersion(String(av.id), 'APPROVE')"
                   >
-                    通过
+                    {{ technicalScope?.state === 'SCOPED' ? '审核技术证据' : '通过' }}
                   </button>
+                  <form v-if="technicalReview?.versionId === String(av.id)" class="text-left space-y-2" @submit.prevent="reviewArtifactVersion(String(av.id), 'APPROVE')">
+                    <label class="flex gap-1"><input v-model="technicalReview.confirmed" type="checkbox" :disabled="busy" />已核对当前制品、Run 和全部适用 AC 的技术证据</label>
+                    <textarea v-model="technicalReview.comment" aria-label="技术审核结论" class="w-full border p-1" :disabled="busy"></textarea>
+                    <button type="submit" :disabled="busy || technicallyBlocked(av) || !technicalReview.confirmed || !technicalReview.comment.trim()">确认技术审核通过</button>
+                    <button type="button" :disabled="busy" @click="technicalReview = undefined">取消技术审核</button>
+                  </form>
                   <button
                     type="button"
                     class="h-7 px-2 rounded border border-light-outline-variant text-[11px] font-medium"

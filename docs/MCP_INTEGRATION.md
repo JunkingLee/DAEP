@@ -80,6 +80,8 @@ Task 执行：
 
 项目角色治理仍只接受有相应权限的人类 Member。旧式/特权申请、审批列表、决定及审计沿用已有的 Member MCP 工具；DAEP 1.1 的直接授权、入项任命和本人申请没有新增 MCP 工具。参见[项目角色操作与 API](PROJECT_ROLE_CHANGES.md)。
 
+授权 Agent 用 `get_task_detail` 读取该任务的验收标准、范围及基准。两个制品提交工具可带 `technical_acceptance` 提供适用条款的技术结论和证据，不授予 Agent 审核或独立 QA 权限。共享父 Run 的 Work Package 仅作支持工作；需要独立承担条款时建正式 Task 和 Run。详见[任务技术验收](TASK_TECHNICAL_ACCEPTANCE.md)。
+
 ## 5. 消息方向与执行模型
 
 - Agent → DAEP：Agent 在 Owner 本地运行；MCP Tool 通过 REST API 发送请求，DAEP 验证身份和 Grant 后持久化消息/贡献并审计。

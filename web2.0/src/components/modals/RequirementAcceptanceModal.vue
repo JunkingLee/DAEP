@@ -74,6 +74,7 @@ const blockerLabels: Record<string, string> = {
   RUN_NOT_COMPLETED: '工作流尚未完成',
   ARTIFACT_NOT_APPROVED: '最新制品未获批准',
   ARTIFACT_COMMIT_MISSING: '制品缺少完整交付 Git 提交号',
+  TECHNICAL_REVIEW_REQUIRED: '当前验收基线需要重新交付并完成技术审核',
   ARTIFACT_NOT_DELIVERED: '当前制品版本未出现在该运行的任务交付记录中',
   ARTIFACT_IDENTITY_MISSING: '制品版本信息不完整',
   EVIDENCE_MISSING: '缺少符合要求的验收证据',
