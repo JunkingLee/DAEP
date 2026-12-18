@@ -15,3 +15,9 @@
 - 固定候选镜像 SHA，先演练容器/迁移和 PostgreSQL 备份恢复；以管理员、QA Reviewer、普通成员、两个本地 Agent 在公司隔离现场各走对应流程。单独验证一条必需真机证据用相同制品通过，并验证其模拟结果不能替代真机；没有设备就记 BLOCKED。
 - 确定试用负责人、值班与告警联系、权限撤销、接入/退出标准，监视 readiness、5xx、数据库、队列、磁盘和备份新鲜度。保留异常案例、日志和验收事件，不把 GitHub Actions 当现场验收。
 - 本迁移新增 append-only 表，不修改/回填旧需求；正常运维只做前向升级。**一旦启用版本化需求，不要直接部署不知道版本化门禁的旧代码**：会退回老验收入参。暂停受影响写入和路由，由负责人员从核验过的隔离备份恢复或推进兼容修复，不盲降迁移或丢弃签收记录。
+
+### Upgrade and rollback for the integrated candidate
+
+The two existing 0088 revisions are siblings with different revision IDs. Do not stamp, rename or delete either. Before upgrading, capture the running image digest and Alembic revision, stop writes, and take a verified PostgreSQL 17 backup. Apply `alembic upgrade head` using the candidate migration image (same source as API/worker). Expect exactly `0089_110_acceptance_rework_merge`. On a separate restored database, check that existing receipts/rework records remain readable, existing permissions still apply, and fresh acceptance still rejects stale snapshots. A green readiness probe alone does not establish this.
+
+For rollback to an older candidate, keep the upgraded database intact for investigation. Restore the pre-upgrade backup into a fresh database, verify roles and original Alembic revision, and point the previously recorded image at that database only after smoke checks. Do not merely restart an old image on the new schema, downgrade away a populated branch, or overwrite the upgraded/source database. Reconcile any post-cutover writes before reopening use. Rehearse this in an isolated environment before company deployment.
