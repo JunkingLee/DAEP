@@ -7,8 +7,10 @@ from fastapi import HTTPException
 
 def lock_project_role_changes(c, project_id):
     """Serialize membership and approval mutations in one project (PostgreSQL)."""
+    # This still conflicts with other role writers while allowing foreign-key
+    # KEY SHARE locks for concurrent task/Agent grants referencing the project.
     project = c.execute(
-        'SELECT tenant_id,status FROM projects WHERE id=? FOR UPDATE', (project_id,)
+        'SELECT tenant_id,status FROM projects WHERE id=? FOR NO KEY UPDATE', (project_id,)
     ).fetchone()
     if not project:
         raise HTTPException(404, 'Project not found')
