@@ -139,8 +139,12 @@ def task_technical_scope(c, task_id):
     else:
         state = "SCOPED" if scope["criterion_ids"] else "NOT_APPLICABLE"
     selected_ids = set(scope["criterion_ids"]) if scope and state == "SCOPED" else set()
+    has_technical_attempt = scope and c.execute("""SELECT 1 FROM events WHERE tenant_id=? AND task_id=?
+        AND event_type='artifact.submitted' AND payload::jsonb->'technical_acceptance' IS NOT NULL LIMIT 1""",
+        (origin["tenant_id"], task_id)).fetchone()
     return {
-        "state": state, "task_id": task_id, "work_package": origin["work_package"], "requirement_id": origin["requirement_id"],
+        "state": state, "task_id": task_id, "work_package": origin["work_package"],
+        "can_mark_not_applicable": not bool(has_technical_attempt), "requirement_id": origin["requirement_id"],
         "requirement_title": origin["requirement_title"], "requirement_description": origin["requirement_description"],
         "baseline_sha256": baseline, "baseline_source": baseline_source,
         "scope_sha256": scope["scope_sha256"] if scope and state in ("SCOPED", "NOT_APPLICABLE") else None,
@@ -167,6 +171,8 @@ def configure_technical_scope(c, task_id, scope, body, actor_id, event):
     if not scope["criteria"]:
         raise HTTPException(409, "Requirement has no acceptance criteria")
     selected = set(body.criterion_ids)
+    if not selected and not scope["can_mark_not_applicable"]:
+        raise HTTPException(409, "A task with technical evidence cannot be marked not applicable")
     if selected and scope["work_package"]:
         raise HTTPException(409, "A Work Package is supporting work; assign these criteria to an independent Task and Run")
     criteria = [row["id"] for row in scope["criteria"] if row["id"] in selected]

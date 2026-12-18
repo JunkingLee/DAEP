@@ -119,6 +119,7 @@ type TechnicalScope = {
   requirement_title?: string;
   requirement_description?: string;
   work_package?: boolean;
+  can_mark_not_applicable?: boolean;
   baseline_source?: { kind: string; repository?: string; commit_sha?: string; path?: string };
   baseline_sha256: string | null;
   scope_sha256: string | null;
@@ -151,7 +152,8 @@ async function saveTechnicalScope() {
   const tid = appState.activeTaskId;
   const scope = technicalScope.value;
   if (!tid || !scope?.baseline_sha256 || !isManager.value || isProjectClosed.value || busy.value
-      || !technicalReason.value.trim() || (!technicalExplicitNA.value && (scope.work_package || !technicalIds.value.length))) return;
+      || !technicalReason.value.trim() || (technicalExplicitNA.value && scope.can_mark_not_applicable === false)
+      || (!technicalExplicitNA.value && (scope.work_package || !technicalIds.value.length))) return;
   busy.value = true;
   try {
     await api(`/api/v1/tasks/${tid}/technical-acceptance-scope`, {
@@ -1101,7 +1103,8 @@ function toggleDep(depId: string) {
                 <input v-model="technicalIds" :value="criterion.id" type="checkbox" :disabled="busy || technicalExplicitNA || technicalScope.work_package" />
                 <span>{{ criterion.id }} · {{ criterion.text }}</span>
               </label>
-              <label class="flex gap-2"><input v-model="technicalExplicitNA" type="checkbox" :disabled="busy" />此任务明确不适用任何 AC</label>
+              <label class="flex gap-2"><input v-model="technicalExplicitNA" type="checkbox" :disabled="busy || technicalScope.can_mark_not_applicable === false" />此任务明确不适用任何 AC</label>
+              <p v-if="technicalScope.can_mark_not_applicable === false" class="text-[12px]">已登记技术证据，不能改成不适用；如需调整，须重新分配并提交新制品证据。</p>
               <textarea v-model="technicalReason" aria-label="AC 分配理由" placeholder="说明分配或不适用的依据" class="w-full border rounded p-2" :disabled="busy"></textarea>
               <button type="submit" class="text-light-primary" :disabled="busy || !technicalReason.trim() || (!technicalExplicitNA && (technicalScope.work_package || !technicalIds.length))">保存 AC 分配</button>
             </form>

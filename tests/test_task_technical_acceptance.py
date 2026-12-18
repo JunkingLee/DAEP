@@ -53,6 +53,9 @@ def test_technical_artifact_evidence_covers_only_the_task_scope():
     assert not scope['criteria'][1]['applicable']
     assert configure(['AC-01'], scope['reason'])['scope_sha256'] == scope['scope_sha256']
     failure = submit('Pairing remains absent', scope, 'FAIL')
+    cannot_waive = client.put('/api/v1' + path + '/technical-acceptance-scope', headers=ADMIN,
+        json={'baseline_sha256': scope['baseline_sha256'], 'criterion_ids': [], 'reason': 'Try to ignore failed acceptance'})
+    assert cannot_waive.status_code == 409 and 'cannot be marked not applicable' in cannot_waive.text
     blocked = review(failure, {'decision': 'APPROVE', 'comment': 'Overall tests passed'}, 409)
     assert blocked['detail']['blockers'] == ['TECHNICAL_CHECK_FAILED']
     rejected = review(failure, {'decision': 'REJECT', 'comment': 'Original AC-01 not met'}, 200)
