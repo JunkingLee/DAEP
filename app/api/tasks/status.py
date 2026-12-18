@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from fastapi import Header, HTTPException
 from app.core.schemas import ProgressIn
+from app.api.requirements.versioned_acceptance import protect_accepted_pilot_task
 
 def register_task_status_routes(
     app, conn, actor, require_agent_task_grant, require_task_access, task_project,
@@ -21,7 +22,7 @@ def register_task_status_routes(
             else:
                 require_task_access(c,tid,a,assigned_only=True)
             pid=task_project(c,tid)
-            current_status=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status']
+            current_status=c.execute('SELECT status FROM tasks WHERE id=? FOR UPDATE',(tid,)).fetchone()['status']
             if b.progress==100:
                 workflow_stages=active_workflow_run_stages(c,pid,tid,current_status)
                 if workflow_stages is None: workflow_stages=project_workflow_config(c,pid).get('stages',[])
@@ -49,6 +50,7 @@ def register_task_status_routes(
                     prior_payload.pop('actor_type',None); prior_payload.pop('agent_id',None)
                     if prior_payload != b.model_dump(): raise HTTPException(409,'Idempotency-Key was already used with a different payload')
                     return {'event_id':prior['id'],'task_id':tid,'progress':b.progress,'idempotent_replay':True}
+            protect_accepted_pilot_task(c, tid)
             stamp=now()
             c.execute('UPDATE tasks SET progress=?,status=?,updated_at=? WHERE id=?',(b.progress,'REVIEW' if b.progress==100 else ('IN_PROGRESS' if b.progress>0 else 'READY'),stamp,tid))
             if b.progress==100:
@@ -65,6 +67,8 @@ def register_task_status_routes(
                 require_agent_task_grant(c,a,tid,'task.blocked.report')
             else:
                 require_task_access(c,tid,a,assigned_only=True)
+            c.execute("SELECT id FROM tasks WHERE id=? FOR UPDATE", (tid,))
+            protect_accepted_pilot_task(c, tid)
             c.execute("UPDATE tasks SET status='BLOCKED',updated_at=? WHERE id=?",(now(),tid))
             if a.get('actor_type')!='AGENT':
                 sync_work_package_parent(c,tid,a['id'],'blocked')
