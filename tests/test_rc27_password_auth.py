@@ -162,7 +162,14 @@ def test_rc30_role_matrix_documents_server_side_boundaries():
     # reviewer -> review/acceptance; assignee -> task execution.
     assert "if not is_admin(a): raise HTTPException(403,'Platform administrator required')" in MAIN
     assert "if write and row['role'] not in ('owner', 'manager')" in ACCESS
-    assert "role['role'] not in ('owner','manager','reviewer')" in MAIN
+    guard = MAIN.split("def require_acceptance_reviewer(", 1)[1].split("\ndef ", 1)[0]
+    assert 'actor.get("actor_type") == "AGENT"' in guard
+    assert "WHERE project_id=? AND member_id=?" in guard
+    assert '(pid, actor["id"])' in guard
+    assert 'role["role"] not in ("owner", "manager", "reviewer")' in guard
+    endpoint = MAIN.split("@app.post('/api/v1/requirements/{rid}/acceptance')", 1)[1].split("@app.", 1)[0]
+    assert "lock_acceptance_requirement(c, rid, a, require_project_access," in endpoint
+    assert "require_acceptance_reviewer(c, pid, a, is_admin)" in endpoint
     assert "assigned_only=True" in MAIN
 
 
