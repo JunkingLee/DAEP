@@ -18,6 +18,19 @@ run_path() {
     python -c "import app.main; app.main.bootstrap()"
     alembic upgrade head
     test "$(psql -Atqc 'SELECT version_num FROM alembic_version' "$db")" = "$rev"
+    if [[ "$tag" == rework ]]; then
+      # Extend the real historical HTTP fixture in this disposable checkout.
+      cat >> "$test" <<'PY'
+
+    replacement = call("POST", task_url + "/artifacts", {
+        "artifact_type": "test_report",
+        "uri": "https://example.invalid/rework-migration-a2",
+        "metadata": {"test_summary": {"total": 1, "passed": 1, "failed": 0}},
+        "manual_rework_id": a["id"],
+    }, headers=developer)["artifact_version_id"]
+    assert replacement != current.split("/")[4]
+PY
+    fi
     pytest -q "$test"
   )
   snapshot() {
@@ -29,6 +42,9 @@ run_path() {
   local tables=("$@")
   # Require the primary business row, not just an empty database/tree.
   test "$(psql -Atqc "SELECT count(*) FROM public.${tables[0]}" "$db")" -gt 0
+  if [[ "$tag" == rework ]]; then
+    test "$(psql -Atqc "SELECT count(*) FROM artifact_manual_rework_deliveries d JOIN artifact_manual_reworks r ON (d.rework_id,d.tenant_id,d.project_id,d.task_id)=(r.id,r.tenant_id,r.project_id,r.task_id) WHERE d.replacement_version_id <> r.source_version_id" "$db")" -gt 0
+  fi
   snapshot "$db" > "$tmp/$tag.before"
   (cd "$root"; alembic upgrade head)
   test "$(psql -Atqc 'SELECT version_num FROM alembic_version' "$db")" = '0089_110_acceptance_rework_merge'
