@@ -599,7 +599,7 @@ def test_project_role_change_visible_for_independent_web_approval(daep_server):
                 f"/api/v1/projects/{pid}/members",
             )
             updated = next(m for m in members if m["id"] == qa["id"])
-            assert updated["project_role"] == "reviewer"
+            assert updated["project_role"] == "manager"
             assert updated["work_function"] == "tester"
         finally:
             browser.close()

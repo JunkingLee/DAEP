@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import {
   evidenceTypeLabel,
   formatSlaDuration,
@@ -32,6 +32,10 @@ const selectedPreviewKey = ref('');
 const templateCategory = ref<'ALL' | 'DELIVERY' | 'QUALITY' | 'HOTFIX' | 'ARCHITECTURE'>('ALL');
 const applyingTemplateId = ref<string | null>(null);
 const decidingApproval = ref(false);
+
+// Another project member may submit a request after this tab loaded its summary.
+// Re-read at the governance entry and when the selected project changes.
+watch(() => appState.selectedProjectId, () => { void loadProjectApprovals(); }, { immediate: true });
 
 const sortedStages = computed(() =>
   [...(appState.workflow?.stages || [])].sort((a, b) => a.order - b.order)
@@ -592,7 +596,11 @@ async function exportAuditCsv() {
 
       <!-- Approvals (4 cols) -->
       <section class="xl:col-span-4 bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-3">
-        <h2 class="text-[16px] font-semibold text-light-on-surface">角色变更审批</h2>
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-[16px] font-semibold text-light-on-surface">角色变更审批</h2>
+          <button type="button" class="text-[12px] text-light-primary disabled:opacity-50"
+            :disabled="appState.approvalsState === 'loading'" @click="loadProjectApprovals()">刷新审批列表</button>
+        </div>
         <div v-if="appState.approvalsState === 'idle' || appState.approvalsState === 'loading'"
           role="status" class="py-6 text-center text-[13px] text-light-on-surface-variant">
           正在加载角色变更审批…
