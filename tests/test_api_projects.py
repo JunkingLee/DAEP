@@ -96,7 +96,7 @@ def test_rc20_role_change_requires_independent_owner_approval_and_audit_export()
     assert client.post(f'/api/v1/projects/{pid}/members',headers=ADMIN,json={'member_id':third['id'],'role':'member'}).status_code==200
     manager_h={'Authorization':'Bearer '+token}
     forbidden_grant=client.post(f'/api/v1/projects/{pid}/members',headers=manager_h,json={'member_id':third['id'],'role':'manager'})
-    assert forbidden_grant.status_code==403
+    assert forbidden_grant.status_code==409
     rejected_req=client.post(f'/api/v1/projects/{pid}/role-change-requests',headers=manager_h,json={'member_id':third['id'],'new_role':'manager','reason':'Request manager access'})
     assert rejected_req.status_code==200
     rejected_id=rejected_req.json()['approval_id']
@@ -564,8 +564,11 @@ def test_role_management_separates_direct_grants_and_independent_self_requests()
 
     assert change(direct_path, target_headers, 'member', 'reviewer').status_code == 403
     assert change(direct_path, reviewer_headers, 'member', 'reviewer').status_code == 403
+    outsider_pid, outsider_id, _, _ = setup_project_task()
+    other_project_grant = f'/api/v1/projects/{outsider_pid}/members/{outsider_id}/role'
+    assert change(other_project_grant, manager_headers, 'member', 'manager').status_code == 403
     assert change(base + f'/members/{manager_id}/role', manager_headers, 'member', 'reviewer').status_code == 403
-    assert change(direct_path, manager_headers, 'member', 'manager').status_code == 422
+    assert change(direct_path, manager_headers, 'member', 'owner').status_code == 422
     assert change(base + f'/members/{manager_id}/role', ADMIN, 'member', 'reviewer').status_code == 403
     assert change(direct_path, manager_headers, 'member', 'reviewer', ' ').status_code == 422
     outdated_path = client.post(base + '/role-change-requests', headers=manager_headers,
@@ -628,6 +631,36 @@ def test_role_management_separates_direct_grants_and_independent_self_requests()
     assert decided['status'] == 'APPROVED' and decided['decided_by'] == manager_id
     audits = client.get(base + '/audit?event_type=project.role_change.approved', headers=ADMIN).json()['items']
     assert [record['payload']['approval_id'] for record in audits] == [approval['approval_id']]
+
+    promoted = change(direct_path, manager_headers, 'member', 'manager', 'Appoint project peer')
+    assert promoted.status_code == 200, promoted.text
+    assert current_role(target_id) == 'manager'
+    assert change(direct_path, manager_headers, 'member', 'reviewer').status_code == 403
+    assert client.delete(base + f'/members/{target_id}', headers=manager_headers).status_code == 403
+    assert client.post(base + '/role-change-requests', headers=target_headers,
+                       json={'member_id': target_id, 'new_role': 'reviewer', 'reason': 'Self-change'}).status_code == 403
+    mine = client.get(self_path, headers=target_headers).json()['items']
+    assert len(mine) == 1 and mine[0]['id'] == approval['approval_id']
+
+    candidate = client.post('/api/v1/members', headers=ADMIN, json={'name': 'New appointed manager'}).json()
+    join = {'member_id': candidate['id'], 'role': 'manager', 'reason': 'Appoint on joining'}
+    assert client.post(base + '/members', headers=reviewer_headers, json=join).status_code == 403
+    assert client.post(base + '/members', headers=manager_headers,
+                       json={'member_id': candidate['id'], 'role': 'owner', 'reason': 'Not permitted'}).status_code == 403
+    assert client.post(base + '/members', headers=manager_headers,
+                       json={'member_id': candidate['id'], 'role': 'manager'}).status_code == 422
+    joined = client.post(base + '/members', headers=manager_headers, json=join)
+    assert joined.status_code == 200, joined.text
+    assert current_role(candidate['id']) == 'manager'
+    events = client.get(base + '/audit', headers=ADMIN).json()['items']
+    assigned, = [event for event in events if event['event_type'] == 'project.role_change.assigned'
+                 and event['payload']['new_role'] == 'manager']
+    assert assigned['actor_member_id'] == manager_id
+    assert assigned['payload']['reason'] == 'Appoint project peer'
+    added, = [event for event in events if event['event_type'] == 'project.member.role_set'
+              and event['payload']['member_id'] == candidate['id']]
+    assert added['actor_member_id'] == manager_id
+    assert added['payload']['reason'] == 'Appoint on joining' and added['payload']['previous_role'] is None
 
 
 def test_role_change_preserves_configured_reviewer_and_removed_member_history():

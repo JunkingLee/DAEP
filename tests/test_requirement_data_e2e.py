@@ -638,6 +638,8 @@ def test_manager_direct_role_grant_and_member_self_request_are_separate(daep_ser
         manager_id, manager_user = seed("role-manager", "manager")
         qa_id, qa_user = seed("role-qa-direct", "member")
         own_id, own_user = seed("role-qa-self", "member")
+        new_peer_name = f"role-new-peer-{suffix}"
+        new_peer = post("/members", admin, {"name": new_peer_name, "username": new_peer_name, "password": password})
 
         def current_role(member_id):
             r = api.get("/api/v1" + base + "/members", headers=admin)
@@ -731,5 +733,27 @@ def test_manager_direct_role_grant_and_member_self_request_are_separate(daep_ser
                 response = approvals()
                 assert len(response) == 1 and response[0]["id"] == approval_id
                 assert response[0]["decided_by"] == manager_id
+
+                manager_page.get_by_role("button", name="项目", exact=True).click()
+                manager_page.get_by_role("button", name="管理成员", exact=True).click()
+                qa_row.get_by_role("button", name="修改角色", exact=True).click()
+                direct.get_by_label("新角色").select_option("manager")
+                expect(direct.get_by_label("新角色").locator('option[value="owner"]')).to_have_count(0)
+                direct.get_by_label("变更原因").fill("Peer appointment")
+                with manager_page.expect_response(direct_url) as peer_appointed:
+                    confirm.click()
+                assert peer_appointed.value.ok, peer_appointed.value.text()
+                assert current_role(qa_id) == "manager"
+                expect(qa_row.get_by_role("button", name="修改角色", exact=True)).to_have_count(0)
+                expect(qa_row.get_by_role("button", name="移出项目", exact=True)).to_have_count(0)
+
+                dialog.get_by_label("待加入成员").select_option(new_peer["id"])
+                dialog.get_by_label("加入时项目角色").select_option("manager")
+                dialog.get_by_label("任命原因").fill("Appoint teammate on joining")
+                add_url = re.compile(rf"/api/v1/projects/{pid}/members$")
+                with manager_page.expect_response(lambda response: response.request.method == "POST" and add_url.search(response.url)) as added:
+                    dialog.get_by_role("button", name="+ 加入项目", exact=True).click()
+                assert added.value.ok, added.value.text()
+                assert current_role(new_peer["id"]) == "manager"
             finally:
                 browser.close()

@@ -78,6 +78,8 @@ Task 执行：
 
 其他旧 Member 工作流工具不因此获得 Agent 权限。Agent Token 不得使用 Member 收件箱、成员通知 ack、项目治理、审批、Session 管理、Grant 创建/撤销或其他 Owner 管理操作。
 
+项目角色治理仍只接受有相应权限的人类 Member。旧式/特权申请、审批列表、决定及审计沿用已有的 Member MCP 工具；DAEP 1.1 的直接授权、入项任命和本人申请没有新增 MCP 工具。参见[项目角色操作与 API](PROJECT_ROLE_CHANGES.md)。
+
 ## 5. 消息方向与执行模型
 
 - Agent → DAEP：Agent 在 Owner 本地运行；MCP Tool 通过 REST API 发送请求，DAEP 验证身份和 Grant 后持久化消息/贡献并审计。

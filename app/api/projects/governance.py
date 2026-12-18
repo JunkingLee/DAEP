@@ -14,6 +14,7 @@ def register_project_governance_routes(
     ProjectDecisionIn, task_project,
 ):
     ordinary_roles = {'member', 'reviewer'}
+    direct_grant_roles = ordinary_roles | {'manager'}
 
     def lock_role_changes(c, pid, a):
         # Every role-change writer locks this project before reading membership or approval state.
@@ -102,7 +103,7 @@ def register_project_governance_routes(
         require_member_actor(a)
         if member_id == a['id']:
             raise HTTPException(403, 'Changing your own role directly is not allowed')
-        new_role, reason = validate_role_details(b, ordinary_roles)
+        new_role, reason = validate_role_details(b, direct_grant_roles)
         expected_role = b.get('expected_role')
         if not isinstance(expected_role, str) or expected_role not in ordinary_roles:
             raise HTTPException(422, 'expected_role must be the current member or reviewer role')
@@ -113,7 +114,7 @@ def register_project_governance_routes(
             if previous_role is None:
                 raise HTTPException(404, 'Target is not a project member')
             if previous_role not in ordinary_roles:
-                raise HTTPException(403, 'Direct changes are limited to ordinary member and reviewer roles')
+                raise HTTPException(403, 'Only another ordinary member or reviewer can receive a direct role change')
             if previous_role != expected_role:
                 raise HTTPException(409, 'Target role changed; refresh before applying')
             if previous_role == new_role:
@@ -139,6 +140,8 @@ def register_project_governance_routes(
         new_role, reason = validate_role_details(b, {'member', 'reviewer', 'manager'})
         if not member_id:
             raise HTTPException(422, 'member_id is required')
+        if member_id == a['id']:
+            raise HTTPException(403, 'Use the bounded self-service role request for your own membership')
         with conn() as c:
             project = lock_role_changes(c, pid, a)
             require_project_access(c, pid, a, write=True)

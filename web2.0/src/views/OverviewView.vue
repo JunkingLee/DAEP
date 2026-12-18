@@ -406,7 +406,7 @@ watch(() => appState.selectedProjectId, () => { overviewTab.value = '项目进�
     <ProjectMembersPanel
       v-if="projectMembersOpen && isManager"
       :project-id="currentProject.id"
-      :can-grant-manager="isAdmin || currentProjectRole === 'owner'"
+      :can-grant-manager="isManager"
       :can-grant-owner="isAdmin"
     />
 

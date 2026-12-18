@@ -58,22 +58,32 @@ def register_project_member_routes(
             require_project_access(c,pid,a,write=True)
             if role=='owner' and not is_admin(a):
                 raise HTTPException(403,'Project Owner role cannot be granted directly; use the platform ownership process')
-            if role=='manager' and not is_admin(a):
-                own=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,a['id'])).fetchone()
-                if not own or own['role']!='owner': raise HTTPException(403,'Only project owners may directly grant manager role; use an approval request')
+            if role=='manager' and mid==a['id']:
+                raise HTTPException(403, 'Changing your own role directly is not allowed')
+            actor_role = None if is_admin(a) else c.execute(
+                'SELECT role FROM project_members WHERE project_id=? AND member_id=?', (pid,a['id'])
+            ).fetchone()
+            reason = b.get('reason')
+            if reason is not None and (not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 1000):
+                raise HTTPException(422, 'Role grant reason must contain 1-1000 characters')
+            reason = reason.strip() if reason is not None else None
             member_row=c.execute('SELECT tenant_id FROM members WHERE id=?',(mid,)).fetchone()
             if not member_row: raise HTTPException(404,'Member not found')
             if project['tenant_id'] != member_row['tenant_id']: raise HTTPException(400,'Member belongs to a different tenant')  # recipient tenant is validated against the project tenant before membership mutation
             current=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,mid)).fetchone()
             if current and current['role']!=role:
-                raise HTTPException(409,'Use a project role-change request to change an existing member role')
+                raise HTTPException(409, 'Use the dedicated role-change operation for an existing member')
+            if not current and role == 'manager' and actor_role and actor_role['role'] == 'manager' and reason is None:
+                raise HTTPException(422, 'An audit reason is required to appoint another project Manager')
             if current:
                 c.execute('UPDATE project_members SET work_function=? WHERE project_id=? AND member_id=?',
                           (work_function,pid,mid))
             else:
                 c.execute('INSERT INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,?,?)',
                           (pid,mid,role,work_function,now()))
-            event(c,'project.member.role_set',a['id'],None,{'project_id':pid,'member_id':mid,'role':role},tenant_override=project['tenant_id'])
+            event(c, 'project.member.role_set', a['id'], None,
+                  {'project_id': pid, 'member_id': mid, 'previous_role': current['role'] if current else None,
+                   'role': role, 'reason': reason}, tenant_override=project['tenant_id'])
             return {'project_id':pid,'member_id':mid,'role':role,'work_function':work_function}
     @app.patch('/api/v1/projects/{pid}/members/{member_id}/function')
     def update_project_member_function(pid:str,member_id:str,b:ProjectMemberFunctionIn,authorization:str=Header(None)):

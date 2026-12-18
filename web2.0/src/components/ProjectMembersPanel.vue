@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { api, appState, showToast } from '../store/appStore';
+import { api, appState, currentProjectRole, isAdmin, showToast } from '../store/appStore';
 
 type MemberCandidate = {
   id: string;
@@ -31,6 +31,7 @@ const error = ref('');
 const selectedMemberId = ref('');
 const role = ref('member');
 const workFunction = ref('developer');
+const grantReason = ref('');
 const pendingRemoveId = ref('');
 
 const availableCandidates = computed(() => candidates.value.filter(item => !item.already_member));
@@ -63,7 +64,7 @@ async function loadMembers() {
 }
 
 async function addMember() {
-  if (!selectedMemberId.value) return;
+  if (!selectedMemberId.value || (role.value === 'manager' && !grantReason.value.trim())) return;
   saving.value = true;
   try {
     await api(`/api/v1/projects/${props.projectId}/members`, {
@@ -72,8 +73,11 @@ async function addMember() {
         member_id: selectedMemberId.value,
         role: role.value,
         work_function: workFunction.value,
+        ...(role.value === 'manager' ? { reason: grantReason.value.trim() } : {}),
       }),
     });
+    role.value = 'member';
+    grantReason.value = '';
     await loadMembers();
     showToast('项目成员已添加', 'success');
   } catch (err) {
@@ -160,13 +164,17 @@ onMounted(loadMembers);
               <option value="other">其他</option>
             </select>
           </label>
+          <label v-if="role === 'manager'" class="text-[12px] text-light-on-surface-variant">
+            <span class="block">任命原因</span>
+            <input v-model="grantReason" maxlength="1000" required class="w-full h-9 px-2 rounded border border-light-outline-variant">
+          </label>
           <div class="flex items-end">
-            <button type="button" :disabled="loading || saving || !selectedMemberId" class="w-full h-9 px-3 rounded bg-light-primary text-light-on-primary text-[12px] font-medium disabled:opacity-50" @click="addMember">
+            <button type="button" :disabled="loading || saving || !selectedMemberId || (role === 'manager' && !grantReason.trim())" class="w-full h-9 px-3 rounded bg-light-primary text-light-on-primary text-[12px] font-medium disabled:opacity-50" @click="addMember">
               {{ saving ? '处理中…' : '添加到项目' }}
             </button>
           </div>
         </div>
-        <p class="text-[11px] text-light-on-surface-variant">Owner 角色仅平台管理员可直接授予；项目经理角色仅 Owner 或平台管理员可授予。现有成员角色变更需走角色变更申请，不在此处直接覆盖。</p>
+        <p class="text-[11px] text-light-on-surface-variant">Owner 角色仍仅由平台管理员按原权限处理。项目管理员可为新成员任命同级，需留原因；已有成员请使用「管理成员 → 修改角色」，不能在这里覆盖。</p>
       </div>
 
       <div v-if="loading && !appState.projectMembers.length" class="py-5 text-center text-[12px] text-light-on-surface-variant">正在加载项目成员…</div>
@@ -202,7 +210,8 @@ onMounted(loadMembers);
                   <button type="button" class="text-light-error font-medium mr-2" :disabled="saving" @click="removeMember(member.id)">确认移除</button>
                   <button type="button" class="text-light-on-surface-variant" :disabled="saving" @click="pendingRemoveId = ''">取消</button>
                 </template>
-                <button v-else type="button" class="text-light-error font-medium" :disabled="saving || member.project_role === 'owner' && appState.projectMembers.filter(item => item.project_role === 'owner').length <= 1" @click="pendingRemoveId = member.id">
+                <button v-else-if="!['manager', 'owner'].includes(member.project_role) || isAdmin || currentProjectRole === 'owner'"
+                  type="button" class="text-light-error font-medium" :disabled="saving || member.project_role === 'owner' && appState.projectMembers.filter(item => item.project_role === 'owner').length <= 1" @click="pendingRemoveId = member.id">
                   移除
                 </button>
               </td>

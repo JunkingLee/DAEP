@@ -315,7 +315,7 @@ def report_work_package_result(task_id: str, outcome: str, summary: str, idempot
 
 @mcp.tool()
 def request_project_role_change(project_id: str, member_id: str, new_role: str, reason: str) -> dict:
-    """Request a governed project role change; a different project owner must approve."""
+    """Request a legacy or privileged role change for independent Owner/platform-admin review."""
     return call('POST',f'/api/v1/projects/{project_id}/role-change-requests',{'member_id':member_id,'new_role':new_role,'reason':reason})
 
 @mcp.tool()
@@ -325,7 +325,7 @@ def list_project_approvals(project_id: str, status: str = "PENDING") -> dict:
 
 @mcp.tool()
 def decide_project_approval(project_id: str, approval_id: str, decision: str, reason: str) -> dict:
-    """Approve or reject a role-change request as a project owner."""
+    """Decide an eligible request independently; Managers may decide ordinary self-service requests only."""
     return call('POST',f'/api/v1/projects/{project_id}/approvals/{approval_id}/decision',{'decision':decision,'reason':reason})
 
 @mcp.tool()
