@@ -630,7 +630,8 @@ async function exportAuditCsv() {
             <p v-else-if="ap.status === 'PENDING' && !isProjectClosed" class="text-[12px] text-light-on-surface-variant">
               <span v-if="ap.requester_member_id === appState.me?.id">你是申请人，不能批准或拒绝自己的申请。</span>
               <span v-else>当前账号无权审批此申请。</span>
-              请联系申请人以外的项目 Owner 或平台管理员，在「治理与门禁 → 角色变更审批」中处理。
+              <template v-if="ap.payload?.request_kind === 'SELF'">请联系申请人以外的项目管理员、Owner 或平台管理员处理。</template>
+              <template v-else>请联系申请人以外的项目 Owner 或平台管理员，在「治理与门禁 → 角色变更审批」中处理。</template>
             </p>
           </div>
         </div>
