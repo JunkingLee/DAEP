@@ -3,6 +3,9 @@ from app.api.requirements.versioned_acceptance import protect_accepted_pilot_tas
 import json, uuid
 from fastapi import HTTPException, Header
 
+from app.api.artifacts.manual_rework import (
+    latest_task_run_id, list_manual_reworks, register_manual_rework_route, validate_manual_rework_link,
+)
 from app.core.quality.artifacts import assess_artifact_quality
 from app.core.schemas import ArtifactIn
 
@@ -55,6 +58,17 @@ def register_artifact_review_routes(
         if row and row['role'] in ('owner', 'manager', 'reviewer'):
             return 'PROJECT_ROLE'
         return None
+
+    def artifact_review_authorization(c, pid, tid, agent_id, member):
+        if is_admin(member):
+            return 'PLATFORM_ADMIN'
+        if _agent_owner_review_authority(c, member['id'], tid, agent_id):
+            return 'AGENT_OWNER'
+        role = c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',
+                         (pid, member['id'])).fetchone()
+        return 'PROJECT_ROLE' if role and role['role'] in ('owner','manager','reviewer') else None
+
+    register_manual_rework_route(app, conn, actor, require_task_access, artifact_review_authorization, event, now)
 
     @app.get('/api/v1/tasks/{tid}/artifact-quality')
     def task_artifact_quality(tid: str, authorization: str = Header(None)):
@@ -123,6 +137,8 @@ def register_artifact_review_routes(
             ).fetchone()
             tenant = project_row['tenant_id']
             project_id = project_row['project_id']
+            if b.manual_rework_id:
+                validate_manual_rework_link(c, b.manual_rework_id, tenant, project_id, tid, a)
             quality_snapshot = artifact_quality_policy_snapshot(c, project_id, project_row['status'])
             wp = c.execute('SELECT correlation_id,id FROM task_work_packages WHERE child_task_id=?', (tid,)).fetchone()
             version_number = int(c.execute(
@@ -142,11 +158,19 @@ def register_artifact_review_routes(
                 (version_id, aid, tid, wp['id'] if wp else None, version_number, actor_type, actor_member_id,
                  agent_id, tenant, 'PENDING', submitted_at, json.dumps(quality_snapshot, sort_keys=True)),
             )
+            if b.manual_rework_id:
+                c.execute("""INSERT INTO artifact_manual_rework_deliveries
+                    (rework_id,tenant_id,project_id,task_id,replacement_version_id,linked_at)
+                    VALUES(?,?,?,?,?,?)""", (b.manual_rework_id, tenant, project_id, tid, version_id, submitted_at))
+                event(c, 'artifact.manual_rework.resubmitted', a['id'], tid, {
+                    'manual_rework_id': b.manual_rework_id, 'replacement_version_id': version_id,
+                }, tenant_override=tenant)
             event(c, 'artifact.submitted', a['id'], tid, {
                 'artifact_id': aid, 'artifact_version_id': version_id, 'version_number': version_number,
                 'actor_type': actor_type, 'agent_id': agent_id, 'uri': b.uri,
                 'work_package_id': wp['id'] if wp else None,
                 'correlation_id': wp['correlation_id'] if wp else None,
+                'workflow_run_id': latest_task_run_id(c, tenant, project_id, tid),
             })
             quality_report = artifact_version_quality(c, version_id)
             quality_risks = record_project_quality_risks(c, version_id, quality_report, a['id'])
@@ -321,7 +345,11 @@ def register_artifact_review_routes(
                 try: item['metadata']=json.loads(item.get('metadata') or '{}')
                 except Exception: item['metadata']={}
                 result.append(item)
-            return {'items': result, 'total': len(result)}
+            scope = c.execute("""SELECT p.id,p.tenant_id FROM tasks t
+                JOIN requirements r ON r.id=t.requirement_id JOIN projects p ON p.id=r.project_id WHERE t.id=?""",
+                (tid,)).fetchone()
+            manual_reworks = list_manual_reworks(c, scope['tenant_id'], scope['id'], task_id=tid) if scope else []
+            return {'items': result, 'total': len(result), 'manual_reworks': manual_reworks}
 
     @app.post('/api/v1/artifact-versions/{version_id}/review')
     def review_artifact_version(version_id:str,b:dict,authorization:str=Header(None)):
@@ -345,15 +373,9 @@ def register_artifact_review_routes(
             if not version: raise HTTPException(404,'Artifact version not found')
             pid=task_project(c,version['task_id'])
             if not pid: raise HTTPException(404,'Task not found')
-            if is_admin(a):
-                authorization_source='PLATFORM_ADMIN'
-            elif _agent_owner_review_authority(c,a['id'],version['task_id'],version['agent_id']):
-                authorization_source='AGENT_OWNER'
-            else:
-                role=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,a['id'])).fetchone()
-                if not role or role['role'] not in ('owner','manager','reviewer'):
-                    raise HTTPException(403,'Reviewer role required')
-                authorization_source='PROJECT_ROLE'
+            authorization_source = artifact_review_authorization(c, pid, version['task_id'], version['agent_id'], a)
+            if not authorization_source:
+                raise HTTPException(403,'Reviewer role required')
             if version['review_status']!='PENDING': raise HTTPException(409,'Artifact version has already been reviewed')
             latest=c.execute('SELECT MAX(version_number) AS n FROM artifact_versions WHERE task_id=?',(version['task_id'],)).fetchone()['n']
             if decision=='APPROVE' and int(version['version_number'])!=int(latest):
@@ -372,6 +394,7 @@ def register_artifact_review_routes(
                 'artifact_version_id':version_id,'artifact_id':version['artifact_id'],
                 'version_number':version['version_number'],'work_package_id':version['work_package_id'],
                 'decision':decision,'comment':comment,'review_status':status,
+                'workflow_run_id':latest_task_run_id(c, version['tenant_id'], pid, version['task_id']),
                 'authorization_source':authorization_source})
             return {'artifact_version_id':version_id,'artifact_id':version['artifact_id'],
                 'version_number':version['version_number'],'review_status':status,

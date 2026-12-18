@@ -64,6 +64,7 @@ class WorkPackageIn(BaseModel):
     sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)
 
 class ArtifactIn(BaseModel):
+    manual_rework_id:Optional[str]=Field(default=None,min_length=1,max_length=120)
     artifact_type:str=Field(min_length=1,max_length=80)
     uri:str=Field(min_length=1,max_length=2048)
     commit_sha:Optional[str]=None

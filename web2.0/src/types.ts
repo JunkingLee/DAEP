@@ -263,7 +263,7 @@ export interface ApprovalItem {
   project_id: string;
   action: string;
   payload: Record<string, unknown>;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
   can_decide: boolean;
   requester_member_id: string;
   decided_by: string | null;
@@ -441,4 +441,19 @@ export interface NotificationPrefs {
   collaboration_expiry_reminders: boolean;
   reminder_days: number[];
   updated_at?: string;
+}
+
+export interface ManualArtifactRework {
+  id: string;
+  task_id: string;
+  run_id: string | null;
+  source_version_id: string;
+  source_version_number: number;
+  source_review_event_id: string;
+  source_review_reason: string;
+  responsible_member_id: string;
+  responsible_name: string;
+  status: 'OPEN' | 'RESUBMITTED';
+  replacement_version_id: string | null;
+  replacement_version_number: number | null;
 }

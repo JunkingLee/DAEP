@@ -311,7 +311,7 @@ def test_rc41_project_member_removal_cleans_assignments_and_preserves_owner_guar
         headers={'Authorization':'Bearer '+owned_agent.json()['token']})
     assert accepted_collab.status_code==200,accepted_collab.text
 
-    # Existing role changes must go through the independent approval workflow.
+    # Existing membership writes cannot overwrite a role; role changes use a dedicated route.
     direct_change=client.post(f'/api/v1/projects/{pid}/members',headers=manager_headers,json={
         'member_id':member_id,'role':'reviewer','work_function':'tester'})
     assert direct_change.status_code==409,direct_change.text
@@ -345,8 +345,8 @@ def test_rc41_project_member_removal_cleans_assignments_and_preserves_owner_guar
     db.commit()
     db.close()
 
-    role_request=client.post(f'/api/v1/projects/{pid}/role-change-requests',headers=manager_headers,
-        json={'member_id':member_id,'new_role':'reviewer','reason':'Review access requested'})
+    role_request=client.post(f'/api/v1/projects/{pid}/role-change-requests/self',headers=member_headers,
+        json={'new_role':'reviewer','reason':'Review access requested'})
     assert role_request.status_code==200,role_request.text
 
     removed=client.delete(f'/api/v1/projects/{pid}/members/{member_id}',headers=manager_headers)

@@ -5,64 +5,199 @@ import uuid
 
 from fastapi import Header, HTTPException
 
+from app.api.projects.member_role_changes import lock_project_role_changes, protect_workflow_approver
+
 
 def register_project_governance_routes(
     app, conn, actor, require_project_access, require_member_actor,
     begin_serialized_write, is_admin, event, now, DATABASE_URL,
     ProjectDecisionIn, task_project,
 ):
+    ordinary_roles = {'member', 'reviewer'}
+    direct_grant_roles = ordinary_roles | {'manager'}
+
+    def lock_role_changes(c, pid, a):
+        # Every role-change writer locks this project before reading membership or approval state.
+        begin_serialized_write(c)
+        require_project_access(c, pid, a)
+        return lock_project_role_changes(c, pid)
+
+    def member_role(c, pid, member_id, *, lock=False):
+        sql = 'SELECT role FROM project_members WHERE project_id=? AND member_id=?'
+        if lock and DATABASE_URL.startswith(('postgresql://', 'postgres://')):
+            sql += ' FOR UPDATE'
+        row = c.execute(sql, (pid, member_id)).fetchone()
+        return row['role'] if row else None
+
+    def validate_role_details(b, allowed_roles):
+        new_role, reason = b.get('new_role'), b.get('reason')
+        if not isinstance(new_role, str) or new_role not in allowed_roles:
+            raise HTTPException(422, 'Requested role is not supported')
+        if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 1000:
+            raise HTTPException(422, 'Role change reason must contain 1-1000 characters')
+        return new_role, reason.strip()
+
+    def ensure_no_pending_role_change(c, pid, member_id):
+        rows = c.execute(
+            "SELECT payload FROM project_approvals "
+            "WHERE project_id=? AND action='PROJECT_ROLE_CHANGE' AND status='PENDING'", (pid,)
+        ).fetchall()
+        if any(json.loads(row['payload']).get('member_id') == member_id for row in rows):
+            raise HTTPException(409, 'This member already has a pending role change; decide it first')
+
+    def create_approval(c, pid, tenant_id, actor_id, payload):
+        aid='apr_'+uuid.uuid4().hex
+        c.execute(
+            "INSERT INTO project_approvals(id,project_id,tenant_id,requester_member_id,action,payload,status,created_at) "
+            "VALUES(?,?,?,?,?,?,'PENDING',?)",
+            (aid, pid, tenant_id, actor_id, 'PROJECT_ROLE_CHANGE', json.dumps(payload), now()),
+        )
+        event(c, 'project.role_change.requested', actor_id, None,
+              {'approval_id': aid, 'project_id': pid, **payload}, tenant_override=tenant_id)
+        return {'approval_id': aid, 'status': 'PENDING', 'project_id': pid, 'payload': payload}
+
+    def approval_view(row, pid, can_decide=False):
+        return {'id': row['id'], 'project_id': pid, 'action': row['action'],
+                'payload': json.loads(row['payload']), 'status': row['status'],
+                'requester_member_id': row['requester_member_id'], 'decided_by': row['decided_by'],
+                'decision_reason': row['decision_reason'], 'created_at': row['created_at'],
+                'decided_at': row['decided_at'], 'can_decide': can_decide}
+
+    @app.get('/api/v1/projects/{pid}/role-change-requests/self')
+    def my_project_role_changes(pid: str, authorization: str = Header(None)):
+        a = actor(authorization)
+        require_member_actor(a)
+        with conn() as c:
+            require_project_access(c, pid, a)
+            if not member_role(c, pid, a['id']):
+                raise HTTPException(403, 'Project membership required')
+            rows = c.execute(
+                "SELECT * FROM project_approvals WHERE project_id=? AND requester_member_id=? "
+                "AND action='PROJECT_ROLE_CHANGE' ORDER BY created_at DESC,id DESC", (pid, a['id']),
+            ).fetchall()
+            return {'items': [approval_view(row, pid) for row in rows
+                              if json.loads(row['payload']).get('request_kind') == 'SELF'][:30]}
+
+    @app.post('/api/v1/projects/{pid}/role-change-requests/self')
+    def request_my_project_role_change(pid: str, b: dict, authorization: str = Header(None)):
+        a = actor(authorization)
+        require_member_actor(a)
+        if set(b) - {'new_role', 'reason'}:
+            raise HTTPException(422, 'Self-service requests only accept new_role and reason')
+        new_role, reason = validate_role_details(b, ordinary_roles)
+        with conn() as c:
+            project = lock_role_changes(c, pid, a)
+            current = member_role(c, pid, a['id'], lock=True)
+            if current not in ordinary_roles:
+                raise HTTPException(403, 'Self-service only supports current project members and reviewers')
+            if current == new_role:
+                raise HTTPException(409, 'Member already has requested role')
+            ensure_no_pending_role_change(c, pid, a['id'])
+            return create_approval(c, pid, project['tenant_id'], a['id'],
+                                   {'member_id': a['id'], 'previous_role': current, 'new_role': new_role,
+                                    'reason': reason, 'request_kind': 'SELF'})
+
+    @app.patch('/api/v1/projects/{pid}/members/{member_id}/role')
+    def directly_change_project_role(pid: str, member_id: str, b: dict, authorization: str = Header(None)):
+        a = actor(authorization)
+        require_member_actor(a)
+        if member_id == a['id']:
+            raise HTTPException(403, 'Changing your own role directly is not allowed')
+        new_role, reason = validate_role_details(b, direct_grant_roles)
+        expected_role = b.get('expected_role')
+        if not isinstance(expected_role, str) or expected_role not in ordinary_roles:
+            raise HTTPException(422, 'expected_role must be the current member or reviewer role')
+        with conn() as c:
+            project = lock_role_changes(c, pid, a)
+            require_project_access(c, pid, a, write=True)
+            previous_role = member_role(c, pid, member_id, lock=True)
+            if previous_role is None:
+                raise HTTPException(404, 'Target is not a project member')
+            if previous_role not in ordinary_roles:
+                raise HTTPException(403, 'Only another ordinary member or reviewer can receive a direct role change')
+            if previous_role != expected_role:
+                raise HTTPException(409, 'Target role changed; refresh before applying')
+            if previous_role == new_role:
+                raise HTTPException(409, 'Member already has requested role')
+            ensure_no_pending_role_change(c, pid, member_id)
+            protect_workflow_approver(c, pid, member_id, previous_role)
+            changed = c.execute(
+                'UPDATE project_members SET role=? WHERE project_id=? AND member_id=? AND role=?',
+                (new_role, pid, member_id, previous_role),
+            )
+            if changed.rowcount != 1:
+                raise HTTPException(409, 'Target role changed while update was being applied')
+            event(c, 'project.role_change.assigned', a['id'], None,
+                  {'project_id': pid, 'member_id': member_id, 'previous_role': previous_role,
+                   'new_role': new_role, 'reason': reason}, tenant_override=project['tenant_id'])
+            return {'project_id': pid, 'member_id': member_id, 'role': new_role}
+
     @app.post('/api/v1/projects/{pid}/role-change-requests')
     def request_project_role_change(pid:str,b:dict,authorization:str=Header(None)):
-        a=actor(authorization); member_id=str(b.get('member_id','')).strip(); new_role=str(b.get('new_role','')).strip()
-        reason=str(b.get('reason','')).strip()
-        if not member_id or new_role not in ('member','reviewer','manager') or not reason or len(reason)>1000:
-            raise HTTPException(422,'member_id, valid new_role and reason (1-1000 chars) are required')
+        a = actor(authorization)
+        require_member_actor(a)
+        member_id = str(b.get('member_id', '')).strip()
+        new_role, reason = validate_role_details(b, {'member', 'reviewer', 'manager'})
+        if not member_id:
+            raise HTTPException(422, 'member_id is required')
+        if member_id == a['id']:
+            raise HTTPException(403, 'Use the bounded self-service role request for your own membership')
         with conn() as c:
-            require_project_access(c,pid,a,write=True)
-            target=c.execute('SELECT tenant_id FROM members WHERE id=?',(member_id,)).fetchone()
-            project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
-            if not target or target['tenant_id']!=project['tenant_id']: raise HTTPException(404,'Member not found in project tenant')
-            if not c.execute('SELECT 1 FROM project_members WHERE project_id=? AND member_id=?',(pid,member_id)).fetchone(): raise HTTPException(404,'Target is not a project member')
-            current=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,member_id)).fetchone()['role']
-            if current==new_role: raise HTTPException(409,'Member already has requested role')
-            aid='apr_'+uuid.uuid4().hex
-            payload={'member_id':member_id,'previous_role':current,'new_role':new_role,'reason':reason}
-            c.execute("INSERT INTO project_approvals(id,project_id,tenant_id,requester_member_id,action,payload,status,created_at) VALUES(?,?,?,?,? ,?,'PENDING',?)",
-                      (aid,pid,project['tenant_id'],a['id'],'PROJECT_ROLE_CHANGE',json.dumps(payload),now()))
-            event(c,'project.role_change.requested',a['id'],None,{'approval_id':aid,'project_id':pid,**payload},tenant_override=project['tenant_id'])
-            return {'approval_id':aid,'status':'PENDING','project_id':pid,'payload':payload}
-    
-    def can_decide_project_approvals(c, pid, member):
+            project = lock_role_changes(c, pid, a)
+            require_project_access(c, pid, a, write=True)
+            target = c.execute('SELECT tenant_id FROM members WHERE id=?', (member_id,)).fetchone()
+            if not target or target['tenant_id'] != project['tenant_id']:
+                raise HTTPException(404, 'Member not found in project tenant')
+            current = member_role(c, pid, member_id, lock=True)
+            if current is None:
+                raise HTTPException(404, 'Target is not a project member')
+            if current == 'owner':
+                raise HTTPException(403, 'Project Owner changes require the platform ownership process')
+            if current == new_role:
+                raise HTTPException(409, 'Member already has requested role')
+            if current in ordinary_roles and new_role in ordinary_roles:
+                raise HTTPException(409, 'Use member role assignment or the self-service request for this role change')
+            ensure_no_pending_role_change(c, pid, member_id)
+            return create_approval(c, pid, project['tenant_id'], a['id'],
+                                   {'member_id': member_id, 'previous_role': current,
+                                    'new_role': new_role, 'reason': reason})
+
+    def decision_role(c, pid, member):
         if member.get('actor_type') != 'MEMBER':
+            return None
+        return 'platform_admin' if is_admin(member) else member_role(c, pid, member['id'])
+
+    def can_decide_project_approval(role, actor_id, row):
+        if (row['requester_member_id'] == actor_id or row['status'] != 'PENDING'
+                or row['action'] != 'PROJECT_ROLE_CHANGE'):
             return False
-        if is_admin(member):
+        if role in ('owner', 'platform_admin'):
             return True
-        role = c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',
-                         (pid, member['id'])).fetchone()
-        return bool(role and role['role'] == 'owner')
+        payload = json.loads(row['payload'])
+        return (role == 'manager' and payload.get('request_kind') == 'SELF'
+                and payload.get('member_id') == row['requester_member_id']
+                and payload.get('previous_role') in ordinary_roles
+                and payload.get('new_role') in ordinary_roles)
 
     @app.get('/api/v1/projects/{pid}/approvals')
     def list_project_approvals(pid:str,status:str='PENDING',limit:int=100,authorization:str=Header(None)):
-        a=actor(authorization); limit=max(1,min(limit,200))
+        a = actor(authorization)
+        limit = max(1, min(limit, 200))
         with conn() as c:
-            require_project_access(c,pid,a)
+            require_project_access(c, pid, a)
+            project = c.execute('SELECT status FROM projects WHERE id=?', (pid,)).fetchone()
             query = 'SELECT * FROM project_approvals WHERE project_id=?'
             params = (pid,)
             if status != 'ALL':
                 query += ' AND status=?'
                 params += (status,)
             rows = c.execute(query + ' ORDER BY created_at DESC,id DESC LIMIT ?', params + (limit,)).fetchall()
-            can_decide = can_decide_project_approvals(c, pid, a)
+            role = decision_role(c, pid, a)
             return {'items': [
-                {'id': row['id'], 'project_id': pid, 'action': row['action'], 'payload': json.loads(row['payload']),
-                 'status': row['status'], 'requester_member_id': row['requester_member_id'],
-                 'decided_by': row['decided_by'], 'decision_reason': row['decision_reason'],
-                 'created_at': row['created_at'], 'decided_at': row['decided_at'],
-                 'can_decide': (can_decide and row['requester_member_id'] != a['id']
-                                and row['status'] == 'PENDING' and row['action'] == 'PROJECT_ROLE_CHANGE')}
+                approval_view(row, pid, project['status'] != 'CLOSED' and can_decide_project_approval(role, a['id'], row))
                 for row in rows
             ]}
-    
+
     @app.post('/api/v1/projects/{pid}/approvals/{approval_id}/decision')
     def decide_project_approval(pid:str,approval_id:str,b:dict,authorization:str=Header(None)):
         a=actor(authorization)
@@ -70,10 +205,10 @@ def register_project_governance_routes(
         decision=str(b.get('decision','')).upper(); reason=str(b.get('reason','')).strip()
         if decision not in ('APPROVE','REJECT') or not reason or len(reason)>1000: raise HTTPException(422,'decision must be APPROVE or REJECT and reason is required')
         with conn() as c:
-            begin_serialized_write(c)
-            require_project_access(c,pid,a)
-            if not can_decide_project_approvals(c, pid, a):
-                raise HTTPException(403, 'Project owner approval required')
+            lock_role_changes(c, pid, a)
+            role = decision_role(c, pid, a)
+            if role not in ('platform_admin', 'owner', 'manager'):
+                raise HTTPException(403, 'Project role approval is not allowed')
             approval_sql='SELECT * FROM project_approvals WHERE id=? AND project_id=?'
             if DATABASE_URL.startswith(('postgresql://','postgres://')): approval_sql += ' FOR UPDATE'
             row=c.execute(approval_sql,(approval_id,pid)).fetchone()
@@ -82,11 +217,15 @@ def register_project_governance_routes(
             if row['requester_member_id']==a['id']: raise HTTPException(403,'Requester cannot approve their own request')
             payload=json.loads(row['payload'])
             if row['action']!='PROJECT_ROLE_CHANGE': raise HTTPException(409,'Unsupported approval action')
+            if not can_decide_project_approval(role, a['id'], row):
+                raise HTTPException(403, 'Project Owner or platform administrator approval required')
             if decision=='APPROVE':
-                target_sql='SELECT role FROM project_members WHERE project_id=? AND member_id=?'
-                if DATABASE_URL.startswith(('postgresql://','postgres://')): target_sql += ' FOR UPDATE'
-                current=c.execute(target_sql,(pid,payload['member_id'])).fetchone()
-                if not current or current['role']!=payload['previous_role']: raise HTTPException(409,'Target role changed since request; submit a new request')
+                current = member_role(c, pid, payload['member_id'], lock=True)
+                if current == 'owner':
+                    raise HTTPException(403, 'Project Owner changes require the platform ownership process')
+                if current != payload['previous_role']:
+                    raise HTTPException(409, 'Target role changed since request; reject the stale request')
+                protect_workflow_approver(c, pid, payload['member_id'], current)
                 changed=c.execute('UPDATE project_members SET role=? WHERE project_id=? AND member_id=? AND role=?',
                     (payload['new_role'],pid,payload['member_id'],payload['previous_role']))
                 if changed.rowcount!=1: raise HTTPException(409,'Target role changed while approval was being applied')

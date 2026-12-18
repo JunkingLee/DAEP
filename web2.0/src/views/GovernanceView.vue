@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import {
   evidenceTypeLabel,
   formatSlaDuration,
@@ -32,6 +32,10 @@ const selectedPreviewKey = ref('');
 const templateCategory = ref<'ALL' | 'DELIVERY' | 'QUALITY' | 'HOTFIX' | 'ARCHITECTURE'>('ALL');
 const applyingTemplateId = ref<string | null>(null);
 const decidingApproval = ref(false);
+
+// Another project member may submit a request after this tab loaded its summary.
+// Re-read at the governance entry and when the selected project changes.
+watch(() => appState.selectedProjectId, () => { void loadProjectApprovals(); }, { immediate: true });
 
 const sortedStages = computed(() =>
   [...(appState.workflow?.stages || [])].sort((a, b) => a.order - b.order)
@@ -592,7 +596,11 @@ async function exportAuditCsv() {
 
       <!-- Approvals (4 cols) -->
       <section class="xl:col-span-4 bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-3">
-        <h2 class="text-[16px] font-semibold text-light-on-surface">角色变更审批</h2>
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-[16px] font-semibold text-light-on-surface">角色变更审批</h2>
+          <button type="button" class="text-[12px] text-light-primary disabled:opacity-50"
+            :disabled="appState.approvalsState === 'loading'" @click="loadProjectApprovals()">刷新审批列表</button>
+        </div>
         <div v-if="appState.approvalsState === 'idle' || appState.approvalsState === 'loading'"
           role="status" class="py-6 text-center text-[13px] text-light-on-surface-variant">
           正在加载角色变更审批…
@@ -618,8 +626,8 @@ async function exportAuditCsv() {
                 </div>
               </div>
               <StatusTag
-                :label="ap.status === 'APPROVED' ? '已批准' : ap.status === 'REJECTED' ? '已拒绝' : '待审批'"
-                :tone="ap.status === 'APPROVED' ? 'success' : ap.status === 'REJECTED' ? 'error' : 'warning'"
+                :label="ap.status === 'APPROVED' ? '已批准' : ap.status === 'REJECTED' ? '已拒绝' : ap.status === 'CANCELLED' ? '已取消' : '待审批'"
+                :tone="ap.status === 'APPROVED' ? 'success' : ap.status === 'REJECTED' ? 'error' : ap.status === 'CANCELLED' ? 'neutral' : 'warning'"
               />
             </div>
             <p class="text-[12px] text-light-on-surface-variant">{{ ap.payload?.reason || '无说明' }}</p>
@@ -627,6 +635,12 @@ async function exportAuditCsv() {
               <button type="button" class="px-2.5 py-1 rounded bg-light-primary text-light-on-primary text-[11px]" :disabled="decidingApproval" @click="decideApproval(ap.id, 'APPROVE')">批准</button>
               <button type="button" class="px-2.5 py-1 rounded border border-light-error text-light-error text-[11px]" :disabled="decidingApproval" @click="decideApproval(ap.id, 'REJECT')">拒绝</button>
             </div>
+            <p v-else-if="ap.status === 'PENDING' && !isProjectClosed" class="text-[12px] text-light-on-surface-variant">
+              <span v-if="ap.requester_member_id === appState.me?.id">你是申请人，不能批准或拒绝自己的申请。</span>
+              <span v-else>当前账号无权审批此申请。</span>
+              <template v-if="ap.payload?.request_kind === 'SELF'">请联系申请人以外的项目管理员、Owner 或平台管理员处理。</template>
+              <template v-else>请联系申请人以外的项目 Owner 或平台管理员，在「治理与门禁 → 角色变更审批」中处理。</template>
+            </p>
           </div>
         </div>
       </section>

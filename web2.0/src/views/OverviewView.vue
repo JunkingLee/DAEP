@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { projectRoleLabel, taskStatusMeta, workFunctionLabel } from '../api';
 import StatusTag from '../components/StatusTag.vue';
 import ProjectMembersPanel from '../components/ProjectMembersPanel.vue';
+import ProjectRoleSelfService from '../components/ProjectRoleSelfService.vue';
 import {
   api,
   appState,
@@ -405,7 +406,7 @@ watch(() => appState.selectedProjectId, () => { overviewTab.value = '项目进�
     <ProjectMembersPanel
       v-if="projectMembersOpen && isManager"
       :project-id="currentProject.id"
-      :can-grant-manager="isAdmin || currentProjectRole === 'owner'"
+      :can-grant-manager="isManager"
       :can-grant-owner="isAdmin"
     />
 
@@ -741,6 +742,7 @@ watch(() => appState.selectedProjectId, () => { overviewTab.value = '项目进�
         <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-4">
           <header class="flex items-center justify-between gap-2">
             <h2 class="text-[18px] font-semibold text-light-on-surface">项目成员 ({{ appState.projectMembers.length }})</h2>
+            <ProjectRoleSelfService />
             <button
               v-if="isManager"
               type="button"

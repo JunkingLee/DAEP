@@ -549,8 +549,10 @@ def test_project_role_change_visible_for_independent_web_approval(daep_server):
             owner_page.get_by_role("button", name="管理成员", exact=True).click()
             request = owner_page.locator("section").filter(
                 has=owner_page.get_by_role("heading", name="发起角色变更审批申请", exact=True))
+            expect(request.get_by_text("申请人不能批准或拒绝自己的申请")).to_be_visible()
+            expect(request.get_by_text("如果你是唯一的 Owner，请联系非申请人的平台管理员")).to_be_visible()
             request.get_by_role("combobox").nth(0).select_option(qa["id"])
-            request.get_by_role("combobox").nth(1).select_option("reviewer")
+            request.get_by_role("combobox").nth(1).select_option("manager")
             request.get_by_placeholder("申请说明…").fill(reason)
             request_path = re.compile(r"/role-change-requests$")
             with owner_page.expect_response(request_path) as created:
@@ -560,6 +562,10 @@ def test_project_role_change_visible_for_independent_web_approval(daep_server):
             owner_page.keyboard.press("Escape")
             owner_approvals = open_approvals(owner_page)
             expect(owner_approvals.get_by_text(reason, exact=True)).to_be_visible()
+            self_notice = "你是申请人，不能批准或拒绝自己的申请。"
+            route = "请联系申请人以外的项目 Owner 或平台管理员"
+            expect(owner_approvals.get_by_text(self_notice)).to_be_visible()
+            expect(owner_approvals.get_by_text(route)).to_be_visible()
             expect(owner_approvals.get_by_role("button", name="批准", exact=True)).to_have_count(0)
             expect(owner_approvals.get_by_role("button", name="拒绝", exact=True)).to_have_count(0)
 
@@ -568,6 +574,8 @@ def test_project_role_change_visible_for_independent_web_approval(daep_server):
             approvals = open_approvals(admin_page)
             expect(approvals.get_by_text(reason, exact=True)).to_be_visible()
             expect(approvals.get_by_text("待审批", exact=True)).to_be_visible()
+            expect(approvals.get_by_text(self_notice)).to_have_count(0)
+            expect(approvals.get_by_text(route)).to_have_count(0)
             endpoint = re.compile(rf"/approvals/{approval_id}/decision$")
             with admin_page.expect_response(endpoint) as decided:
                 approvals.get_by_role("button", name="批准", exact=True).click()
@@ -579,6 +587,7 @@ def test_project_role_change_visible_for_independent_web_approval(daep_server):
             admin_page.get_by_role("button", name="项目", exact=True).click()
             history = open_approvals(admin_page)
             expect(history.get_by_text(reason, exact=True)).to_be_visible()
+            expect(history.get_by_text(route)).to_have_count(0)
             expect(history.get_by_text("已批准", exact=True)).to_be_visible()
             members = admin_page.evaluate(
                 """async path => {
@@ -590,7 +599,161 @@ def test_project_role_change_visible_for_independent_web_approval(daep_server):
                 f"/api/v1/projects/{pid}/members",
             )
             updated = next(m for m in members if m["id"] == qa["id"])
-            assert updated["project_role"] == "reviewer"
+            assert updated["project_role"] == "manager"
             assert updated["work_function"] == "tester"
         finally:
             browser.close()
+
+
+def test_manager_direct_role_grant_and_member_self_request_are_separate(daep_server):
+    import httpx
+
+    suffix = uuid4().hex[:8]
+    password = f"Isolated-role-{suffix}"
+    direct_reason = f"Direct reviewer grant {suffix}"
+    request_reason = f"Request own reviewer role {suffix}"
+
+    with httpx.Client(base_url=daep_server, timeout=15) as api:
+        def login(username, secret):
+            r = api.post("/api/v1/auth/login", json={"username": username, "password": secret})
+            assert r.is_success, r.text
+            return {"Authorization": "Bearer " + r.json()["access_token"]}
+
+        def post(path, headers, data):
+            r = api.post("/api/v1" + path, headers=headers, json=data)
+            assert r.is_success, r.text
+            return r.json()
+
+        admin = login(ADMIN_USERNAME, ADMIN_PASSWORD)
+        project = post("/projects", admin, {"name": f"Role pathways {suffix}"})
+        pid = project["id"]
+        base = f"/projects/{pid}"
+
+        def seed(prefix, role):
+            username = f"{prefix}-{suffix}"
+            row = post("/members", admin, {"name": username, "username": username, "password": password})
+            post(base + "/members", admin, {"member_id": row["id"], "role": role, "work_function": "tester"})
+            return row["id"], username
+
+        manager_id, manager_user = seed("role-manager", "manager")
+        qa_id, qa_user = seed("role-qa-direct", "member")
+        own_id, own_user = seed("role-qa-self", "member")
+        new_peer_name = f"role-new-peer-{suffix}"
+        new_peer = post("/members", admin, {"name": new_peer_name, "username": new_peer_name, "password": password})
+
+        def current_role(member_id):
+            r = api.get("/api/v1" + base + "/members", headers=admin)
+            assert r.is_success, r.text
+            return next(row["project_role"] for row in r.json() if row["id"] == member_id)
+
+        def approvals():
+            r = api.get("/api/v1" + base + "/approvals?status=ALL", headers=admin)
+            assert r.is_success, r.text
+            return r.json()["items"]
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                def project_page(username):
+                    p = browser.new_page()
+                    p.goto(daep_server, wait_until="domcontentloaded")
+                    p.locator("#login-username").fill(username)
+                    p.locator("#login-password").fill(password)
+                    p.get_by_role("button", name="登录并进入平台").click()
+                    switcher = p.get_by_label("切换当前项目")
+                    expect(switcher.locator(f'option[value="{pid}"]')).to_have_count(1, timeout=20000)
+                    switcher.select_option(pid)
+                    p.get_by_role("button", name="项目", exact=True).click()
+                    return p
+
+                manager_page = project_page(manager_user)
+                manager_page.get_by_role("button", name="管理成员", exact=True).click()
+                dialog = manager_page.get_by_role("dialog")
+                qa_row = dialog.get_by_role("row").filter(has_text=qa_user)
+                mgr_row = dialog.get_by_role("row").filter(has_text=manager_user)
+                expect(mgr_row.get_by_role("button", name="修改角色", exact=True)).to_have_count(0)
+                qa_row.get_by_role("button", name="修改角色", exact=True).click()
+                direct = dialog.get_by_role("form", name="直接修改成员角色")
+                expect(direct.get_by_label("新角色")).to_have_value("reviewer")
+                confirm = direct.get_by_role("button", name="确认修改角色")
+                expect(confirm).to_be_disabled()
+                direct.get_by_role("button", name="取消修改").click()
+                assert current_role(qa_id) == "member"
+                qa_row.get_by_role("button", name="修改角色", exact=True).click()
+                direct.get_by_label("变更原因").fill(direct_reason)
+                direct_url = re.compile(rf"/api/v1/projects/{pid}/members/{qa_id}/role$")
+                with manager_page.expect_response(direct_url) as updated:
+                    confirm.click()
+                assert updated.value.ok, updated.value.text()
+                assert updated.value.json()["role"] == "reviewer"
+                expect(direct).to_have_count(0)
+                assert current_role(qa_id) == "reviewer"
+                assert not approvals()
+                manager_page.keyboard.press("Escape")
+
+                qa_page = project_page(own_user)
+                expect(qa_page.get_by_role("button", name="管理成员", exact=True)).to_have_count(0)
+                qa_page.get_by_role("button", name="申请本人角色变更", exact=True).click()
+                self_dialog = qa_page.get_by_role("dialog", name="申请本人角色变更")
+                expect(self_dialog.get_by_label("申请角色")).to_have_value("reviewer")
+                self_dialog.get_by_label("申请说明").fill(request_reason)
+                apply_url = re.compile(rf"/api/v1/projects/{pid}/role-change-requests/self$")
+                with qa_page.expect_response(lambda response: response.request.method == "POST" and apply_url.search(response.url)) as requested:
+                    self_dialog.get_by_role("button", name="提交本人申请").click()
+                assert requested.value.ok, requested.value.text()
+                assert requested.value.request.post_data_json == {"new_role": "reviewer", "reason": request_reason}
+                assert requested.value.json()["payload"]["member_id"] == own_id
+                approval_id = requested.value.json()["approval_id"]
+                expect(self_dialog.get_by_text("待审批", exact=False)).to_be_visible()
+                expect(self_dialog.get_by_role("button", name="提交本人申请")).to_be_disabled()
+                assert current_role(own_id) == "member"
+
+                manager_page.locator(".more-link").click()
+                manager_page.locator(".more-list").get_by_role("button", name="治理与门禁", exact=True).click()
+                pending = manager_page.locator("section").filter(
+                    has=manager_page.get_by_role("heading", name="角色变更审批", exact=True))
+                expect(pending.get_by_text(request_reason, exact=True)).to_be_visible()
+                decision_url = re.compile(rf"/api/v1/projects/{pid}/approvals/{approval_id}/decision$")
+                with manager_page.expect_response(decision_url) as approved:
+                    pending.get_by_role("button", name="批准", exact=True).click()
+                assert approved.value.ok, approved.value.text()
+                assert current_role(own_id) == "reviewer"
+                expect(pending.get_by_text("已批准", exact=True)).to_be_visible()
+
+                qa_page.reload(wait_until="domcontentloaded")
+                qa_page.get_by_label("切换当前项目").select_option(pid)
+                qa_page.get_by_role("button", name="项目", exact=True).click()
+                qa_page.get_by_role("button", name="申请本人角色变更", exact=True).click()
+                expect(qa_page.get_by_role("dialog", name="申请本人角色变更").get_by_text("已批准", exact=False)).to_be_visible()
+                ev = api.get("/api/v1" + base + "/audit", headers=admin)
+                assert ev.is_success, ev.text
+                distinct = [event for event in ev.json()["items"] if event["event_type"] == "project.role_change.assigned"]
+                assert len(distinct) == 1 and distinct[0]["actor_member_id"] == manager_id
+                assert distinct[0]["payload"]["reason"] == direct_reason
+                response = approvals()
+                assert len(response) == 1 and response[0]["id"] == approval_id
+                assert response[0]["decided_by"] == manager_id
+
+                manager_page.get_by_role("button", name="项目", exact=True).click()
+                manager_page.get_by_role("button", name="管理成员", exact=True).click()
+                qa_row.get_by_role("button", name="修改角色", exact=True).click()
+                direct.get_by_label("新角色").select_option("manager")
+                expect(direct.get_by_label("新角色").locator('option[value="owner"]')).to_have_count(0)
+                direct.get_by_label("变更原因").fill("Peer appointment")
+                with manager_page.expect_response(direct_url) as peer_appointed:
+                    confirm.click()
+                assert peer_appointed.value.ok, peer_appointed.value.text()
+                assert current_role(qa_id) == "manager"
+                expect(qa_row.get_by_role("button", name="修改角色", exact=True)).to_have_count(0)
+                expect(qa_row.get_by_role("button", name="移出项目", exact=True)).to_have_count(0)
+
+                dialog.get_by_label("待加入成员").select_option(new_peer["id"])
+                dialog.get_by_label("加入时项目角色").select_option("manager")
+                dialog.get_by_label("任命原因").fill("Appoint teammate on joining")
+                add_url = re.compile(rf"/api/v1/projects/{pid}/members$")
+                with manager_page.expect_response(lambda response: response.request.method == "POST" and add_url.search(response.url)) as added:
+                    dialog.get_by_role("button", name="+ 加入项目", exact=True).click()
+                assert added.value.ok, added.value.text()
+                assert current_role(new_peer["id"]) == "manager"
+            finally:
+                browser.close()

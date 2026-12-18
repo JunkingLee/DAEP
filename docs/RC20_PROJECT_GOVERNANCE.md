@@ -1,5 +1,7 @@
 # RC20 — Project governance, approvals and audit
 
+> Historical RC20 behavior. For the DAEP 1.1 member-role operations and current permissions, see [Project role changes](PROJECT_ROLE_CHANGES.md).
+
 ## Project role matrix
 
 | Role | Read project data | Create/update project work | Manage membership | Grant manager directly | Approve role requests |
