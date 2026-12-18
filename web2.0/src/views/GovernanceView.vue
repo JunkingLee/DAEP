@@ -618,8 +618,8 @@ async function exportAuditCsv() {
                 </div>
               </div>
               <StatusTag
-                :label="ap.status === 'APPROVED' ? '已批准' : ap.status === 'REJECTED' ? '已拒绝' : '待审批'"
-                :tone="ap.status === 'APPROVED' ? 'success' : ap.status === 'REJECTED' ? 'error' : 'warning'"
+                :label="ap.status === 'APPROVED' ? '已批准' : ap.status === 'REJECTED' ? '已拒绝' : ap.status === 'CANCELLED' ? '已取消' : '待审批'"
+                :tone="ap.status === 'APPROVED' ? 'success' : ap.status === 'REJECTED' ? 'error' : ap.status === 'CANCELLED' ? 'neutral' : 'warning'"
               />
             </div>
             <p class="text-[12px] text-light-on-surface-variant">{{ ap.payload?.reason || '无说明' }}</p>

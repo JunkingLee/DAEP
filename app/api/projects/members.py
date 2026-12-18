@@ -4,6 +4,8 @@ import json
 
 from fastapi import Header, HTTPException
 
+from app.api.projects.member_role_changes import lock_project_role_changes, protect_workflow_approver
+
 
 def register_project_member_routes(
     app,
@@ -52,20 +54,26 @@ def register_project_member_routes(
         if work_function not in ('developer','tester','product','architect','other'): raise HTTPException(422,'Invalid work function')
         with conn() as c:
             require_project_access(c,pid,a,write=True)
+            project = lock_project_role_changes(c, pid)
+            require_project_access(c,pid,a,write=True)
             if role=='owner' and not is_admin(a):
                 raise HTTPException(403,'Project Owner role cannot be granted directly; use the platform ownership process')
             if role=='manager' and not is_admin(a):
                 own=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,a['id'])).fetchone()
                 if not own or own['role']!='owner': raise HTTPException(403,'Only project owners may directly grant manager role; use an approval request')
             member_row=c.execute('SELECT tenant_id FROM members WHERE id=?',(mid,)).fetchone()
-            project_row=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
             if not member_row: raise HTTPException(404,'Member not found')
-            if project_row['tenant_id'] != member_row['tenant_id']: raise HTTPException(400,'Member belongs to a different tenant')  # recipient tenant is validated against the project tenant before membership mutation
+            if project['tenant_id'] != member_row['tenant_id']: raise HTTPException(400,'Member belongs to a different tenant')  # recipient tenant is validated against the project tenant before membership mutation
             current=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,mid)).fetchone()
             if current and current['role']!=role:
                 raise HTTPException(409,'Use a project role-change request to change an existing member role')
-            c.execute('INSERT INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,?,?) ON CONFLICT(project_id,member_id) DO UPDATE SET role=excluded.role,work_function=excluded.work_function',(pid,mid,role,work_function,now()))
-            event(c,'project.member.role_set',a['id'],None,{'project_id':pid,'member_id':mid,'role':role},tenant_override=project_row['tenant_id'])
+            if current:
+                c.execute('UPDATE project_members SET work_function=? WHERE project_id=? AND member_id=?',
+                          (work_function,pid,mid))
+            else:
+                c.execute('INSERT INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,?,?)',
+                          (pid,mid,role,work_function,now()))
+            event(c,'project.member.role_set',a['id'],None,{'project_id':pid,'member_id':mid,'role':role},tenant_override=project['tenant_id'])
             return {'project_id':pid,'member_id':mid,'role':role,'work_function':work_function}
     @app.patch('/api/v1/projects/{pid}/members/{member_id}/function')
     def update_project_member_function(pid:str,member_id:str,b:ProjectMemberFunctionIn,authorization:str=Header(None)):
@@ -84,27 +92,13 @@ def register_project_member_routes(
         a=actor(authorization)
         with conn() as c:
             require_project_access(c,pid,a,write=True)
+            project = lock_project_role_changes(c, pid)
+            require_project_access(c,pid,a,write=True)
             target=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',
                 (pid,member_id)).fetchone()
             if not target:
                 raise HTTPException(404,'Target is not a project member')
-            workflow_row=c.execute('SELECT config FROM project_workflows WHERE project_id=?',(pid,)).fetchone()
-            if workflow_row:
-                try:
-                    workflow_cfg=json.loads(workflow_row['config'] or '{}')
-                except (TypeError,ValueError):
-                    workflow_cfg={}
-                for stage in workflow_cfg.get('stages',[]):
-                    if not isinstance(stage,dict):
-                        continue
-                    if stage.get('approval_member_id')==member_id:
-                        raise HTTPException(409,detail={'message':'Cannot remove a project member who is directly configured as a Workflow approver','member_id':member_id,'stage_key':stage.get('key')})
-                    if stage.get('approval_role') and stage.get('approval_role')!='none':
-                        role=stage.get('approval_role')
-                        if target['role']==role:
-                            remaining=c.execute('SELECT COUNT(*) AS n FROM project_members WHERE project_id=? AND role=? AND member_id<>?',(pid,role,member_id)).fetchone()['n']
-                            if remaining==0:
-                                raise HTTPException(409,detail={'message':'Cannot remove the last project member for a Workflow approval role','member_id':member_id,'stage_key':stage.get('key'),'approval_role':role})
+            protect_workflow_approver(c, pid, member_id, target['role'], removing=True)
             if target['role'] in ('owner','manager') and not is_admin(a):
                 own=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',
                     (pid,a['id'])).fetchone()
@@ -115,9 +109,8 @@ def register_project_member_routes(
                     (pid,)).fetchone()['n']
                 if owner_count<=1:
                     raise HTTPException(409,'A project must retain at least one owner')
-            project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
             begin_serialized_write(c)
-            # Match grant-creation lock order (Member advisory lock -> sorted Task locks)
+            # Match grant-creation lock order after locking the project (Member advisory lock -> sorted Task locks)
             # so a concurrent authorization cannot appear after the cleanup snapshot.
             _lock_member_agent_grants(c,member_id)
             affected_task_ids=[x['task_id'] for x in c.execute("""SELECT a.task_id FROM assignments a

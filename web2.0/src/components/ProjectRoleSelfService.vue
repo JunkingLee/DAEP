@@ -6,7 +6,7 @@ import ModalShell from './ModalShell.vue';
 
 type RequestHistory = {
   id: string;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
   payload: { previous_role: string; new_role: string; reason: string };
   decision_reason?: string;
 };
@@ -23,7 +23,7 @@ const ordinaryMember = computed(() => self.value && ['member', 'reviewer'].inclu
 const nextRole = computed(() => currentProjectRole.value === 'reviewer' ? 'member' : 'reviewer');
 const pending = computed(() => history.value.some((item) => item.status === 'PENDING'));
 const route = (pid: string) => `/api/v1/projects/${pid}/role-change-requests/self`;
-const statuses = { PENDING: '待审批', APPROVED: '已批准', REJECTED: '已拒绝' };
+const statuses = { PENDING: '待审批', APPROVED: '已批准', REJECTED: '已拒绝', CANCELLED: '已取消' };
 
 watch(projectId, () => { open.value = false; reason.value = ''; history.value = []; error.value = ''; busy.value = false; loading.value = false; });
 

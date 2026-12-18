@@ -5,6 +5,8 @@ import uuid
 
 from fastapi import Header, HTTPException
 
+from app.api.projects.member_role_changes import lock_project_role_changes, protect_workflow_approver
+
 
 def register_project_governance_routes(
     app, conn, actor, require_project_access, require_member_actor,
@@ -17,15 +19,7 @@ def register_project_governance_routes(
         # Every role-change writer locks this project before reading membership or approval state.
         begin_serialized_write(c)
         require_project_access(c, pid, a)
-        sql = 'SELECT tenant_id,status FROM projects WHERE id=?'
-        if DATABASE_URL.startswith(('postgresql://', 'postgres://')):
-            sql += ' FOR UPDATE'
-        project = c.execute(sql, (pid,)).fetchone()
-        if not project:
-            raise HTTPException(404, 'Project not found')
-        if project['status'] == 'CLOSED':
-            raise HTTPException(409, 'Project is closed')
-        return project
+        return lock_project_role_changes(c, pid)
 
     def member_role(c, pid, member_id, *, lock=False):
         sql = 'SELECT role FROM project_members WHERE project_id=? AND member_id=?'
@@ -125,6 +119,7 @@ def register_project_governance_routes(
             if previous_role == new_role:
                 raise HTTPException(409, 'Member already has requested role')
             ensure_no_pending_role_change(c, pid, member_id)
+            protect_workflow_approver(c, pid, member_id, previous_role)
             changed = c.execute(
                 'UPDATE project_members SET role=? WHERE project_id=? AND member_id=? AND role=?',
                 (new_role, pid, member_id, previous_role),
@@ -157,6 +152,8 @@ def register_project_governance_routes(
                 raise HTTPException(403, 'Project Owner changes require the platform ownership process')
             if current == new_role:
                 raise HTTPException(409, 'Member already has requested role')
+            if current in ordinary_roles and new_role in ordinary_roles:
+                raise HTTPException(409, 'Use member role assignment or the self-service request for this role change')
             ensure_no_pending_role_change(c, pid, member_id)
             return create_approval(c, pid, project['tenant_id'], a['id'],
                                    {'member_id': member_id, 'previous_role': current,
@@ -225,6 +222,7 @@ def register_project_governance_routes(
                     raise HTTPException(403, 'Project Owner changes require the platform ownership process')
                 if current != payload['previous_role']:
                     raise HTTPException(409, 'Target role changed since request; reject the stale request')
+                protect_workflow_approver(c, pid, payload['member_id'], current)
                 changed=c.execute('UPDATE project_members SET role=? WHERE project_id=? AND member_id=? AND role=?',
                     (payload['new_role'],pid,payload['member_id'],payload['previous_role']))
                 if changed.rowcount!=1: raise HTTPException(409,'Target role changed while approval was being applied')
