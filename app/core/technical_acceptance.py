@@ -43,6 +43,7 @@ class TechnicalCheck(StrictInput):
 
 class TechnicalSubmission(StrictInput):
     scope_sha256: str = Field(pattern=DIGEST)
+    run_id: str = Field(min_length=1, max_length=120)
     checks: list[TechnicalCheck] = Field(max_length=100)
 
     @field_validator("checks")
@@ -88,11 +89,17 @@ def current_technical_baseline(c, origin):
                   **{key: manifest[key] for key in ("repository", "commit_sha", "path", "blob_sha256")}}
         criteria = manifest["criteria"]
     else:
-        source = {"kind": "REQUIREMENT_TEXT"}
+        source = {"kind": "REQUIREMENT_TEXT", "description_sha256": content_digest(origin["requirement_description"])}
         criteria = criteria_from_requirement(origin["acceptance_criteria"])
     return source, criteria, content_digest(
         {"requirement_id": origin["requirement_id"], "source": source, "criteria": criteria}
     )
+
+
+def lock_technical_requirement(c, task_id):
+    """Hold the requirement's current basis through a technical decision."""
+    c.execute("""SELECT r.id FROM requirements r JOIN tasks t ON t.requirement_id=r.id
+        WHERE t.id=? FOR SHARE OF r""", (task_id,)).fetchone()
 
 
 def new_task_requires_scope(c, origin, task_id):
@@ -107,7 +114,7 @@ def new_task_requires_scope(c, origin, task_id):
 
 def task_technical_scope(c, task_id):
     origin = c.execute("""SELECT r.id AS requirement_id,r.status AS requirement_status,
-        r.acceptance_criteria,p.tenant_id,p.id AS project_id,t.status AS task_status,
+        r.title AS requirement_title,r.description AS requirement_description,r.acceptance_criteria,p.tenant_id,p.id AS project_id,t.status AS task_status,
         EXISTS(SELECT 1 FROM task_work_packages w WHERE w.child_task_id=t.id AND w.tenant_id=p.tenant_id
                AND w.project_id=p.id) AS work_package
         FROM tasks t JOIN requirements r ON r.id=t.requirement_id
@@ -133,7 +140,9 @@ def task_technical_scope(c, task_id):
         state = "SCOPED" if scope["criterion_ids"] else "NOT_APPLICABLE"
     selected_ids = set(scope["criterion_ids"]) if scope and state == "SCOPED" else set()
     return {
-        "state": state, "task_id": task_id, "work_package": origin["work_package"], "requirement_id": origin["requirement_id"], "baseline_sha256": baseline, "baseline_source": baseline_source,
+        "state": state, "task_id": task_id, "work_package": origin["work_package"], "requirement_id": origin["requirement_id"],
+        "requirement_title": origin["requirement_title"], "requirement_description": origin["requirement_description"],
+        "baseline_sha256": baseline, "baseline_source": baseline_source,
         "scope_sha256": scope["scope_sha256"] if scope and state in ("SCOPED", "NOT_APPLICABLE") else None,
         "generation": scope["generation"] if scope else 0, "reason": scope["reason"] if scope else "",
         "criteria": [{**row, "applicable": row["id"] in selected_ids} for row in criteria],
@@ -174,17 +183,32 @@ def configure_technical_scope(c, task_id, scope, body, actor_id, event):
     return public_technical_scope(task_technical_scope(c, task_id))
 
 
-def submission_manifest(scope, body, artifact_version_id):
+def submission_manifest(c, scope, body, artifact_version_id):
     if body is None:
         return None
     if not scope or scope["state"] != "SCOPED" or body.scope_sha256 != scope["scope_sha256"]:
         raise HTTPException(409, "Technical submission refers to an undefined or changed task scope")
+    if not scope["run_id"] or body.run_id != scope["run_id"]:
+        raise HTTPException(409, detail={"message": "Technical submission belongs to another Run; reload and gather current evidence",
+                                         "code": "TECHNICAL_RUN_CHANGED"})
     applicable = {row["id"] for row in scope["criteria"] if row["applicable"]}
     if any(row.criterion_id not in applicable for row in body.checks):
         raise HTTPException(422, "Technical evidence contains a criterion outside this task's scope")
     body_json = body.model_dump(mode="json")
     if len(json.dumps(body_json, ensure_ascii=False).encode("utf-8")) > 65536:
         raise HTTPException(422, "Technical evidence exceeds the maximum encoded size")
+    passed_digests = sorted({e.sha256 for row in body.checks if row.outcome == "PASS" for e in row.evidence})
+    if passed_digests:
+        prior = c.execute("""SELECT 1 FROM events e
+            CROSS JOIN LATERAL jsonb_array_elements(e.payload::jsonb->'technical_acceptance'->'checks') AS prior_check
+            CROSS JOIN LATERAL jsonb_array_elements(prior_check->'evidence') AS prior_evidence
+            WHERE e.tenant_id=? AND e.task_id=? AND e.event_type='artifact.submitted'
+            AND e.payload::jsonb->'technical_acceptance'->>'run_id'<>?
+            AND prior_evidence->>'sha256'=ANY(?) LIMIT 1""",
+            (scope["tenant_id"], scope["task_id"], body.run_id, passed_digests)).fetchone()
+        if prior:
+            raise HTTPException(409, detail={"message": "This evidence digest is already tied to an earlier Run",
+                                             "code": "TECHNICAL_EVIDENCE_REUSED"})
     return {
         **body_json, "requirement_id": scope["requirement_id"], "artifact_version_id": artifact_version_id,
         "baseline_sha256": scope["baseline_sha256"], "baseline_source": scope["baseline_source"], "run_id": scope["run_id"],

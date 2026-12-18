@@ -14,10 +14,10 @@ def scope_technical_task(task_id, *, headers=ADMIN, ids=None, reason="Task owns 
     return result.json()
 
 
-def technical_proof(scope, reference="https://example.invalid/isolated-ci-evidence"):
-    return {"scope_sha256": scope["scope_sha256"], "checks": [
+def technical_proof(scope, reference="https://example.invalid/isolated-ci-evidence", digest="a" * 64):
+    return {"scope_sha256": scope["scope_sha256"], "run_id": scope["run_id"], "checks": [
         {"criterion_id": row["id"], "outcome": "PASS", "note": "Synthetic fixture for the exercised business flow",
-         "evidence": [{"reference": reference, "sha256": "a" * 64}]}
+         "evidence": [{"reference": reference, "sha256": digest}]}
         for row in scope["criteria"] if row["applicable"]
     ]}
 

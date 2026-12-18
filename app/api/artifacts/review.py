@@ -9,7 +9,7 @@ from app.core.schemas import ArtifactIn
 
 
 from app.core.technical_acceptance import (
-    artifact_technical_manifest, require_confirmed_technical_delivery, review_blockers,
+    artifact_technical_manifest, lock_technical_requirement, require_confirmed_technical_delivery, review_blockers,
     submission_manifest, task_technical_scope, validate_technical_decision,
 )
 
@@ -129,6 +129,7 @@ def register_artifact_review_routes(
                 require_agent_task_grant(c, a, tid, 'task.artifact.submit')
             else:
                 require_task_access(c, tid, a, assigned_only=True)
+            lock_technical_requirement(c, tid)
             task_sql = 'SELECT id FROM tasks WHERE id=?'
             if database_url.startswith(('postgresql://', 'postgres://')):
                 task_sql += ' FOR UPDATE'
@@ -148,7 +149,7 @@ def register_artifact_review_routes(
                 'SELECT COALESCE(MAX(version_number),0)+1 AS n FROM artifact_versions WHERE task_id=?', (tid,)
             ).fetchone()['n'])
             version_id = 'av_' + uuid.uuid4().hex[:24]
-            scoped_submission = submission_manifest(task_technical_scope(c,tid), b.technical_acceptance, version_id)
+            scoped_submission = submission_manifest(c,task_technical_scope(c,tid), b.technical_acceptance, version_id)
             submitted_at = now()
             actor_type = 'AGENT' if a.get('actor_type') == 'AGENT' else 'MEMBER'
             actor_member_id = None if actor_type == 'AGENT' else a['id']
@@ -202,6 +203,8 @@ def register_artifact_review_routes(
             authorization_source = task_review_authorization(c, pid, tid, a)
             if not authorization_source:
                 raise HTTPException(403, 'Reviewer role required')
+            if decision=='APPROVE':
+                lock_technical_requirement(c, tid)
             task_sql='SELECT status FROM tasks WHERE id=?'
             if database_url.startswith(('postgresql://','postgres://')): task_sql += ' FOR UPDATE'
             task=c.execute(task_sql,(tid,)).fetchone()
@@ -264,6 +267,10 @@ def register_artifact_review_routes(
         if decision not in ('APPROVE','REJECT'): raise HTTPException(422,'decision must be APPROVE or REJECT')
         with conn() as c:
             begin_serialized_write(c)
+            if decision=='APPROVE':
+                child=c.execute('SELECT child_task_id FROM task_work_packages WHERE id=?',(package_id,)).fetchone()
+                if child:
+                    lock_technical_requirement(c, child['child_task_id'])
             package_sql='SELECT w.*,t.status AS task_status,t.progress FROM task_work_packages w JOIN tasks t ON t.id=w.child_task_id WHERE w.id=?'
             if database_url.startswith(('postgresql://','postgres://')): package_sql += ' FOR UPDATE'
             package=c.execute(package_sql,(package_id,)).fetchone()
@@ -376,6 +383,8 @@ def register_artifact_review_routes(
             begin_serialized_write(c)
             version_task=c.execute('SELECT task_id FROM artifact_versions WHERE id=?',(version_id,)).fetchone()
             if not version_task: raise HTTPException(404,'Artifact version not found')
+            if decision=='APPROVE':
+                lock_technical_requirement(c, version_task['task_id'])
             task_lock_sql='SELECT id FROM tasks WHERE id=?'
             if database_url.startswith(('postgresql://','postgres://')): task_lock_sql += ' FOR UPDATE'
             c.execute(task_lock_sql,(version_task['task_id'],))

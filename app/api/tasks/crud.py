@@ -5,7 +5,7 @@ import uuid
 from fastapi import Header, HTTPException
 from app.core.schemas import RequirementIn, TaskIn, TaskDependenciesIn
 from app.core.technical_acceptance import (
-    ScopeIn, configure_technical_scope,
+    ScopeIn, configure_technical_scope, lock_technical_requirement,
     public_technical_scope, task_technical_scope,
 )
 
@@ -159,6 +159,7 @@ def register_task_crud_routes(
             if not pid:
                 raise HTTPException(404, 'Task not found')
             require_project_access(c, pid, a, write=True)
+            lock_technical_requirement(c, tid)
             if not c.execute('SELECT id FROM tasks WHERE id=? FOR UPDATE', (tid,)).fetchone():
                 raise HTTPException(404, 'Task not found')
             return configure_technical_scope(c, tid, task_technical_scope(c, tid), b, a['id'], event)

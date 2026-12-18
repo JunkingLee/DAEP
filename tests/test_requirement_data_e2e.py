@@ -194,7 +194,7 @@ def test_requirement_acceptance_requires_explicit_checks_by_project_reviewer(dae
                     "artifact_type": "test_report", "uri": artifact_url,
                     "metadata": {"test_summary": {"total": 2, "passed": 2, "failed": 0}},
                     "technical_acceptance": {
-                        "scope_sha256": scope["scope_sha256"],
+                        "scope_sha256": scope["scope_sha256"], "run_id": scope["run_id"],
                         "checks": [{"criterion_id": cid, "outcome": "PASS", "note": "Isolated QA fixture",
                                     "evidence": [{"reference": artifact_url, "sha256": "b" * 64}]} for cid in criterion_ids],
                     },
@@ -501,6 +501,7 @@ def test_stdio_mcp_host_connects_to_live_daep_for_feedback_and_evidence(daep_ser
                     unassigned = (await invoke("get_task_detail", task_id=tid))["technical_acceptance"]
                     assert unassigned["state"] == "UNSCOPED_REQUIRED"
                     assert unassigned["criteria"][0]["text"] == "Every Monday starts a new report"
+                    assert "Week starts Monday UTC." in unassigned["requirement_description"]
                     scope = call("PUT", f"/api/v1/tasks/{tid}/technical-acceptance-scope", admin, {
                         "baseline_sha256": unassigned["baseline_sha256"], "criterion_ids": ["AC-01"],
                         "reason": "The deliverable validates the weekly boundary",
@@ -509,7 +510,7 @@ def test_stdio_mcp_host_connects_to_live_daep_for_feedback_and_evidence(daep_ser
                     evidence = {"test_summary": {"total": 3, "passed": 3, "failed": 0}, "coverage_percent": 91}
                     sent = await invoke("submit_agent_task_artifact", task_id=tid, artifact_type="test_report",
                                         uri="https://example.invalid/weekly-report", metadata=evidence,
-                                        technical_acceptance={"scope_sha256": scope["scope_sha256"], "checks": [
+                                        technical_acceptance={"scope_sha256": scope["scope_sha256"], "run_id": scope["run_id"], "checks": [
                                             {"criterion_id": "AC-01", "outcome": "PASS", "note": "Validated UTC boundary",
                                              "evidence": [{"reference": "https://example.invalid/weekly-boundary", "sha256": "c" * 64}]},
                                         ]})

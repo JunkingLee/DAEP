@@ -65,7 +65,7 @@ def test_task_scope_and_technical_artifact_review_without_requirement_signoff(da
             artifact = call("POST", task_url + "/artifacts", dev["token"], {
                 "artifact_type": "test_report", "uri": "https://example.invalid/technical",
                 "metadata": {"test_summary": {"total": 1, "passed": 1, "failed": 0}},
-                "technical_acceptance": {"scope_sha256": scope["scope_sha256"], "checks": [
+                "technical_acceptance": {"scope_sha256": scope["scope_sha256"], "run_id": scope["run_id"], "checks": [
                     {"criterion_id": "AC-01", "outcome": "PASS", "note": "首帧与时间戳已核对",
                      "evidence": [{"reference": "https://example.invalid/evidence", "sha256": "a" * 64}]},
                 ]},

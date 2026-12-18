@@ -1,7 +1,7 @@
 """Explicit human Task delivery after a published Workflow Run completes."""
 import json
 
-from app.core.technical_acceptance import require_confirmed_technical_delivery
+from app.core.technical_acceptance import lock_technical_requirement, require_confirmed_technical_delivery
 
 from fastapi import Header, HTTPException
 from pydantic import BaseModel, Field
@@ -113,6 +113,7 @@ def register_workflow_delivery_route(app, services, task_review_authorization, n
             if not run:
                 raise HTTPException(404, "Workflow Run not found")
             tid = run["task_id"]
+            lock_technical_requirement(c, tid)
             task = c.execute("""SELECT t.status,t.progress FROM tasks t JOIN requirements r
                 ON r.id=t.requirement_id WHERE t.id=? AND r.project_id=? FOR UPDATE OF t""", (tid,pid)).fetchone()
             if not task:

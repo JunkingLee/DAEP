@@ -116,6 +116,8 @@ type TechnicalCheck = { criterion_id: string; outcome: 'PASS' | 'FAIL' | 'NOT_RU
 type TechnicalScope = {
   state: 'NO_CRITERIA' | 'LEGACY_UNSCOPED' | 'UNSCOPED_REQUIRED' | 'SCOPED' | 'NOT_APPLICABLE' | 'STALE';
   requirement_id: string;
+  requirement_title?: string;
+  requirement_description?: string;
   work_package?: boolean;
   baseline_source?: { kind: string; repository?: string; commit_sha?: string; path?: string };
   baseline_sha256: string | null;
@@ -177,8 +179,8 @@ function technicallyBlocked(version: Record<string, unknown>) {
 }
 function technicalSubmission() {
   const scope = technicalScope.value;
-  if (scope?.state !== 'SCOPED' || !scope.scope_sha256) return undefined;
-  return { scope_sha256: scope.scope_sha256, checks: applicableCriteria.value.flatMap(({ id }) => {
+  if (scope?.state !== 'SCOPED' || !scope.scope_sha256 || !scope.run_id) return undefined;
+  return { scope_sha256: scope.scope_sha256, run_id: scope.run_id, checks: applicableCriteria.value.flatMap(({ id }) => {
     const entry = technicalNotes.value[id];
     return entry?.note.trim() ? [{ criterion_id: id, outcome: entry.outcome, note: entry.note.trim(),
       evidence: entry.reference.trim() ? [{ reference: entry.reference.trim(), sha256: entry.sha256.trim() }] : [] }] : [];
@@ -1087,6 +1089,11 @@ function toggleDep(depId: string) {
             <p v-if="technicalScope.baseline_source?.kind === 'VERSIONED'" class="break-all text-[12px]">
               规格来源 {{ technicalScope.baseline_source.repository }} · {{ technicalScope.baseline_source.path }} · {{ technicalScope.baseline_source.commit_sha }}
             </p>
+            <details v-if="technicalScope.requirement_description" class="text-[12px]">
+              <summary class="cursor-pointer">原始需求说明{{ technicalScope.baseline_source?.kind === 'VERSIONED' ? '（参考，以锁定规格为准）' : '（属于当前基准）' }}</summary>
+              <p class="font-medium mt-1">{{ technicalScope.requirement_title }}</p>
+              <p class="whitespace-pre-wrap break-words">{{ technicalScope.requirement_description }}</p>
+            </details>
             <p v-if="technicalScope.work_package" class="text-[12px]">子工作包只做支持工作。请明确标为不适用并填写理由；需承担 AC 时建立有独立 Run 的任务。</p>
             <p v-if="technicalScope.reason">分配依据：{{ technicalScope.reason }}</p>
             <form v-if="isManager && !isProjectClosed && technicalScope.baseline_sha256 && technicalScope.criteria.length" class="space-y-2" @submit.prevent="saveTechnicalScope">

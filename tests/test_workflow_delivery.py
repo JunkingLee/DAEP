@@ -129,15 +129,16 @@ def test_corrective_restart_keeps_approved_history_but_requires_a_new_run_bound_
         assert call("GET", target + "/execution-center")["workflow_run"]["status"] == "COMPLETED"
         return target
 
-    def submit(label):
-        artifact = call("POST", task_path + "/artifacts", {
+    def submit(label, proof, expected=200):
+        result = call("POST", task_path + "/artifacts", {
             "artifact_type": "test_report", "uri": "https://example.invalid/" + label,
             "metadata": {"test_summary": {"total": 1, "passed": 1, "failed": 0}},
-            "technical_acceptance": technical_proof(scope),
-        })
-        return artifact["artifact_version_id"]
+            "technical_acceptance": proof,
+        }, status=expected)
+        return result["artifact_version_id"] if expected == 200 else result
 
-    first = submit("A2-before-correction")
+    old_proof = technical_proof(scope, "https://example.invalid/A2-report", "a" * 64)
+    first = submit("A2-before-correction", old_proof)
     technical_approve(first, scope)
     original_path = complete_run(old_run)
     assert call("POST", original_path + "/finalize-delivery", {"comment": "First delivery"})["status"] == "DONE"
@@ -156,8 +157,14 @@ def test_corrective_restart_keeps_approved_history_but_requires_a_new_run_bound_
     assert held["technical_acceptance_blockers"] == ["TECHNICAL_EVIDENCE_STALE"]
     corrected_path = complete_run(new_run)
     call("POST", corrected_path + "/finalize-delivery", {"comment": "Cannot reuse historical A2"}, 409)
-    new_artifact = submit("A3-after-correction")
-    confirmed = technical_approve(new_artifact, scope)
+    late = submit("late-evidence", old_proof, expected=409)
+    assert late["detail"]["code"] == "TECHNICAL_RUN_CHANGED"
+    copied = submit("relabelled-evidence", {**old_proof, "run_id": new_run}, expected=409)
+    assert copied["detail"]["code"] == "TECHNICAL_EVIDENCE_REUSED"
+    current_scope = current["technical_acceptance"]
+    new_proof = technical_proof(current_scope, "https://example.invalid/A3-report", "b" * 64)
+    new_artifact = submit("A3-after-correction", new_proof)
+    confirmed = technical_approve(new_artifact, current_scope)
     assert confirmed["technical_acceptance"]["run_id"] == new_run
     assert call("POST", corrected_path + "/finalize-delivery", {"comment": "A3 evidence matched"})["status"] == "DONE"
     versions = call("GET", task_path + "/artifact-versions")["items"]
