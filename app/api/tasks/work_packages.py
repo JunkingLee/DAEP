@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 import json, time, uuid
 from fastapi import HTTPException, Header
 from app.core.schemas import WorkPackageIn, WorkPackageScanIn, WorkPackageReassignIn
+from app.core.technical_acceptance import mark_technical_scope_required
 
 
 def register_work_package_routes(
@@ -29,10 +30,11 @@ def register_work_package_routes(
                 if dep==parent_id or not c.execute('SELECT 1 FROM tasks WHERE id=?',(dep,)).fetchone(): raise HTTPException(400,'Invalid dependency')
                 require_task_access(c,dep,a)
                 if task_project(c,dep)!=project_id: raise HTTPException(400,'Dependencies must belong to the same project')
-            req=c.execute('SELECT r.id FROM tasks t JOIN requirements r ON r.id=t.requirement_id WHERE t.id=?',(parent_id,)).fetchone()
+            req=c.execute('SELECT r.id,r.acceptance_criteria FROM tasks t JOIN requirements r ON r.id=t.requirement_id WHERE t.id=?',(parent_id,)).fetchone()
             if not req: raise HTTPException(409,'Create a requirement before adding work packages')
             stamp=now()
             c.execute('INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?)',(child_id,req['id'],b.title,b.description,'READY',0,stamp,stamp))
+            mark_technical_scope_required(c,event,a['id'],child_id,req)
             c.execute('INSERT INTO assignments(task_id,member_id) VALUES(?,?)',(child_id,b.assignee_member_id))
             for dep in b.dependencies: c.execute('INSERT INTO dependencies(task_id,depends_on_task_id) VALUES(?,?)',(child_id,dep))
             correlation_id='corr_'+uuid.uuid4().hex

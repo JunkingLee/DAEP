@@ -8,6 +8,12 @@ from app.core.quality.artifacts import assess_artifact_quality
 from app.core.schemas import ArtifactIn
 
 
+from app.core.technical_acceptance import (
+    artifact_technical_manifest, require_confirmed_technical_delivery, review_blockers,
+    submission_manifest, task_technical_scope, validate_technical_decision,
+)
+
+
 def register_artifact_review_routes(
     app, conn, actor, begin_serialized_write, require_task_access,
     require_agent_task_grant, task_project, is_admin, artifact_quality_policy_snapshot,
@@ -142,6 +148,7 @@ def register_artifact_review_routes(
                 'SELECT COALESCE(MAX(version_number),0)+1 AS n FROM artifact_versions WHERE task_id=?', (tid,)
             ).fetchone()['n'])
             version_id = 'av_' + uuid.uuid4().hex[:24]
+            scoped_submission = submission_manifest(task_technical_scope(c,tid), b.technical_acceptance, version_id)
             submitted_at = now()
             actor_type = 'AGENT' if a.get('actor_type') == 'AGENT' else 'MEMBER'
             actor_member_id = None if actor_type == 'AGENT' else a['id']
@@ -168,6 +175,7 @@ def register_artifact_review_routes(
                 'work_package_id': wp['id'] if wp else None,
                 'correlation_id': wp['correlation_id'] if wp else None,
                 'workflow_run_id': latest_task_run_id(c, tenant, project_id, tid),
+                **({'technical_acceptance': scoped_submission} if scoped_submission else {}),
             })
             quality_report = artifact_version_quality(c, version_id)
             quality_risks = record_project_quality_risks(c, version_id, quality_report, a['id'])
@@ -179,6 +187,7 @@ def register_artifact_review_routes(
             'id': aid, 'task_id': tid, 'artifact_version_id': version_id,
             'version_number': version_number, 'review_status': 'PENDING',
             'quality': quality_report, 'quality_risks': quality_risks, 'regressions': regressions,
+            'technical_acceptance': scoped_submission,
         }
 
     @app.post('/api/v1/tasks/{tid}/review')
@@ -202,6 +211,7 @@ def register_artifact_review_routes(
             if decision=='APPROVE' and task_approval_quality and task_approval_quality['status']=='FAIL':
                 raise HTTPException(409,detail={'message':'Artifact quality gate failed; task approval is blocked','artifact_version_id':latest_version['id'],'quality':task_approval_quality})
             if decision=='APPROVE':
+                require_confirmed_technical_delivery(c, tid, latest_version['id'] if latest_version else None)
                 enforce_required_artifact_types(c,tid,task_approval_quality if latest_version else None)
                 enforce_task_quality_stage(c,tid,'DONE')
             if decision=='APPROVE':
@@ -276,6 +286,7 @@ def register_artifact_review_routes(
                 if not latest_version or selected_version['id']!=latest_version['id']:
                     raise HTTPException(409,'Work package review must target the latest submitted artifact version')
             if decision=='APPROVE':
+                require_confirmed_technical_delivery(c, package['child_task_id'], selected_version['id'] if selected_version else None)
                 enforce_agent_execution_acceptance(c,pid,package['child_task_id'])
                 workflow_stages=active_workflow_run_stages(c,pid,package['child_task_id'],package['task_status'])
                 if workflow_stages is None: workflow_stages=project_workflow_config(c,pid).get('stages',[])
@@ -337,10 +348,14 @@ def register_artifact_review_routes(
                 LEFT JOIN members rm ON rm.id=v.reviewed_by_member_id
                 WHERE v.task_id=? ORDER BY v.version_number DESC""",(tid,)).fetchall()
             result=[]
+            technical_scope = task_technical_scope(c,tid)
             for raw in rows:
                 item=dict(raw)
                 try: item['metadata']=json.loads(item.get('metadata') or '{}')
                 except Exception: item['metadata']={}
+                technical_manifest = artifact_technical_manifest(c,technical_scope,item['id'])
+                item['technical_acceptance'] = technical_manifest
+                item['technical_acceptance_blockers'] = review_blockers(technical_scope,technical_manifest,item['id'])
                 result.append(item)
             scope = c.execute("""SELECT p.id,p.tenant_id FROM tasks t
                 JOIN requirements r ON r.id=t.requirement_id JOIN projects p ON p.id=r.project_id WHERE t.id=?""",
@@ -353,7 +368,8 @@ def register_artifact_review_routes(
         a=actor(authorization)
         if a.get('actor_type')=='AGENT': raise HTTPException(403,'Agent cannot review or approve artifact versions')
         decision=str(b.get('decision','')).strip().upper()
-        comment=str(b.get('comment','')).strip()[:4000]
+        comment=b.get('comment','')
+        comment=comment.strip()[:4000] if isinstance(comment,str) else ''
         if decision not in ('APPROVE','REJECT'): raise HTTPException(422,'decision must be APPROVE or REJECT')
         if decision=='REJECT' and not comment: raise HTTPException(422,'A rejection reason is required')
         with conn() as c:
@@ -382,6 +398,11 @@ def register_artifact_review_routes(
             version_quality=artifact_version_quality(c,version_id)
             if decision=='APPROVE' and version_quality['status']=='FAIL':
                 raise HTTPException(409,detail={'message':'Artifact quality gate failed; version approval is blocked','artifact_version_id':version_id,'quality':version_quality})
+            technical_scope = task_technical_scope(c,version['task_id'])
+            technical = validate_technical_decision(
+                technical_scope,artifact_technical_manifest(c,technical_scope,version_id),version_id,
+                decision,comment,b.get('technical_acceptance'),
+            )
             reviewed_at=now()
             status='APPROVED' if decision=='APPROVE' else 'REJECTED'
             updated=c.execute("UPDATE artifact_versions SET review_status=?,review_comment=?,reviewed_by_member_id=?,reviewed_at=? WHERE id=? AND review_status='PENDING'",
@@ -392,10 +413,11 @@ def register_artifact_review_routes(
                 'version_number':version['version_number'],'work_package_id':version['work_package_id'],
                 'decision':decision,'comment':comment,'review_status':status,
                 'workflow_run_id':latest_task_run_id(c, version['tenant_id'], pid, version['task_id']),
-                'authorization_source':authorization_source})
+                'authorization_source':authorization_source,'technical_acceptance':technical})
             return {'artifact_version_id':version_id,'artifact_id':version['artifact_id'],
                 'version_number':version['version_number'],'review_status':status,
-                'reviewed_at':reviewed_at,'event_id':eid,'authorization_source':authorization_source}
+                'reviewed_at':reviewed_at,'event_id':eid,'authorization_source':authorization_source,
+                'technical_acceptance':technical}
 
     @app.get('/api/v1/tasks/{tid}/artifacts')
     def task_artifacts(tid:str,authorization:str=Header(None)):

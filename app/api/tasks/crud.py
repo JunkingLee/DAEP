@@ -4,6 +4,10 @@ import json
 import uuid
 from fastapi import Header, HTTPException
 from app.core.schemas import RequirementIn, TaskIn, TaskDependenciesIn
+from app.core.technical_acceptance import (
+    ScopeIn, configure_technical_scope, mark_technical_scope_required,
+    public_technical_scope, task_technical_scope,
+)
 
 def register_task_crud_routes(
     app, conn, actor, require_agent_task_grant, require_task_access,
@@ -92,6 +96,7 @@ def register_task_crud_routes(
                 c.execute("INSERT INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,'other',?) ON CONFLICT(project_id,member_id) DO NOTHING",(req['project_id'],mid,'member',now()))
             for dep in b.dependencies: c.execute('INSERT INTO dependencies VALUES(?,?)',(tid,dep))
             event(c,'task.created',a['id'],tid,{'title':b.title})
+            mark_technical_scope_required(c,event,a['id'],tid,req)
             from app.workflow.stores.runs import start_workflow_run
             project_row=c.execute('SELECT tenant_id FROM projects WHERE id=?',(req['project_id'],)).fetchone()
             if b.workflow_version_id:
@@ -114,6 +119,7 @@ def register_task_crud_routes(
             r=c.execute('SELECT * FROM tasks WHERE id=?',(tid,)).fetchone()
             if not r: raise HTTPException(404,'Task not found')
             d=dict(r); d['assignees']=[dict(x) for x in c.execute('SELECT m.id,m.name FROM assignments a JOIN members m ON m.id=a.member_id JOIN tasks t ON t.id=a.task_id JOIN requirements rq ON rq.id=t.requirement_id JOIN projects p ON p.id=rq.project_id WHERE a.task_id=? AND m.tenant_id=p.tenant_id',(tid,))]; d['dependencies']=[x['depends_on_task_id'] for x in c.execute('SELECT depends_on_task_id FROM dependencies WHERE task_id=?',(tid,))]
+            d['technical_acceptance'] = public_technical_scope(task_technical_scope(c,tid))
             if a.get('actor_type') != 'AGENT':
                 project = c.execute("""SELECT p.id,p.tenant_id FROM requirements r
                     JOIN projects p ON p.id=r.project_id WHERE r.id=?""",
@@ -143,6 +149,21 @@ def register_task_crud_routes(
             return d
     @app.get('/api/v1/tasks/{tid}')
     def get_task(tid:str,authorization:str=Header(None)): return task_detail(tid,authorization)
+    @app.put('/api/v1/tasks/{tid}/technical-acceptance-scope')
+    def set_technical_acceptance_scope(tid: str, b: ScopeIn, authorization: str = Header(None)):
+        a = actor(authorization)
+        if a.get('actor_type') != 'MEMBER':
+            raise HTTPException(403, 'Human project manager required')
+        with conn() as c:
+            require_task_access(c, tid, a)
+            pid = task_project(c, tid)
+            if not pid:
+                raise HTTPException(404, 'Task not found')
+            require_project_access(c, pid, a, write=True)
+            if not c.execute('SELECT id FROM tasks WHERE id=? FOR UPDATE', (tid,)).fetchone():
+                raise HTTPException(404, 'Task not found')
+            return configure_technical_scope(c, tid, task_technical_scope(c, tid), b, a['id'], event)
+
     @app.put('/api/v1/tasks/{tid}/dependencies')
     def update_task_dependencies(tid:str,b:TaskDependenciesIn,authorization:str=Header(None)):
         a=actor(authorization)

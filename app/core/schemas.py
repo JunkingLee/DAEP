@@ -1,6 +1,8 @@
 from typing import Optional
 from pydantic import BaseModel, Field
 
+from app.core.technical_acceptance import TechnicalSubmission
+
 class ProjectIn(BaseModel):
     name:str=Field(min_length=1,max_length=160)
     description:str=Field(default='',max_length=5000)
@@ -64,6 +66,7 @@ class WorkPackageIn(BaseModel):
     sla_seconds:Optional[int]=Field(default=None,ge=300,le=2592000)
 
 class ArtifactIn(BaseModel):
+    technical_acceptance: Optional[TechnicalSubmission] = None
     manual_rework_id:Optional[str]=Field(default=None,min_length=1,max_length=120)
     artifact_type:str=Field(min_length=1,max_length=80)
     uri:str=Field(min_length=1,max_length=2048)
