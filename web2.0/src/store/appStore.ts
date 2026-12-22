@@ -281,6 +281,8 @@ let wsConn: WebSocket | null = null;
 let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let wsReconnectAttempt = 0;
 let wsLastSeq = 0;
+let inboxReads = 0;
+let inboxRefreshPending = false;
 
 export function showToast(message: string, tone: 'neutral' | 'error' | 'success' = 'neutral') {
   appState.toast = { visible: true, message, tone };
@@ -502,7 +504,7 @@ function connectWebSocket() {
         if (msg.type === 'notification') {
           const seq = Number(msg.message?.seq);
           if (Number.isFinite(seq)) wsLastSeq = Math.max(wsLastSeq, seq);
-          loadInbox().catch(() => {});
+          requestInboxRefresh();
           showToast(`新消息：${msg.message?.title || '协作通知'}`);
         }
       } catch {
@@ -578,6 +580,8 @@ export function clearSession(authErr = '') {
   appState.notificationAudit = [];
   appState.notificationPrefs = null;
   appState.inboxFilter = 'PENDING';
+  inboxReads = 0;
+  inboxRefreshPending = false;
   appState.myTaskGrants = [];
   appState.myIssuedTaskGrants = [];
   appState.myCollaborationGrants = [];
@@ -874,21 +878,45 @@ export async function loadMyAgents() {
   });
 }
 
+function requestInboxRefresh() {
+  // Push updates cannot keep replacing a slow read and hiding its timeout.
+  // An unsuccessful read is explicitly retryable from the UI.
+  if (appState.startup.inbox === 'error') return;
+  if (inboxReads > 0 || appState.startup.inbox !== 'ready') {
+    inboxRefreshPending = true;
+    return;
+  }
+  ignoreLoad(loadInbox());
+}
+
 export async function loadInbox(status?: 'PENDING' | 'ACKNOWLEDGED' | 'ALL') {
   if (status && status !== appState.inboxFilter) {
     appState.inboxFilter = status;
     appState.startup.inbox = 'loading';
   }
   const filter = appState.inboxFilter;
-  return loadSection('inbox', () =>
-    api<{ items: NotificationItem[]; unread_count: number }>(`/api/v1/me/notifications?status=${filter}&limit=100`),
-    res => {
-      if (typeof res?.unread_count !== 'number') throw new ApiError(502, '服务器返回了无效通知，请重试');
-      appState.notifications = expectArray(res.items);
-      appState.unreadCount = res.unread_count;
-    },
-  );
+  const session = appState.authSessionSeq;
+  inboxReads += 1;
+  try {
+    await loadSection('inbox', () =>
+      api<{ items: NotificationItem[]; unread_count: number }>(`/api/v1/me/notifications?status=${filter}&limit=100`),
+      res => {
+        if (typeof res?.unread_count !== 'number') throw new ApiError(502, '服务器返回了无效通知，请重试');
+        appState.notifications = expectArray(res.items);
+        appState.unreadCount = res.unread_count;
+      },
+    );
+  } finally {
+    if (session === appState.authSessionSeq) {
+      inboxReads -= 1;
+      if (inboxReads === 0 && inboxRefreshPending) {
+        inboxRefreshPending = false;
+        if (appState.startup.inbox === 'ready') ignoreLoad(loadInbox());
+      }
+    }
+  }
 }
+
 function loadNotificationDelivery() {
   return loadSection('delivery', () =>
     api<{ items: NotificationItem[] }>('/api/v1/me/notification-delivery?status=ALL&limit=100'),

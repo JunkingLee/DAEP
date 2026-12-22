@@ -138,11 +138,17 @@ def test_hung_inbox_and_slow_project_do_not_block_shell_or_publish_old_project_d
             restore(page, token, """
               const native = window.fetch.bind(window);
               const tasks = """ + json.dumps(f"/api/v1/projects/{first}/tasks") + """;
-              let inbox = false;
+              window.__inboxCalls = 0;
+              const NativeSocket = window.WebSocket;
+              window.WebSocket = class extends NativeSocket {
+                constructor(...args) {
+                  super(...args);
+                  window.__startupSocket = this;
+                }
+              };
               window.fetch = async (input, init) => {
                 const path = new URL(input, location.href).pathname;
-                if (path === '/api/v1/me/notifications' && !inbox) {
-                  inbox = true;
+                if (path === '/api/v1/me/notifications' && ++window.__inboxCalls === 1) {
                   document.documentElement.dataset.inboxHeld = 'true';
                   return new Promise((_, reject) => {
                     const abort = () => {
@@ -171,6 +177,13 @@ def test_hung_inbox_and_slow_project_do_not_block_shell_or_publish_old_project_d
             expect(page.locator("html")).to_have_attribute("data-project-tasks-held", "true", timeout=8000)
             expect(page.get_by_test_id("startup-projectWork")).to_be_visible()
             expect(page.locator("html")).to_have_attribute("data-inbox-held", "true", timeout=8000)
+            page.evaluate("""() => {
+                const socket = window.__startupSocket;
+                for (let i = 0; i < 3; i++) socket.dispatchEvent(new MessageEvent('message', {
+                    data: JSON.stringify({type: 'notification', message: {title: 'Isolated notification push'}}),
+                }));
+            }""")
+            assert page.evaluate("window.__inboxCalls") == 1
             picker.select_option(second)
             page.get_by_role("button", name="项目", exact=True).click()
             page.get_by_role("button", name="工作与看板").click()
@@ -187,6 +200,7 @@ def test_hung_inbox_and_slow_project_do_not_block_shell_or_publish_old_project_d
             with page.expect_response(lambda r: "/api/v1/me/notifications?" in r.url and r.status == 200):
                 retry.click()
             expect(inbox).to_have_count(0)
+            assert page.evaluate("window.__inboxCalls") >= 2
         finally:
             browser.close()
 
