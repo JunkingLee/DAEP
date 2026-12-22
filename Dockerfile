@@ -3,7 +3,8 @@ WORKDIR /web2
 COPY web2.0/package.json web2.0/package-lock.json ./
 RUN npm ci
 COPY web2.0 ./
-RUN npm run build
+ARG DAEP_BUILD_REVISION
+RUN DAEP_WEB_BUILD_REVISION="$DAEP_BUILD_REVISION" npm run build
 
 FROM python:3.12-slim
 WORKDIR /app
