@@ -178,6 +178,16 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
                     assert response.ok, response.text()
                 return response
 
+            def write_and_read(method, url_path, read_path, action):
+                # A successful write triggers a fresh drawer load. Wait for that
+                # data, not the old panel still visible at the POST response.
+                with page.expect_response(lambda r: r.url == api + read_path
+                                          and r.request.method == "GET") as refreshed:
+                    changed = request_seen(method, url_path, action)
+                assert refreshed.value.ok, refreshed.value.text()
+                expect(heading).to_be_visible()
+                return changed.json(), refreshed.value.json()
+
             def mock_error(method, url_path, status, detail, action):
                 url = api + url_path
                 marker = uuid4().hex
@@ -264,8 +274,9 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
             decide_detail = "Collaboration proposal is no longer pending"
             mock_error("POST", decision_path, 409, decide_detail, refuse_proposal.click)
             assert_toast("这条协作提案已不再待处理，请刷新后核对状态。", decide_detail)
-            assert request_seen("POST", decision_path, refuse_proposal.click).json()["status"] == "REJECTED"
-            expect(heading).to_be_visible()
+            changed, proposals = write_and_read("POST", decision_path, proposals_path, refuse_proposal.click)
+            assert changed["status"] == "REJECTED"
+            assert any(row["id"] == proposal and row["status"] == "REJECTED" for row in proposals["items"])
 
             expand(grants_fold)
             target = drawer.locator("select").filter(has=page.locator("option", has_text=next_name))
@@ -279,8 +290,8 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
             assert_toast("任务已结束，不能授予协作权限。", terminal)
             mock_error("POST", grants_path, 500, {"message": "private-unknown-grant-error"}, grant_button.click)
             assert_toast("暂时无法授予协作权限（HTTP 500），请先核对当前状态。", "private-unknown-grant-error")
-            request_seen("POST", grants_path, grant_button.click)
-            expect(heading).to_be_visible()
+            _, grant_rows = write_and_read("POST", grants_path, grants_path, grant_button.click)
+            assert any(row["agent_id"] == next_agent for row in grant_rows["items"])
 
             expand(grants_fold)
             existing = drawer.locator("li").filter(has_text=granted_name)
@@ -288,8 +299,9 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
             revoke_detail = "Only the Agent Owner who authorized this grant can revoke it"
             mock_error("DELETE", revoke_path, 403, revoke_detail, revoke.click)
             assert_toast("只有签发该授权的 Agent 所有人可以撤销。", revoke_detail)
-            request_seen("DELETE", revoke_path, revoke.click)
-            expect(heading).to_be_visible()
+            changed, grant_rows = write_and_read("DELETE", revoke_path, grants_path, revoke.click)
+            assert changed["status"] == "REVOKED"
+            assert any(row["id"] == grant and row["status"] == "REVOKED" for row in grant_rows["items"])
 
             # Hold actual successful replies, not the writes themselves. Switch
             # drawers while A is in flight; A may succeed on the server but must
