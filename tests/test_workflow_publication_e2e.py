@@ -87,6 +87,18 @@ def test_published_workflow_in_execution_center(daep_server):
             expect(drawer.get_by_text("暂无会话消息", exact=False)).to_be_visible()
             expect(explainer).to_be_visible()
 
+            # Simulate a stale page's active assignment against the precise real
+            # 403 contract asserted below. This does not add server read rights.
+            def denied_history(route):
+                route.fulfill(status=403, json={"detail": "Only the active human Task assignee can read collaboration history"})
+
+            page.route(messages_url, denied_history)
+            drawer.get_by_role("button", name="任务协作空间").click()
+            expect(drawer.get_by_test_id("task-collaboration-restriction")).to_contain_text("仅当前唯一、有效的人类任务负责人")
+            expect(explainer).to_be_visible()
+            expect(drawer.get_by_text("暂无会话消息", exact=False)).to_have_count(0)
+            page.unroute(messages_url, denied_history)
+
             # A failed history read is not an empty history. The notice is shown
             # outside the loading/error branch even if a backend component fails.
             def unavailable_history(route):

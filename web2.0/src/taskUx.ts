@@ -18,6 +18,9 @@ export function executionGrantMessage(error: unknown): string {
     if (error.status === 409 && detail === 'Task is not eligible for Agent authorization') {
       return terminalGrantNotice;
     }
+    if (error.status === 409 && detail === 'Project is not active') {
+      return '项目未处于活动状态，不能签发 Agent 执行授权。';
+    }
     if (error.status === 403 && detail === 'Only the current human task assignee can authorize an Agent') {
       return '仅当前人类任务负责人可签发 Agent 执行授权。';
     }
@@ -32,10 +35,10 @@ export function collaborationRestriction(error: unknown): string | undefined {
     detail === 'Only the active human Task assignee can read collaboration history'
     || detail === 'Only the current human task assignee can authorize an Agent'
   )) return assigneeCollaborationNotice;
-  if (error.status === 409 && (
-    detail === 'Task is not eligible for Agent authorization'
-    || detail === 'Task is not eligible for collaboration grant inspection'
-  )) return terminalCollaborationNotice;
+  if (error.status === 409 && detail === 'Task is not eligible for Agent authorization') return terminalCollaborationNotice;
+  if (error.status === 409 && detail === 'Task is not eligible for collaboration grant inspection') {
+    return '任务已结束或项目未处于活动状态，暂不能查看协作空间。';
+  }
   if (error.status === 409 && detail === 'Project is not active') return projectCollaborationNotice;
 }
 

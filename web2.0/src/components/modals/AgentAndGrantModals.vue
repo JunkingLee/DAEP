@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import { formatTime } from '../../api';
-import { executionGrantMessage, isTerminalTaskStatus } from '../../taskUx';
+import { executionGrantMessage, isTerminalTaskStatus, terminalGrantNotice } from '../../taskUx';
 import ModalShell from '../ModalShell.vue';
 import StatusTag from '../StatusTag.vue';
 import {
@@ -193,6 +193,13 @@ const grantableTasks = computed(() =>
     t.assignees[0].id === appState.me?.id
   )
 );
+const focusedGrantTask = computed(() => appState.tasks.find((task) => task.id === appState.activeTaskId));
+const focusedGrantHint = computed(() => {
+  if (!appState.activeTaskId || grantableTasks.value.some((task) => task.id === appState.activeTaskId)) return '';
+  return isTerminalTaskStatus(focusedGrantTask.value?.status)
+    ? terminalGrantNotice
+    : '当前任务不符合签发条件，未自动选择其他任务。请刷新后核对任务状态和负责人。';
+});
 const allExecActions = [
   { key: 'task.read', label: '读取任务上下文与依赖' },
   { key: 'task.progress.report', label: '汇报进度百分比与状态' },
@@ -203,8 +210,9 @@ watch(
   () => appState.modals.executionGrant,
   async (open) => {
     if (open) {
-      execForm.task_id = grantableTasks.value.some((t) => t.id === appState.activeTaskId)
-        ? appState.activeTaskId || ''
+      const requestedTask = appState.activeTaskId;
+      execForm.task_id = requestedTask
+        ? (grantableTasks.value.some((task) => task.id === requestedTask) ? requestedTask : '')
         : grantableTasks.value[0]?.id || '';
       await loadProjectBoundAgents().catch((err) => showToast(err instanceof Error ? err.message : '加载项目 Agent 失败', 'error'));
       const preferredId = appState.modals.executionGrantAgentId;
@@ -474,7 +482,8 @@ async function revokeCollabGrant(gid: string) {
               {{ t.title }} ({{ t.status }})
             </option>
           </select>
-          <p v-if="!grantableTasks.length" class="text-[11px] text-light-error mt-1">
+          <p v-if="focusedGrantHint && !execForm.task_id" class="text-[11px] text-light-error mt-1">{{ focusedGrantHint }}</p>
+          <p v-else-if="!grantableTasks.length" class="text-[11px] text-light-error mt-1">
             只有当前唯一人工指派人可以签发任务执行授权；请确认任务已指派给当前账号。
           </p>
         </div>
