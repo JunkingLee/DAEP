@@ -310,13 +310,13 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
 
             def hold_patch(route):
                 if route.request.method == "PATCH":
-                    held_session.append((route, route.fetch()))
+                    held_session.append(route)
                 else:
                     route.continue_()
 
             def hold_send(route):
                 if route.request.method == "POST":
-                    held_send.append((route, route.fetch()))
+                    held_send.append(route)
                 else:
                     route.continue_()
 
@@ -325,8 +325,12 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
             with page.expect_request(lambda r: r.url == api + session_path and r.method == "PATCH"):
                 drawer.get_by_role("button", name="设为 PAUSED", exact=True).click()
             expect(drawer.get_by_role("button", name="设为 PAUSED", exact=True)).to_be_disabled()
-            assert call("GET", session_path)["status"] == "PAUSED"
             assert len(held_session) == 1
+            original = held_session.pop()
+            paused_response = original.fetch()
+            assert paused_response.ok, paused_response.text()
+            assert paused_response.json()["status"] == "PAUSED"
+            assert call("GET", session_path)["status"] == "PAUSED"
             drawer.get_by_role("button", name="关闭窗口").click()
             page.locator(".agenda-row").filter(has=page.get_by_text(alternate_title, exact=True)).click()
             other = page.get_by_role("dialog", name=alternate_title)
@@ -345,13 +349,14 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
             draft.press("Enter")
             expect(other.get_by_role("button", name="发送", exact=True)).to_be_disabled()
             assert len(send_requests) == 1
+            assert len(held_send) == 1
+            submission = held_send.pop()
+            sent_response = submission.fetch()
+            assert sent_response.ok, sent_response.text()
             history = call("GET", alternate_messages)["items"]
             assert sum(item["content"] == draft_value for item in history) == 1
-            assert len(held_send) == 1
-            original, response = held_session.pop()
-            assert response.ok, response.text()
             with page.expect_response(lambda r: r.url == api + session_path and r.request.method == "PATCH"):
-                original.fulfill(response=response)
+                original.fulfill(response=paused_response)
             page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
             expect(draft).to_have_value(draft_value)
             expect(other.get_by_role("button", name="发送", exact=True)).to_be_disabled()
@@ -359,9 +364,7 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
             b_session = other.locator("details").filter(has=page.get_by_text(session_fold, exact=True))
             b_session.locator("summary").click()
             expect(b_session.get_by_text("OPEN", exact=True)).to_be_visible()
-            submission, response = held_send.pop()
-            assert response.ok, response.text()
-            submission.fulfill(response=response)
+            submission.fulfill(response=sent_response)
             expect(other.get_by_text(draft_value, exact=True)).to_be_visible()
             expect(draft).to_have_value("")
             assert len(send_requests) == 1
