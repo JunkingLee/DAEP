@@ -139,6 +139,7 @@ def test_hung_inbox_and_slow_project_do_not_block_shell_or_publish_old_project_d
               const native = window.fetch.bind(window);
               const tasks = """ + json.dumps(f"/api/v1/projects/{first}/tasks") + """;
               window.__inboxCalls = 0;
+              window.__allowInbox = false;
               const NativeSocket = window.WebSocket;
               window.WebSocket = class extends NativeSocket {
                 constructor(...args) {
@@ -148,7 +149,8 @@ def test_hung_inbox_and_slow_project_do_not_block_shell_or_publish_old_project_d
               };
               window.fetch = async (input, init) => {
                 const path = new URL(input, location.href).pathname;
-                if (path === '/api/v1/me/notifications' && ++window.__inboxCalls === 1) {
+                if (path === '/api/v1/me/notifications') window.__inboxCalls++;
+                if (path === '/api/v1/me/notifications' && !window.__allowInbox) {
                   document.documentElement.dataset.inboxHeld = 'true';
                   return new Promise((_, reject) => {
                     const abort = () => {
@@ -197,6 +199,7 @@ def test_hung_inbox_and_slow_project_do_not_block_shell_or_publish_old_project_d
             expect(retry).to_be_visible(timeout=16000)
             assert page.evaluate("window.__inboxAborted")
             assert stored(page) == token
+            page.evaluate("window.__allowInbox = true")
             with page.expect_response(lambda r: "/api/v1/me/notifications?" in r.url and r.status == 200):
                 retry.click()
             expect(inbox).to_have_count(0)
