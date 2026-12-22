@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import { formatTime } from '../../api';
+import { executionGrantMessage, isTerminalTaskStatus } from '../../taskUx';
 import ModalShell from '../ModalShell.vue';
 import StatusTag from '../StatusTag.vue';
 import {
@@ -187,7 +188,7 @@ const execForm = reactive({
 });
 const grantableTasks = computed(() =>
   appState.tasks.filter((t) =>
-    !['DONE', 'CANCELLED', 'CLOSED', 'ARCHIVED'].includes(t.status) &&
+    !isTerminalTaskStatus(t.status) &&
     t.assignees?.length === 1 &&
     t.assignees[0].id === appState.me?.id
   )
@@ -238,7 +239,7 @@ async function submitExecutionGrant() {
     await loadMyAgents();
     showToast('Agent 任务执行授权已签发', 'success');
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '签发执行授权失败', 'error');
+    showToast(executionGrantMessage(err), 'error');
   } finally {
     busy.value = false;
   }

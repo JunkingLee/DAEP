@@ -24,6 +24,9 @@ def test_published_workflow_in_execution_center(daep_server):
             assert login.ok
             token = login.json()["access_token"]
             headers = {"Authorization": "Bearer " + token}
+            profile = page.request.get(daep_server + "/api/v1/me", headers=headers)
+            assert profile.ok, profile.text()
+            assignee_id = profile.json()["id"]
 
             def post(path, **body):
                 response = page.request.post(daep_server + "/api/v1" + path, headers=headers, data=body)
@@ -39,6 +42,17 @@ def test_published_workflow_in_execution_center(daep_server):
                 {"key":"VERIFY","name":"核验清单","order":2,"node_config":{"node_type":"SYSTEM"}}
             ])
             task = post("/tasks", title=title, requirement_id=requirement, workflow_version_id=version["id"])
+            task_path = "/tasks/" + task["id"]
+            task_url = daep_server + "/api/v1" + task_path
+            messages_url = task_url + "/collaboration-messages"
+            disclaimer = "协作消息用于记录与沟通，不会启动 Agent 或推进工作流。"
+
+            def open_board_task(browser_page):
+                browser_page.get_by_role("button", name="项目", exact=True).click()
+                browser_page.get_by_role("button", name="工作与看板").click()
+                browser_page.get_by_role("heading", name=title, exact=True).click()
+                return browser_page.get_by_role("dialog", name=title)
+
             page.add_init_script("localStorage.setItem('daep.web.access_token', " + json.dumps(token) + ")")
             page.goto(daep_server, wait_until="domcontentloaded")
             page.get_by_label("切换当前项目").select_option(project)
@@ -49,9 +63,41 @@ def test_published_workflow_in_execution_center(daep_server):
             expect(drawer.get_by_text("这项任务暂时没有 Agent 交付。")).to_be_visible()
             drawer.get_by_role("button", name="任务协作空间").click()
             expect(drawer.get_by_text("协作前需要指定一名任务负责人。")).to_be_visible()
-            drawer.get_by_label("分派任务").select_option(index=1)
-            drawer.get_by_role("button", name="确认分派").click()
+            explainer = drawer.get_by_test_id("task-collaboration-explainer")
+            expect(explainer).to_have_text(disclaimer)
+            held_messages = []
+
+            def hold_messages(route):
+                held_messages.append(route)
+
+            page.route(messages_url, hold_messages)
+            drawer.get_by_label("分派任务").select_option(assignee_id)
+            with page.expect_request(messages_url):
+                with page.expect_response(lambda r: r.url == task_url + "/initial-assignee"
+                                          and r.request.method == "POST") as assigned:
+                    drawer.get_by_role("button", name="确认分派").click()
+                assert assigned.value.ok, assigned.value.text()
+                assert assigned.value.json()["member_id"] == assignee_id
+            expect(explainer).to_be_visible()
+            expect(drawer.get_by_text("正在加载…", exact=True)).to_be_visible()
+            assert len(held_messages) == 1
+            held_messages.pop().continue_()
+            page.unroute(messages_url, hold_messages)
             expect(drawer.get_by_text("实时协作消息")).to_be_visible(timeout=12000)
+            expect(drawer.get_by_text("暂无会话消息", exact=False)).to_be_visible()
+            expect(explainer).to_be_visible()
+
+            # A failed history read is not an empty history. The notice is shown
+            # outside the loading/error branch even if a backend component fails.
+            def unavailable_history(route):
+                route.fulfill(status=503, json={"detail": "Isolated history unavailable"})
+
+            page.route(messages_url, unavailable_history)
+            drawer.get_by_role("button", name="任务协作空间").click()
+            expect(drawer.get_by_role("alert")).to_contain_text("HTTP 503")
+            expect(explainer).to_be_visible()
+            expect(drawer.get_by_text("暂无会话消息", exact=False)).to_have_count(0)
+            page.unroute(messages_url, unavailable_history)
             page.keyboard.press("Escape")
             expect(drawer).to_have_count(0)
             page.get_by_role("button", name="项目", exact=True).click()
@@ -83,7 +129,6 @@ def test_published_workflow_in_execution_center(daep_server):
             preflight = page.get_by_role("region", name="系统检查点待办")
             expect(preflight).to_contain_text("已进入末尾的系统步骤，Run 尚未完成")
             expect(preflight).to_contain_text("确认任务交付")
-            task_path = "/tasks/" + task["id"]
             before_system = page.request.post(daep_server + "/api/v1" + task_path + "/workflow-transition",
                                               headers=headers, data={"target_stage": "REVIEW"})
             detail = before_system.json()["detail"]
@@ -95,6 +140,27 @@ def test_published_workflow_in_execution_center(daep_server):
             denied = page.request.post(daep_server + "/api/v1" + task_path + "/workflow-transition",
                 headers={"Authorization": "Bearer " + observer["token"]}, data={"target_stage": "DONE"})
             assert denied.status == 403, denied.text()
+
+            # Browser checks both the access decision and the absence of a
+            # speculative request (GET session can initialize a real session).
+            observer_headers = {"Authorization": "Bearer " + observer["token"]}
+            raw_denial = page.request.get(messages_url, headers=observer_headers)
+            assert raw_denial.status == 403
+            assert raw_denial.json()["detail"] == "Only the active human Task assignee can read collaboration history"
+            other = browser.new_page()
+            other.add_init_script("localStorage.setItem('daep.web.access_token', " + json.dumps(observer["token"]) + ")")
+            other.goto(daep_server, wait_until="domcontentloaded")
+            other.get_by_label("切换当前项目").select_option(project)
+            denied_requests = []
+            other.on("request", lambda r: denied_requests.append(r.url) if r.url.startswith(task_url + "/collaboration-") else None)
+            other_drawer = open_board_task(other)
+            other_drawer.get_by_role("button", name="任务协作空间").click()
+            expect(other_drawer.get_by_test_id("task-collaboration-restriction")).to_contain_text("仅当前唯一、有效的人类任务负责人")
+            expect(other_drawer.get_by_test_id("task-collaboration-explainer")).to_have_text(disclaimer)
+            expect(other_drawer.get_by_text("暂无会话消息", exact=False)).to_have_count(0)
+            assert not denied_requests
+            other.close()
+
             page.get_by_role("button", name="执行系统步骤").click()
             expect(page.locator(".entry[aria-pressed=true]")).to_contain_text("已完成")
             delivery = page.get_by_role("region", name="任务交付状态")
@@ -126,5 +192,17 @@ def test_published_workflow_in_execution_center(daep_server):
             expect(page.get_by_text("Agent 执行队列", exact=True).first).to_be_visible()
             page.get_by_role("button", name="运行轨迹").click()
             expect(rail).to_be_visible()
+
+            # A real DONE task remains readable, but must not open or initialize
+            # a collaboration session or offer a new execution grant.
+            closed_requests = []
+            page.on("request", lambda r: closed_requests.append(r.url) if r.url.startswith(task_url + "/collaboration-") else None)
+            finished = open_board_task(page)
+            expect(finished.get_by_text("任务已结束，不能再签发 Agent 执行授权。", exact=True)).to_be_visible()
+            expect(finished.get_by_role("button", name="授权 Agent 执行", exact=True)).to_have_count(0)
+            finished.get_by_role("button", name="任务协作空间").click()
+            expect(finished.get_by_test_id("task-collaboration-explainer")).to_have_text(disclaimer)
+            expect(finished.get_by_test_id("task-collaboration-restriction")).to_contain_text("任务已结束，协作空间不可用")
+            assert not closed_requests
         finally:
             browser.close()

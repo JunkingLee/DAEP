@@ -77,6 +77,9 @@ def test_published_task_drawer_opens_original_run_without_skipping_step(daep_ser
             grant = call("POST", f"/tasks/{task['id']}/agent-grants", pm, {"agent_id": agent["agent"]["id"],
                 "requested_scope": ["task.read", "task.progress.report"]})
             call("POST", f"/agent-grants/{grant['id']}/accept", agent["token"])
+            audit = call("GET", f"/tasks/{task['id']}/work-timeline", pm)["items"]
+            accepted_event = next(row for row in audit if row.get("event_type") == "agent.task_grant.accepted")
+            assert accepted_event["payload"]["grant_id"] == grant["id"]
 
             async def report_progress():
                 root = Path(__file__).resolve().parents[1]
@@ -140,6 +143,9 @@ def test_published_task_drawer_opens_original_run_without_skipping_step(daep_ser
             expect(drawer.get_by_text("推荐下一步", exact=False)).to_have_count(0)
             expect(drawer.get_by_role("button", name="流转阶段", exact=True)).to_have_count(0)
             expect(drawer.get_by_role("button", name="审核通过 (DONE)", exact=True)).to_have_count(0)
+            accepted_label = drawer.locator('[data-event-code="agent.task_grant.accepted"]')
+            expect(accepted_label).to_have_text("Agent 已接受执行授权")
+            expect(accepted_label).to_have_attribute("title", "agent.task_grant.accepted")
             with page.expect_response(lambda response: response.url == api_url + run_path + "/execution-center"
                                       and response.request.method == "GET") as loaded:
                 box.get_by_role("button", name="前往此 Run 的执行中心").click()
