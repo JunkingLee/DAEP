@@ -681,12 +681,28 @@ async function loadInitialProjects() {
   }
 }
 
-async function loadProjectWork(pid: string, seq: number) {
+function loadProjectWork(pid: string) {
   return loadSection('projectWork', () => Promise.all([
-    loadProjectMembers(pid, seq),
-    loadRequirements(pid, seq),
-    loadTasks(pid, seq),
-  ]), () => {}, true);
+    projectApi<ProjectMemberItem[]>(`/api/v1/projects/${pid}/members`),
+    projectApi<RequirementItem[]>(`/api/v1/projects/${pid}/requirements`),
+    projectApi<TaskItem[]>(`/api/v1/projects/${pid}/tasks`),
+  ]), ([members, requirements, tasks]) => {
+    // Validate the batch before applying any of it. Older same-project retry attempts
+    // may still finish, but only the latest section attempt writes its data.
+    const validated = [expectArray(members), expectArray(requirements), expectArray(tasks)] as const;
+    [appState.projectMembers, appState.requirements, appState.tasks] = validated;
+  }, true);
+}
+
+function loadProjectAgentContext(pid: string) {
+  return loadSection('projectAgents', () => Promise.all([
+    projectApi<{ items: AppState['projectBoundAgents'] }>(`/api/v1/projects/${pid}/bound-agent-identities`),
+    projectApi<{ items: ProjectAgentItem[] }>(`/api/v1/projects/${pid}/agents`),
+    projectApi<{ items: DelegationItem[] }>(`/api/v1/projects/${pid}/delegations?limit=200`),
+  ]), ([bound, agents, delegations]) => {
+    const validated = [expectArray(bound.items), expectArray(agents.items), expectArray(delegations.items)] as const;
+    [appState.projectBoundAgents, appState.projectAgents, appState.delegations] = validated;
+  }, true);
 }
 
 export async function selectProject(projectId: string, waitForSupplemental = false) {
@@ -699,11 +715,9 @@ export async function selectProject(projectId: string, waitForSupplemental = fal
     appState.selectedProjectId = projectId;
     if (!canAccessPage(appState.activePage)) navigateTo('workbench');
   }
-  const core = loadProjectWork(projectId, seq);
+  const core = loadProjectWork(projectId);
   const supplemental = Promise.allSettled([
-    loadSection('projectAgents', () => Promise.all([
-      loadProjectBoundAgents(projectId), loadCollaborationData(projectId, seq),
-    ]), () => {}, true),
+    loadProjectAgentContext(projectId),
     loadSection('overview', () => loadOverviewAndHealth(projectId, seq), () => {}, true),
     loadSection('governance', () => loadGovernanceData(projectId, seq), () => {}, true),
     loadSection('coordination', () => loadCoordination(projectId, seq), () => {}, true),
@@ -718,27 +732,6 @@ export async function selectProject(projectId: string, waitForSupplemental = fal
 
 export function chooseProject(projectId: string) {
   ignoreLoad(selectProject(projectId));
-}
-
-async function loadProjectMembers(pid: string, seq: number) {
-  const rows = await projectApi<ProjectMemberItem[]>(`/api/v1/projects/${pid}/members`);
-  if (seq === appState.projectSelectionSeq && appState.selectedProjectId === pid) {
-    appState.projectMembers = expectArray(rows);
-  }
-}
-
-async function loadRequirements(pid: string, seq: number) {
-  const rows = await projectApi<RequirementItem[]>(`/api/v1/projects/${pid}/requirements`);
-  if (seq === appState.projectSelectionSeq && appState.selectedProjectId === pid) {
-    appState.requirements = expectArray(rows);
-  }
-}
-
-async function loadTasks(pid: string, seq: number) {
-  const rows = await projectApi<TaskItem[]>(`/api/v1/projects/${pid}/tasks`);
-  if (seq === appState.projectSelectionSeq && appState.selectedProjectId === pid) {
-    appState.tasks = expectArray(rows);
-  }
 }
 
 async function loadOverviewAndHealth(pid: string, seq: number) {
@@ -937,10 +930,8 @@ export function retryStartup(section: StartupSection) {
     projects: loadInitialProjects, agents: loadMyAgents, inbox: loadInbox, delivery: loadNotificationDelivery,
     notificationAudit: loadNotificationAudit, preferences: loadNotificationPreferences,
     templates: loadWorkflowTemplates, users: loadUsers, tenants: loadTenants,
-    projectWork: () => loadProjectWork(pid, seq),
-    projectAgents: () => loadSection('projectAgents', () => Promise.all([
-      loadProjectBoundAgents(pid), loadCollaborationData(pid, seq),
-    ]), () => {}, true),
+    projectWork: () => loadProjectWork(pid),
+    projectAgents: () => loadProjectAgentContext(pid),
     overview: () => loadSection('overview', () => loadOverviewAndHealth(pid, seq), () => {}, true),
     governance: () => loadSection('governance', () => loadGovernanceData(pid, seq), () => {}, true),
     coordination: () => loadSection('coordination', () => loadCoordination(pid, seq), () => {}, true),

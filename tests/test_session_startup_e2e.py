@@ -280,3 +280,72 @@ def test_initial_login_project_invalid_response_keeps_agent_page_usable_and_proj
             expect(project_status).to_have_count(0)
         finally:
             browser.close()
+
+
+def test_same_project_retry_keeps_new_data_when_old_partial_request_arrives(daep_server):
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            page = browser.new_page()
+            api = daep_server + "/api/v1"
+            token = login_token(page, api)
+            suffix = uuid4().hex[:8]
+            pid = post(page, api, token, "/projects", {"name": f"Retry-before-late {suffix}"})["id"]
+            rid = post(page, api, token, "/requirements",
+                       {"project_id": pid, "title": f"Retry requirement {suffix}"})["id"]
+            old_title = f"Original task {suffix}"
+            new_title = f"Recent task {suffix}"
+            post(page, api, token, "/tasks", {"requirement_id": rid, "title": old_title})
+            restore(page, token, """
+              const native = window.fetch.bind(window);
+              const tasks = """ + json.dumps(f"/api/v1/projects/{pid}/tasks") + """;
+              let holding = true;
+              window.fetch = async (input, init) => {
+                if (new URL(input, location.href).pathname !== tasks || !holding) return native(input, init);
+                holding = false;
+                const res = await native(input, {...init, signal: undefined});
+                window.__heldTasks = (await res.clone().json()).map(item => item.title);
+                const tracked = new Proxy(res, {get(target, key) {
+                  if (key === 'json') return async () => {
+                    const data = await target.json();
+                    window.__lateBodyRead = true;
+                    return data;
+                  };
+                  return Reflect.get(target, key, target);
+                }});
+                return new Promise(resolve => { window.__releaseOriginal = () => resolve(tracked); });
+              };
+            """)
+            first = True
+
+            def fail_first_members(route):
+                nonlocal first
+                if first:
+                    first = False
+                    route.fulfill(status=503, json={"detail": "isolated first members failure"})
+                else:
+                    route.continue_()
+
+            page.route(re.compile(rf"/api/v1/projects/{pid}/members$"), fail_first_members)
+            page.goto(daep_server, wait_until="domcontentloaded")
+            picker = switcher(page)
+            expect(picker.locator(f'option[value="{pid}"]')).to_have_count(1, timeout=10000)
+            if picker.input_value() != pid:
+                picker.select_option(pid)
+            page.wait_for_function("!!window.__releaseOriginal")
+            assert page.evaluate("window.__heldTasks") == [old_title]
+            page.get_by_role("button", name="项目", exact=True).click()
+            page.get_by_role("button", name="工作与看板").click()
+            gate = page.get_by_test_id("startup-projectWork")
+            retry = gate.get_by_role("button", name="重试", exact=True)
+            expect(retry).to_be_visible(timeout=10000)
+            post(page, api, token, "/tasks", {"requirement_id": rid, "title": new_title})
+            retry.click()
+            expect(page.get_by_text(new_title, exact=True)).to_be_visible()
+            page.evaluate("window.__releaseOriginal()")
+            page.wait_for_function("window.__lateBodyRead")
+            page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            expect(page.get_by_text(old_title, exact=True)).to_be_visible()
+            expect(page.get_by_text(new_title, exact=True)).to_be_visible()
+        finally:
+            browser.close()
