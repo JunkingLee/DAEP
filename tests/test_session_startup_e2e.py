@@ -241,3 +241,42 @@ def test_previous_session_late_projects_do_not_populate_new_account(daep_server)
             assert stored(page) and stored(page) != token
         finally:
             browser.close()
+
+
+def test_initial_login_project_invalid_response_keeps_agent_page_usable_and_projects_can_retry(daep_server):
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            page = browser.new_page()
+            api = daep_server + "/api/v1"
+            admin = login_token(page, api)
+            pid = post(page, api, admin, "/projects", {"name": f"Startup-retry {uuid4().hex[:8]}"})["id"]
+            failed = False
+
+            def hold_first(route):
+                nonlocal failed
+                if not failed:
+                    failed = True
+                    route.fulfill(status=200, content_type="text/html", body="<html>Proxy placeholder</html>")
+                else:
+                    route.continue_()
+
+            page.route(re.compile(r"/api/v1/projects$"), hold_first)
+            page.goto(daep_server, wait_until="domcontentloaded")
+            page.locator("#login-username").fill(ADMIN_USERNAME)
+            page.locator("#login-password").fill(ADMIN_PASSWORD)
+            page.get_by_role("button", name="登录并进入平台", exact=True).click()
+            project_status = page.get_by_test_id("startup-projects")
+            retry = project_status.get_by_role("button", name="重试", exact=True)
+            expect(retry).to_be_visible(timeout=12000)
+            expect(switcher(page)).to_be_disabled()
+            expect(switcher(page).locator("option")).to_have_text("项目列表加载失败")
+            assert stored(page)
+            page.get_by_role("button", name="Agent", exact=True).click()
+            expect(page.get_by_role("heading", name="我的 Agent", exact=True)).to_be_visible(timeout=10000)
+            page.get_by_role("button", name="工作台", exact=True).click()
+            retry.click()
+            expect(switcher(page).locator(f'option[value="{pid}"]')).to_have_count(1, timeout=10000)
+            expect(project_status).to_have_count(0)
+        finally:
+            browser.close()

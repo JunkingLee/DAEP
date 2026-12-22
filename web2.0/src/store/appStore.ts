@@ -409,6 +409,10 @@ export async function api<T = unknown>(path: string, opts: RequestInit = {}, tim
       data = (await res.json()) as Record<string, unknown>;
     } catch (error) {
       if (controller.signal.aborted || !stillCurrent()) throw error;
+      if (res.ok && res.status !== 204 && res.status !== 205
+          && (!opts.method || opts.method.toUpperCase() === 'GET')) {
+        throw new ApiError(502, '服务器返回了无效数据，请重试');
+      }
       data = {};
     }
     if (!stillCurrent() || controller.signal.aborted) throw cancelled();
@@ -432,6 +436,11 @@ export async function api<T = unknown>(path: string, opts: RequestInit = {}, tim
     clearTimeout(timer);
     for (const source of sources) source.removeEventListener('abort', cancel);
   }
+}
+
+function expectArray<T>(value: T[]): T[] {
+  if (!Array.isArray(value)) throw new ApiError(502, '服务器返回了无效列表，请重试');
+  return value;
 }
 
 function projectApi<T>(path: string): Promise<T> {
@@ -631,7 +640,10 @@ async function activateSession() {
   try {
     const profile = await api<UserProfile>('/api/v1/me', {}, 8000);
     if (seq !== appState.authSessionSeq) return;
-    if (!profile?.id || !profile.name || !profile.role) throw new ApiError(502, '无法识别会话');
+    if (typeof profile?.id !== 'string' || !profile.id || typeof profile.name !== 'string'
+        || typeof profile.role !== 'string' || !profile.role) {
+      throw new ApiError(502, '无法识别会话');
+    }
     appState.me = profile;
     appState.booting = false;
     connectWebSocket();
@@ -657,7 +669,7 @@ async function activateSession() {
 
 export async function loadProjects() {
   return loadSection('projects', () => api<ProjectItem[]>('/api/v1/projects'), projects => {
-    appState.projects = projects;
+    appState.projects = expectArray(projects);
   });
 }
 
@@ -711,21 +723,21 @@ export function chooseProject(projectId: string) {
 async function loadProjectMembers(pid: string, seq: number) {
   const rows = await projectApi<ProjectMemberItem[]>(`/api/v1/projects/${pid}/members`);
   if (seq === appState.projectSelectionSeq && appState.selectedProjectId === pid) {
-    appState.projectMembers = rows;
+    appState.projectMembers = expectArray(rows);
   }
 }
 
 async function loadRequirements(pid: string, seq: number) {
   const rows = await projectApi<RequirementItem[]>(`/api/v1/projects/${pid}/requirements`);
   if (seq === appState.projectSelectionSeq && appState.selectedProjectId === pid) {
-    appState.requirements = rows;
+    appState.requirements = expectArray(rows);
   }
 }
 
 async function loadTasks(pid: string, seq: number) {
   const rows = await projectApi<TaskItem[]>(`/api/v1/projects/${pid}/tasks`);
   if (seq === appState.projectSelectionSeq && appState.selectedProjectId === pid) {
-    appState.tasks = rows;
+    appState.tasks = expectArray(rows);
   }
 }
 
@@ -858,7 +870,7 @@ export async function loadMyAgents() {
     api<{ items: AgentTaskGrantItem[] }>('/api/v1/agent-grants/me/issued'),
     api<{ items: CollaborationGrantItem[] }>('/api/v1/members/me/collaboration-grants'),
   ]), ([agentsList, taskGrantsRes, issuedTaskGrantsRes, collabGrantsRes]) => {
-    appState.myAgents = agentsList;
+    appState.myAgents = expectArray(agentsList);
     appState.myTaskGrants = taskGrantsRes.items || [];
     appState.myIssuedTaskGrants = issuedTaskGrantsRes.items || [];
     appState.myCollaborationGrants = collabGrantsRes.items || [];
@@ -874,8 +886,9 @@ export async function loadInbox(status?: 'PENDING' | 'ACKNOWLEDGED' | 'ALL') {
   return loadSection('inbox', () =>
     api<{ items: NotificationItem[]; unread_count: number }>(`/api/v1/me/notifications?status=${filter}&limit=100`),
     res => {
-      appState.notifications = res.items || [];
-      appState.unreadCount = res.unread_count || 0;
+      if (typeof res?.unread_count !== 'number') throw new ApiError(502, '服务器返回了无效通知，请重试');
+      appState.notifications = expectArray(res.items);
+      appState.unreadCount = res.unread_count;
     },
   );
 }
@@ -908,13 +921,13 @@ export async function loadWorkflowTemplates() {
 export async function loadUsers() {
   if (!isAdmin.value) return;
   return loadSection('users', () => api<PlatformMember[]>('/api/v1/members'),
-    users => { appState.users = users; });
+    users => { appState.users = expectArray(users); });
 }
 
 export async function loadTenants() {
   if (!isAdmin.value) return;
   return loadSection('tenants', () => api<TenantItem[]>('/api/v1/tenants'),
-    tenants => { appState.tenants = tenants; });
+    tenants => { appState.tenants = expectArray(tenants); });
 }
 
 export function retryStartup(section: StartupSection) {
