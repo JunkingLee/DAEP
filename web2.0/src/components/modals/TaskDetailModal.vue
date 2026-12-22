@@ -898,137 +898,166 @@ async function submitRegressionResult(rid: string, status: 'PASS' | 'FAIL') {
   }
 }
 
-// Keep collaboration action errors local; never echo backend detail in toasts.
-function collaborationFailureReporter(action: CollaborationAction) {
-  const taskId = appState.activeTaskId;
-  const projectId = appState.selectedProjectId;
-  const session = appState.authSessionSeq;
-  return (error: unknown) => {
-    if (taskId !== appState.activeTaskId || projectId !== appState.selectedProjectId
-        || session !== appState.authSessionSeq || (error instanceof ApiError && error.status === 499)) return;
-    showToast(collaborationErrorMessage(action, error), 'error');
+// A write already sent to the server is never replayed or called canceled here.
+const collaborationWrite = ref<symbol | null>(null);
+const collaborationBusy = computed(() => busy.value || collaborationWrite.value !== null);
+watch(
+  [() => appState.activeTaskId, () => appState.selectedProjectId, () => appState.authSessionSeq],
+  () => { collaborationWrite.value = null; },
+  { flush: 'sync' },
+);
+function beginCollaborationAction(action: CollaborationAction) {
+  if (collaborationBusy.value || activeTab.value !== 'collab'
+      || taskIsTerminal.value || isProjectClosed.value || !isSoleTaskAssignee.value) return;
+  const marker = Symbol(action);
+  collaborationWrite.value = marker;
+  const current = () => collaborationWrite.value === marker;
+  return {
+    current,
+    failure(error: unknown) {
+      if (current() && !(error instanceof ApiError && error.status === 499)) {
+        showToast(collaborationErrorMessage(action, error), 'error');
+      }
+    },
+    finish() {
+      if (current()) collaborationWrite.value = null;
+    },
   };
 }
 
 async function updateSessionStatus(status: 'OPEN' | 'PAUSED' | 'CLOSED') {
   const tid = appState.activeTaskId;
   if (!tid) return;
-  const reportFailure = collaborationFailureReporter('session');
-  busy.value = true;
+  const op = beginCollaborationAction('session');
+  if (!op) return;
   try {
-    collabSession.value = await api(`/api/v1/tasks/${tid}/collaboration-session`, {
+    const session = await api<Record<string, unknown>>(`/api/v1/tasks/${tid}/collaboration-session`, {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     });
+    if (!op.current()) return;
+    collabSession.value = session;
     showToast(`协作会话已切换为 ${status}`, 'success');
   } catch (err) {
-    reportFailure(err);
+    op.failure(err);
   } finally {
-    busy.value = false;
+    op.finish();
   }
 }
 
 async function sendCollabMessage() {
   const tid = appState.activeTaskId;
-  if (!tid || !msgContent.value.trim()) return;
-  const reportFailure = collaborationFailureReporter('message');
-  busy.value = true;
+  const draft = msgContent.value;
+  if (!tid || !draft.trim() || collabSession.value?.status !== 'OPEN') return;
+  const op = beginCollaborationAction('message');
+  if (!op) return;
   try {
     await api(`/api/v1/tasks/${tid}/collaboration-messages`, {
       method: 'POST',
-      body: JSON.stringify({ content: msgContent.value.trim() }),
+      body: JSON.stringify({ content: draft.trim() }),
     });
-    msgContent.value = '';
+    if (!op.current()) return;
+    if (msgContent.value === draft) msgContent.value = '';
     await loadAll(tid);
   } catch (err) {
-    reportFailure(err);
+    op.failure(err);
   } finally {
-    busy.value = false;
+    op.finish();
   }
 }
 
 async function createProposal() {
   const tid = appState.activeTaskId;
   if (!tid || !proposalForm.title.trim()) return;
-  const reportFailure = collaborationFailureReporter('createProposal');
-  busy.value = true;
+  const draft = { ...proposalForm };
+  const op = beginCollaborationAction('createProposal');
+  if (!op) return;
   try {
     await api(`/api/v1/tasks/${tid}/collaboration-proposals`, {
       method: 'POST',
-      body: JSON.stringify(proposalForm),
+      body: JSON.stringify(draft),
     });
-    proposalForm.title = '';
-    proposalForm.summary = '';
+    if (!op.current()) return;
+    if (proposalForm.title === draft.title) proposalForm.title = '';
+    if (proposalForm.summary === draft.summary) proposalForm.summary = '';
     await loadAll(tid);
+    if (!op.current()) return;
     showToast('协作建议已发布', 'success');
   } catch (err) {
-    reportFailure(err);
+    op.failure(err);
   } finally {
-    busy.value = false;
+    op.finish();
   }
 }
 
 async function decideProposal(pid: string, decision: 'ACCEPTED' | 'REJECTED') {
   const tid = appState.activeTaskId;
   if (!tid) return;
-  const reportFailure = collaborationFailureReporter('decideProposal');
-  busy.value = true;
+  const op = beginCollaborationAction('decideProposal');
+  if (!op) return;
   try {
     await api(`/api/v1/collaboration-proposals/${pid}/decision`, {
       method: 'POST',
       body: JSON.stringify({ decision, comment: decision === 'ACCEPTED' ? '采纳协作建议' : '暂不采纳' }),
     });
+    if (!op.current()) return;
     await loadAll(tid);
+    if (!op.current()) return;
     showToast(decision === 'ACCEPTED' ? '已采纳建议' : '已拒绝建议', 'success');
   } catch (err) {
-    reportFailure(err);
+    op.failure(err);
   } finally {
-    busy.value = false;
+    op.finish();
   }
 }
 
 async function grantTaskCollab() {
   const tid = appState.activeTaskId;
   if (!tid || !collabGrantForm.agent_id) return;
-  const reportFailure = collaborationFailureReporter('grant');
-  busy.value = true;
+  const agentId = collabGrantForm.agent_id;
+  const op = beginCollaborationAction('grant');
+  if (!op) return;
   try {
     const expiresAt = new Date(Date.now() + collabGrantForm.days * 86400 * 1000).toISOString();
     await api(`/api/v1/tasks/${tid}/collaboration-grants`, {
       method: 'POST',
       body: JSON.stringify({
-        agent_id: collabGrantForm.agent_id,
+        agent_id: agentId,
         scopes: collabGrantForm.scopes,
         resource_ids: [tid],
         expires_at: expiresAt,
       }),
     });
-    collabGrantForm.agent_id = '';
+    if (!op.current()) return;
+    if (collabGrantForm.agent_id === agentId) collabGrantForm.agent_id = '';
     await Promise.allSettled([loadAll(tid), loadMyAgents()]);
+    if (!op.current()) return;
     showToast('已授予任务协作权限', 'success');
   } catch (err) {
-    reportFailure(err);
+    op.failure(err);
   } finally {
-    busy.value = false;
+    op.finish();
   }
 }
 
 async function revokeCollabGrant(gid: string) {
   const tid = appState.activeTaskId;
   if (!tid) return;
-  const reportFailure = collaborationFailureReporter('revoke');
-  busy.value = true;
+  const op = beginCollaborationAction('revoke');
+  if (!op) return;
   try {
     await api(`/api/v1/collaboration-grants/${gid}`, {
       method: 'DELETE',
       body: JSON.stringify({ reason: '任务空间内撤销协作授权' }),
     });
+    if (!op.current()) return;
     await Promise.allSettled([loadAll(tid), loadMyAgents()]);
+    if (!op.current()) return;
     showToast('已撤销协作授权', 'success');
   } catch (err) {
-    reportFailure(err);
+    op.failure(err);
   } finally {
-    busy.value = false;
+    op.finish();
   }
 }
 
@@ -1960,7 +1989,7 @@ function toggleDep(depId: string) {
               v-for="st in (['OPEN', 'PAUSED', 'CLOSED'] as const)"
               :key="st"
               type="button"
-              :disabled="busy || collabSession?.status === st"
+              :disabled="collaborationBusy || collabSession?.status === st"
               class="h-7 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] font-medium hover:bg-light-surface-container-low disabled:opacity-50"
               @click="updateSessionStatus(st)"
             >
@@ -1999,7 +2028,7 @@ function toggleDep(depId: string) {
               />
               <button
                 type="button"
-                :disabled="busy || !msgContent.trim() || collabSession?.status !== 'OPEN'"
+                :disabled="collaborationBusy || !msgContent.trim() || collabSession?.status !== 'OPEN'"
                 class="h-9 px-3.5 rounded bg-light-primary text-light-on-primary text-[13px] font-medium disabled:opacity-50"
                 @click="sendCollabMessage"
               >
@@ -2035,7 +2064,7 @@ function toggleDep(depId: string) {
                   />
                   <button
                     type="button"
-                    :disabled="busy || !proposalForm.title.trim()"
+                    :disabled="collaborationBusy || !proposalForm.title.trim()"
                     class="h-8 px-3 rounded border border-light-outline-variant text-[12px] font-medium hover:bg-light-surface-container-low disabled:opacity-50"
                     @click="createProposal"
                   >
@@ -2065,6 +2094,7 @@ function toggleDep(depId: string) {
                     <button
                       type="button"
                       class="h-7 px-2 rounded bg-success text-on-success text-[11px]"
+                      :disabled="collaborationBusy"
                       @click="decideProposal(String(cp.id), 'ACCEPTED')"
                     >
                       采纳
@@ -2072,6 +2102,7 @@ function toggleDep(depId: string) {
                     <button
                       type="button"
                       class="h-7 px-2 rounded border border-light-outline-variant text-[11px]"
+                      :disabled="collaborationBusy"
                       @click="decideProposal(String(cp.id), 'REJECTED')"
                     >
                       拒绝
@@ -2096,7 +2127,7 @@ function toggleDep(depId: string) {
                   </select>
                   <button
                     type="button"
-                    :disabled="busy || !collabGrantForm.agent_id"
+                    :disabled="collaborationBusy || !collabGrantForm.agent_id"
                     class="h-8 px-3 rounded bg-light-primary text-light-on-primary text-[12px] font-medium disabled:opacity-50"
                     @click="grantTaskCollab"
                   >
@@ -2118,6 +2149,7 @@ function toggleDep(depId: string) {
                     v-if="cg.status !== 'REVOKED' && !isProjectClosed"
                     type="button"
                     class="text-[11px] text-light-error hover:underline"
+                    :disabled="collaborationBusy"
                     @click="revokeCollabGrant(String(cg.id))"
                   >
                     撤销

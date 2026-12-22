@@ -128,6 +128,10 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
             req = call("POST", "/requirements", {"project_id": project, "title": title})["id"]
             task = call("POST", "/tasks", {"requirement_id": req, "title": title,
                                            "assignee_member_ids": [me]})["id"]
+            alternate_title = f"Other drawer {suffix}"
+            alternate = call("POST", "/tasks", {"requirement_id": req, "title": alternate_title,
+                                                "assignee_member_ids": [me]})["id"]
+            alternate_messages = f"/tasks/{alternate}/collaboration-messages"
             path = "/tasks/" + task
             session_path = path + "/collaboration-session"
             message_path = path + "/collaboration-messages"
@@ -257,7 +261,7 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
             expect(heading).to_be_visible()
 
             expand(grants_fold)
-            target = drawer.locator("select").filter(has=drawer.locator("option", has_text=next_name))
+            target = drawer.locator("select").filter(has=page.locator("option", has_text=next_name))
             grant_button = drawer.get_by_role("button", name="授权协作", exact=True)
             target.select_option(granted)
             duplicate = request_seen("POST", grants_path, grant_button.click, 409)
@@ -279,5 +283,63 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
             assert_toast("只有签发该授权的 Agent 所有人可以撤销。", revoke_detail)
             request_seen("DELETE", revoke_path, revoke.click)
             expect(heading).to_be_visible()
+
+            # Hold actual successful replies, not the writes themselves. Switch
+            # drawers while A is in flight; A may succeed on the server but must
+            # not change B's displayed session or unlock B's pending send.
+            held_session, held_send = [], []
+
+            def hold_patch(route):
+                if route.request.method == "PATCH":
+                    held_session.append((route, route.fetch()))
+                else:
+                    route.continue_()
+
+            def hold_send(route):
+                if route.request.method == "POST":
+                    held_send.append((route, route.fetch()))
+                else:
+                    route.continue_()
+
+            expand(session_fold)
+            page.route(api + session_path, hold_patch)
+            with page.expect_request(lambda r: r.url == api + session_path and r.method == "PATCH"):
+                drawer.get_by_role("button", name="设为 PAUSED", exact=True).click()
+            expect(drawer.get_by_role("button", name="设为 PAUSED", exact=True)).to_be_disabled()
+            assert call("GET", session_path)["status"] == "PAUSED"
+            assert len(held_session) == 1
+            drawer.get_by_role("button", name="关闭窗口").click()
+            page.locator(".agenda-row").filter(has_text=alternate_title).click()
+            other = page.get_by_role("dialog", name=alternate_title)
+            other.get_by_role("button", name="任务协作空间", exact=True).click()
+            expect(other.get_by_role("heading", name="实时协作消息", exact=True)).to_be_visible()
+            draft = other.get_by_placeholder("输入协作消息或回复…")
+            draft_value = f"Single Enter message {suffix}"
+            draft.fill(draft_value)
+            page.route(api + alternate_messages, hold_send)
+            send_requests = []
+            page.on("request", lambda r: send_requests.append(r.url)
+                    if r.url == api + alternate_messages and r.method == "POST" else None)
+            with page.expect_request(lambda r: r.url == api + alternate_messages and r.method == "POST"):
+                draft.press("Enter")
+            draft.press("Enter")
+            draft.press("Enter")
+            expect(other.get_by_role("button", name="发送", exact=True)).to_be_disabled()
+            assert len(send_requests) == 1
+            assert len(held_send) == 1
+            original, response = held_session.pop()
+            assert response.ok, response.text()
+            with page.expect_response(lambda r: r.url == api + session_path and r.request.method == "PATCH"):
+                original.fulfill(response=response)
+            page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            expect(draft).to_have_value(draft_value)
+            expect(other.get_by_role("button", name="发送", exact=True)).to_be_disabled()
+            expect(page.get_by_text("协作会话已切换为 PAUSED", exact=True)).to_have_count(0)
+            submission, response = held_send.pop()
+            assert response.ok, response.text()
+            submission.fulfill(response=response)
+            expect(other.get_by_text(draft_value, exact=True)).to_be_visible()
+            expect(draft).to_have_value("")
+            assert len(send_requests) == 1
         finally:
             browser.close()
