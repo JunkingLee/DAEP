@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
 import {
+  ApiError,
   evidenceTypeLabel,
   formatSlaDuration,
   formatTime,
@@ -219,6 +220,31 @@ function ensureCanvasPositions(stages: WorkflowStage[]): WorkflowStage[] {
   });
 }
 
+const workflowSnapshot = computed(() => JSON.stringify([wfEnabled.value, wfTemplateId.value, wfTemplateName.value, wfStages.value]));
+const openedWorkflow = ref('');
+const hasWorkflowDraft = computed(() => !!openedWorkflow.value && workflowSnapshot.value !== openedWorkflow.value);
+const workflowError = ref<{ message: string; stageKey?: string; approval?: boolean } | null>(null);
+const inspector = ref<HTMLElement | null>(null);
+const approvalRoles = [
+  { key: 'reviewer', label: 'Reviewer' }, { key: 'manager', label: 'Manager' }, { key: 'owner', label: 'Owner' },
+] as const;
+function roleCount(role: string) {
+  return appState.projectMembers.filter(member => member.project_role === role).length;
+}
+function closeWorkflowDesigner() {
+  if (busy.value || (hasWorkflowDraft.value && !window.confirm('工作流还有未保存的修改，确定放弃吗？'))) return;
+  appState.modals.workflowDesigner = false;
+}
+async function showWorkflowError(message: string, stageKey?: string, approval = false) {
+  workflowError.value = { message, stageKey, approval };
+  if (stageKey && wfStages.value.some(stage => stage.key === stageKey)) {
+    selectedStageKey.value = stageKey;
+    await nextTick();
+    inspector.value?.scrollIntoView?.({ block: 'nearest' });
+  }
+  showToast(message, 'error');
+}
+
 watch(
   () => appState.modals.workflowDesigner,
   (open) => {
@@ -245,6 +271,8 @@ watch(
       wfStages.value = ensureCanvasPositions(cloned);
       selectedStageKey.value = wfStages.value[0]?.key || '';
       presetPickId.value = '';
+      workflowError.value = null;
+      openedWorkflow.value = workflowSnapshot.value;
     }
   }
 );
@@ -462,10 +490,14 @@ function setStageApprovalMode(stage: WorkflowStage, mode: string) {
 async function saveWorkflow() {
   if (!appState.selectedProjectId || isProjectClosed.value) return;
 
+  workflowError.value = null;
   for (const stage of wfStages.value) {
+    if (stage.key !== 'DONE' && !isAdmin.value && approvalRoles.some(role => role.key === stage.approval_role) && !roleCount(stage.approval_role)) {
+      void showWorkflowError(`节点「${stage.name}」所选审批角色暂无成员，请先调整成员角色或改用其他审批方式。`, stage.key, true);
+      return;
+    }
     if (stage.approval_member_id === '') {
-      selectedStageKey.value = stage.key;
-      showToast(`节点「${stage.name}」请选择指定审批人`, 'error');
+      void showWorkflowError(`节点「${stage.name}」请选择指定审批人`, stage.key, true);
       return;
     }
     stage.node_config = normalizedStageNodeConfig(stage);
@@ -515,7 +547,19 @@ async function saveWorkflow() {
     await refreshCurrentProject();
     showToast('项目工作流节点与流转规则已更新', 'success');
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '保存工作流失败', 'error');
+    const detail = err instanceof ApiError && err.detail && typeof err.detail === 'object'
+      ? err.detail as { message?: string; stage_key?: string; stage?: string }
+      : {};
+    const stage = wfStages.value.find(item => item.key === (detail.stage_key ?? detail.stage));
+    const reason = detail.message ?? (err instanceof Error ? err.message : '');
+    const approval = /approval role|approver/.test(reason);
+    const guidance = /approval role/.test(reason) ? '所选审批角色暂无可用成员，请刷新成员列表或改用其他审批方式。'
+      : /approver/.test(reason) ? '指定审批人已不在项目中，请重新选择。'
+      : /transition target/.test(reason) ? '流转目标不存在，请检查节点的流转规则。'
+      : /node configuration/.test(reason) ? '节点配置不完整或无效，请检查属性。'
+      : /lifecycle status/.test(reason) ? '节点生命周期状态无效，请重新选择。'
+      : '保存工作流失败，请检查配置后重试。';
+    void showWorkflowError(stage ? `节点「${stage.name}」：${guidance}` : guidance, stage?.key, approval);
   } finally {
     busy.value = false;
   }
@@ -850,7 +894,7 @@ async function removeProjectMember(mid: string) {
     title="项目工作流可视化编排器"
     subtitle="配置执行人和审批路径，发布版本后可在创建任务时选用"
     max-width-class="max-w-6xl"
-    @close="appState.modals.workflowDesigner = false"
+    @close="closeWorkflowDesigner"
   >
     <div class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3 p-3 rounded border border-light-outline-variant bg-light-surface-container-low/50">
@@ -1024,14 +1068,15 @@ async function removeProjectMember(mid: string) {
 
         <!-- Right: Node Inspector -->
         <div
+          ref="inspector"
           :class="wfViewMode === 'canvas' ? 'lg:col-span-4' : 'lg:col-span-7'"
           class="p-4 rounded-lg border border-light-outline-variant bg-light-surface-container-low/25 space-y-3.5"
         >
           <template v-if="selectedStage">
             <div class="flex items-center justify-between gap-2 pb-2 border-b border-light-outline-variant">
               <div>
-                <div class="font-mono text-[11px] text-light-primary">{{ selectedStage.key }}</div>
-                <div class="text-[14px] font-semibold text-light-on-surface">节点属性与流转规则</div>
+                <h3 class="text-[15px] font-semibold text-light-primary">正在编辑：{{ selectedStage.key }} · {{ selectedStage.name }}</h3>
+                <p v-if="hasWorkflowDraft" class="text-[12px] text-light-on-surface-variant">有未保存修改</p>
               </div>
               <div class="flex items-center gap-2">
                 <StatusTag
@@ -1077,21 +1122,27 @@ async function removeProjectMember(mid: string) {
               </div>
             </div>
 
+            <p v-if="workflowError?.stageKey === selectedStage.key" role="alert" class="text-[12px] text-light-error">{{ workflowError.message }}</p>
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label class="block text-[12px] font-medium mb-1">审批方式</label>
                 <select
                   aria-label="审批方式"
+                  :aria-invalid="workflowError?.stageKey === selectedStage.key && workflowError?.approval === true"
+                  :class="{ 'outline outline-2 outline-light-error': workflowError?.stageKey === selectedStage.key && workflowError?.approval }"
                   :value="selectedStage.approval_role === 'none' && selectedStage.approval_member_id != null ? 'member' : selectedStage.approval_role"
                   class="w-full h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
                   @change="setStageApprovalMode(selectedStage, ($event.target as HTMLSelectElement).value)"
                 >
                   <option value="none">无需人工审批</option>
                   <option value="member">指定项目成员</option>
-                  <option value="reviewer">Reviewer 角色</option>
-                  <option value="manager">Manager 角色</option>
-                  <option value="owner">Owner 角色</option>
+                  <option v-for="role in approvalRoles" :key="role.key" :value="role.key" :disabled="!isAdmin && !roleCount(role.key)">
+                    {{ role.label }} 角色（{{ roleCount(role.key) }} 人）
+                  </option>
                 </select>
+                <p v-if="approvalRoles.some(role => !roleCount(role.key))" class="mt-1 text-[11px] text-light-on-surface-variant">
+                  项目暂无部分角色成员，请先调整成员角色或改用其他审批方式。
+                </p>
               </div>
               <div>
                 <label class="block text-[12px] font-medium mb-1">指定审批人</label>
@@ -1328,7 +1379,7 @@ async function removeProjectMember(mid: string) {
           <option v-for="v in versions" :key="v.id" :value="v.id">v{{v.version_number}} · {{v.stages.length}} 个节点</option>
         </select>
         <button v-if="!isProjectClosed" type="button" class="h-9 px-4 rounded border border-light-primary text-light-primary text-[13px]" :disabled="busy || !wfStages.length" @click="publishVersion">发布版本</button>
-        <button type="button" class="h-9 px-4 rounded border border-light-outline-variant text-[13px]" @click="appState.modals.workflowDesigner = false">
+        <button type="button" class="h-9 px-4 rounded border border-light-outline-variant text-[13px]" @click="closeWorkflowDesigner">
           {{ isProjectClosed ? '关闭' : '取消' }}
         </button>
         <button v-if="!isProjectClosed" type="button" :disabled="busy" class="h-9 px-4 rounded bg-light-primary text-light-on-primary text-[13px] font-medium" @click="saveWorkflow">

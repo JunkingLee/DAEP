@@ -133,7 +133,12 @@ def test_manual_rework_links_exact_rejection_to_new_version_in_same_run(daep_ser
             expect(page.get_by_role("region", name="本 Run 人工返工记录").get_by_text(a2, exact=False)).to_be_visible()
             after = call("GET", center_url, admin)
             assert after["workflow_run"]["current_stage_key"] == before["workflow_run"]["current_stage_key"] == "READY"
-            assert after["timeline"] == before["timeline"] and after["agent_executions"] == []
+            # The UX timeline now shows Task deliveries as read-only facts, separate from Run state.
+            assert [item for item in after["timeline"] if item["kind"] != "TASK_ARTIFACT_SUBMITTED"] == [
+                item for item in before["timeline"] if item["kind"] != "TASK_ARTIFACT_SUBMITTED"]
+            assert any(item["kind"] == "TASK_ARTIFACT_SUBMITTED"
+                       and item["payload"]["artifact_version_id"] == a2 for item in after["timeline"])
+            assert after["agent_executions"] == []
             audit = call("GET", base + "/audit", admin)["items"]
             assert sum(evt["event_type"] == "artifact.manual_rework.opened" for evt in audit) == 1
             assert sum(evt["event_type"] == "artifact.manual_rework.resubmitted" for evt in audit) == 1

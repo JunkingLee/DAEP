@@ -324,3 +324,52 @@ def test_agent_security_negative_browser_flows(daep_server):
             assert owner_detail["body"]["name"] == "Private Owner Agent"
         finally:
             browser.close()
+
+
+def test_operator_personal_agent_list_and_count_only_show_the_current_owner(daep_server):
+    import uuid
+
+    suffix = uuid.uuid4().hex[:8]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_page()
+            endpoint = daep_server + "/api/v1"
+
+            def post(path, body, token=None):
+                r = page.request.post(endpoint + path, data=body,
+                                      headers={"Authorization": f"Bearer {token}"} if token else {})
+                assert r.ok, r.text()
+                return r.json()
+
+            name = f"Owned browser agent {suffix}"
+            other_name = f"Another member agent {suffix}"
+            admin = post("/auth/login", {"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})["access_token"]
+            own = post("/agents", {"name": name}, admin)["agent"]
+            other = post("/members", {"name": f"Other owner {suffix}"}, admin)
+            foreign = post("/agents", {"name": other_name}, other["token"])["agent"]
+            headers = {"Authorization": f"Bearer {admin}"}
+            global_response = page.request.get(endpoint + "/agents", headers=headers)
+            assert global_response.ok, global_response.text()
+            assert {own["id"], foreign["id"]} <= {row["id"] for row in global_response.json()}
+            owned_response = page.request.get(endpoint + "/agents?owned_only=true", headers=headers)
+            assert owned_response.ok, owned_response.text()
+            personal = owned_response.json()
+            assert own["id"] in {row["id"] for row in personal}
+            assert all(row["owner_member_id"] == own["owner_member_id"] for row in personal)
+
+            page.goto(daep_server, wait_until="domcontentloaded")
+            page.locator("#login-username").fill(ADMIN_USERNAME)
+            page.locator("#login-password").fill(ADMIN_PASSWORD)
+            page.get_by_role("button", name="登录并进入平台").click()
+            count = page.get_by_role("button", name="我的本地 Agent", exact=False)
+            expect(count.locator("b")).to_have_text(str(len(personal)), timeout=20000)
+            count.click()
+            card = page.get_by_role("article").filter(has=page.get_by_role("heading", name=name, exact=True))
+            expect(card.get_by_role("button", name="重新生成 Token", exact=True)).to_be_visible()
+            expect(card.get_by_role("button", name="申请接入项目", exact=True)).to_be_visible()
+            expect(card.get_by_role("button", name="配置执行授权", exact=True)).to_be_visible()
+            expect(page.get_by_role("heading", name=other_name, exact=True)).to_have_count(0)
+            expect(page.get_by_text(foreign["id"], exact=True)).to_have_count(0)
+        finally:
+            browser.close()

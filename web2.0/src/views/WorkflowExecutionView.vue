@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ManualArtifactRework } from '../types';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
-import { formatTime } from '../api';
+import { formatTime, taskStatusMeta } from '../api';
 import { api, appState, isManager, isReviewer, refreshCurrentProject, showToast } from '../store/appStore';
 
 interface RunItem {
@@ -110,7 +110,7 @@ interface EngineeringEvidenceHistory {
 interface ExecutionCenterModel {
   manual_artifact_reworks?: ManualArtifactRework[];
   delivery?: {status:'PENDING'|'DONE'|'UNAVAILABLE'; can_finalize:boolean};
-  workflow_run:{id:string;status:string;current_stage_key:string;current_step_instance_id:string|null;task_title:string;version_number:number|null;snapshot_integrity:string};
+  workflow_run:{id:string;status:string;current_stage_key:string;current_step_instance_id:string|null;task_title:string;task_status?:string;task_progress?:number;version_number:number|null;snapshot_integrity:string};
   steps:Array<{id:string;step_key:string;status:string;attempt_no:number;started_at:string|null;updated_at:string;completed_at:string|null;rework:{is_rework:boolean;of_step_instance_id:string|null};definition:Record<string,any>}>;
   agent_executions:Array<{id:string;step_instance_id:string|null;stage_key:string;profile_key:string;status:string;worker_outcome:string|null;retry_of_execution_id:string|null;attempt_count?:number;created_at:string}>;
   human_executions:Array<{id:string;step_instance_id:string;actor_member_id:string;actor_name?:string|null;status:string;outcome:string|null;started_at:string;completed_at?:string|null}>;
@@ -1197,18 +1197,48 @@ async function executeRuntimeStep(stepId: string, kind: 'system'|'agent') {
   }
 }
 
-async function startRuntimeHumanStep(step:any){
-  if(!projectId.value||!selected.value)return;
-  try{await api('/api/v1/projects/'+projectId.value+'/workflow-runs/'+selected.value.id+'/steps/'+step.id+'/human-execution',{method:'POST',body:JSON.stringify({actor_member_id:appState.me?.id||'',idempotency_key:'web2-human-'+step.id})});
-    showToast('Human Step 已开始','success'); await openRun(runs.value.find(item=>item.id===selected.value?.id)||selected.value as any);
-  }catch(e){showToast(e instanceof Error?e.message:'Human Step 启动失败','error');}
+const confirmingHumanStage = ref(false);
+async function confirmHumanStage(kind: 'start'|'complete', id:string) {
+  const project = projectId.value;
+  const run = selected.value;
+  if (!project || !run || confirmingHumanStage.value) return;
+  const stage = executionCenter.value?.workflow_run.current_stage_key;
+  confirmingHumanStage.value = true;
+  try {
+    const url = `/api/v1/projects/${project}/workflow-runs/${run.id}`;
+    if (kind === 'start') {
+      await api(`${url}/steps/${id}/human-execution`, {method:'POST',
+        body: JSON.stringify({actor_member_id:appState.me?.id||'',idempotency_key:'web2-human-'+id})});
+    } else {
+      await api(`${url}/human-executions/${id}/complete`, {method:'POST'});
+    }
+    if (projectId.value !== project || selected.value?.id !== run.id) return;
+    await openRun(runs.value.find(item=>item.id===run.id)||run);
+    const center = executionCenter.value;
+    if (projectId.value !== project || center?.workflow_run.id !== run.id) return;
+    const step = center.steps.find(item => item.id === center.workflow_run.current_step_instance_id);
+    if (step) focusedStep.value = step.id;
+    const moved = kind === 'complete' && step && step.step_key !== stage;
+    const message = moved ? `人工阶段已确认完成，当前步骤：${step.definition.name || step.step_key}`
+      : kind==='start' ? '人工阶段开始已记录（未启动 Agent）' : '人工阶段完成已记录';
+    showToast(message,'success');
+  } catch(e) {
+    showToast(e instanceof Error ? e.message : '人工阶段确认失败','error');
+  } finally {
+    confirmingHumanStage.value = false;
+  }
 }
-async function completeRuntimeHumanStep(execution:any){
-  if(!projectId.value||!selected.value)return;
-  try{await api('/api/v1/projects/'+projectId.value+'/workflow-runs/'+selected.value.id+'/human-executions/'+execution.id+'/complete',{method:'POST'});
-    showToast('Human Step 已完成','success'); await openRun(runs.value.find(item=>item.id===selected.value?.id)||selected.value as any);
-  }catch(e){showToast(e instanceof Error?e.message:'Human Step 完成失败','error');}
-}
+const currentRuntimeStep = computed(() => executionCenter.value?.steps.find(
+  step => step.id === executionCenter.value?.workflow_run.current_step_instance_id));
+const awaitingTerminalCheckpoint = computed(() => {
+  const run = executionCenter.value?.workflow_run;
+  const step = currentRuntimeStep.value;
+  return run?.version_number != null && run.status === 'ACTIVE' && step?.status === 'READY' &&
+    step.definition.node_type === 'SYSTEM' && !step.definition.next_keys?.length && !step.definition.node_config?.gate?.enabled;
+});
+const hasRecordedTaskArtifact = computed(() => executionCenter.value?.timeline.some(
+  item => item.kind === 'TASK_ARTIFACT_SUBMITTED' || item.kind === 'TASK_ARTIFACT_REVIEWED'));
+const integrityLabels:Record<string,string>={TRUSTED:'可信 TRUSTED',MISMATCH:'快照不匹配 MISMATCH',UNVERIFIED:'未校验 UNVERIFIED'};
 const finalizingDelivery = ref(false);
 const deliveryError = ref<{project:string; run:string; message:string}|null>(null);
 async function finalizeRunDelivery(){
@@ -1947,7 +1977,18 @@ async function refreshWorkspace() {
             <div class="eyeline"><span>{{labels[selected.status]}}　 /　 {{selected.requirement_title}}</span><code>{{selected.id}}</code></div>
             <h2>{{selected.task_title}}</h2>
             <template v-if="executionCenter">
-              <p class="stamp">{{ executionCenter.workflow_run.version_number ? '工作流 v'+executionCenter.workflow_run.version_number : '项目快照' }} · {{executionCenter.workflow_run.snapshot_integrity}}</p>
+              <p class="stamp">{{ executionCenter.workflow_run.version_number ? '工作流 v'+executionCenter.workflow_run.version_number : '项目快照' }} · {{integrityLabels[executionCenter.workflow_run.snapshot_integrity] || executionCenter.workflow_run.snapshot_integrity}}</p>
+              <p v-if="executionCenter.workflow_run.task_status" class="text-xs">
+                当前 Run：{{labels[executionCenter.workflow_run.status] || executionCenter.workflow_run.status}} /
+                {{executionCenter.workflow_run.current_stage_key}} · 任务状态：
+                {{taskStatusMeta(executionCenter.workflow_run.task_status).label}} /
+                {{executionCenter.workflow_run.task_progress ?? 0}}%
+              </p>
+              <section v-if="awaitingTerminalCheckpoint" aria-label="系统检查点待办" class="p-3 border border-light-outline-variant rounded-md space-y-1">
+                <p role="status">已进入末尾的系统步骤，Run 尚未完成；任务状态和进度不会自动改变。</p>
+                <p class="text-xs">{{isManager ? '请办理当前「执行系统步骤」。' : '请联系项目 Owner、Manager 或平台管理员办理系统步骤。'}}</p>
+                <p class="text-xs">Run 完成后，有权审核人可在本 Run 的「确认任务交付」办理；交付证据、质量和门禁通过后，任务才会完成。</p>
+              </section>
 
               <section v-if="executionCenter.manual_artifact_reworks?.length" aria-label="本 Run 人工返工记录"
                 class="p-3 border border-light-outline-variant rounded-md space-y-2">
@@ -1967,6 +2008,7 @@ async function refreshWorkspace() {
                   <p class="text-xs">任务交付仍需审核交付物，并满足质量和风险要求。</p>
                   <button v-if="executionCenter.delivery.can_finalize" type="button" :disabled="finalizingDelivery"
                     class="mt-2 px-3 py-1 rounded bg-light-primary text-white text-xs" @click="finalizeRunDelivery">确认任务交付</button>
+                  <p v-else class="text-xs">当前账号不能确认此任务交付。请联系具有该任务审核权限的成员；不需要补走旧任务流转。</p>
                   <p v-if="deliveryError && deliveryError.project===projectId && deliveryError.run===selected.id"
                     role="alert" class="text-xs text-light-error">{{deliveryError.message}}</p>
                 </template>
@@ -2001,11 +2043,18 @@ async function refreshWorkspace() {
                       </div>
                       <button v-if="isManager && step.status==='READY' && step.definition.node_type==='SYSTEM' && step.id===executionCenter.workflow_run.current_step_instance_id" class="h-7 px-2 rounded bg-light-primary text-white text-xs" @click="executeRuntimeStep(step.id,'system')">执行系统步骤</button>
                       <button v-if="isManager && step.status==='READY' && step.definition.node_type==='AGENT' && step.id===executionCenter.workflow_run.current_step_instance_id && !executionCenter.agent_executions.some(e => e.step_instance_id===step.id)" class="h-7 px-2 rounded bg-light-primary text-white text-xs" @click="executeRuntimeStep(step.id,'agent')">提交 Agent 执行</button>
-                      <button v-if="step.status==='READY' && (step.definition.node_type==='MANUAL'||step.definition.node_type==='HUMAN') && Array.isArray(step.definition.actor_member_ids) && step.definition.actor_member_ids.includes(appState.me?.id)" class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" @click="startRuntimeHumanStep(step)">开始 Human Step</button>
+                      <button v-if="step.status==='READY' && (step.definition.node_type==='MANUAL'||step.definition.node_type==='HUMAN') && Array.isArray(step.definition.actor_member_ids) && step.definition.actor_member_ids.includes(appState.me?.id)" class="h-7 px-2 rounded bg-light-primary text-white text-[10px]" :disabled="confirmingHumanStage" @click="confirmHumanStage('start',step.id)">确认开始人工阶段 · {{step.definition.name || step.step_key}}</button>
                     </div>
+                    <p v-if="step.definition.node_type==='MANUAL' || step.definition.node_type==='HUMAN'" class="mt-2 text-xs">
+                      这是负责人对阶段的人工确认。记录的是点击时刻，不会启动 Agent，也不是上传制品的前置许可。
+                    </p>
+                    <p v-if="step.id===executionCenter.workflow_run.current_step_instance_id && step.status==='READY' &&
+                      (step.definition.node_type==='MANUAL' || step.definition.node_type==='HUMAN') && hasRecordedTaskArtifact" class="mt-1 text-xs">
+                      本 Run 已有任务制品记录，但当前人工阶段尚未确认。时间线分别保留制品和人工确认的真实时间。
+                    </p>
                     <div v-for="human in executionCenter.human_executions.filter(item=>item.step_instance_id===step.id)" :key="human.id" class="mt-2 flex items-center justify-between gap-2 text-[10px]">
-                      <span>Human · {{human.actor_name||human.actor_member_id}} · {{human.status}}</span>
-                      <button v-if="human.status==='RUNNING' && human.actor_member_id===appState.me?.id" class="h-7 px-2 rounded border border-light-outline-variant" @click="completeRuntimeHumanStep(human)">完成 Human Step</button>
+                      <span>人工记录 · {{human.actor_name||human.actor_member_id}} · {{labels[human.status] || human.status}}</span>
+                      <button v-if="human.status==='RUNNING' && human.actor_member_id===appState.me?.id" class="h-7 px-2 rounded border border-light-outline-variant" :disabled="confirmingHumanStage" @click="confirmHumanStage('complete',human.id)">确认完成人工阶段 · {{step.definition.name || step.step_key}}</button>
                     </div>
                   </div>
 
@@ -2047,8 +2096,11 @@ async function refreshWorkspace() {
                 <div v-if="executionCenter.timeline.length" class="space-y-2 max-h-80 overflow-auto">
                   <div v-for="item in executionCenter.timeline" :key="item.kind+'-'+item.id" class="flex gap-2 text-[10px] border-l-2 border-light-outline-variant pl-3">
                     <div class="min-w-0">
-                      <p class="font-medium">{{item.title}} <span v-if="item.status" class="text-light-primary">· {{item.status}}</span></p>
+                      <p class="font-medium">{{item.kind==='HUMAN_EXECUTION' ? '人工阶段开始确认' : item.title}}<span v-if="item.payload.stage_name"> · {{item.payload.stage_name}}</span><span v-if="item.payload.version_number"> · v{{item.payload.version_number}}</span> <span v-if="item.status && item.kind!=='HUMAN_EXECUTION'" class="text-light-primary">· {{labels[item.status] || item.status}}</span></p>
                       <p class="text-light-on-surface-variant">{{item.at?formatTime(item.at):'—'}} · {{item.kind}}</p>
+                      <details v-if="item.payload.execution_id && (item.kind==='HUMAN_EXECUTION'||item.kind==='HUMAN_EXECUTION_COMPLETED')">
+                        <summary>人工记录 ID</summary><code class="break-all">{{item.payload.execution_id}}</code>
+                      </details>
                       <p v-if="item.payload.rework_of_step_instance_id" class="text-light-on-surface-variant">返工来源：{{item.payload.rework_of_step_instance_id}}</p>
                       <p v-if="item.payload.reviewer_name||item.payload.decided_by_name||item.payload.actor_name" class="text-light-on-surface-variant">{{item.payload.reviewer_name||item.payload.decided_by_name||item.payload.actor_name}}</p>
                     </div>

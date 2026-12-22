@@ -17,6 +17,7 @@ const filteredMyAgents = computed(() => {
 });
 
 async function rotateToken(agentId: string) {
+  if (!appState.myAgents.some(agent => agent.id === agentId && agent.owner_member_id === appState.me?.id)) return;
   try {
     const res = await api<{ token: string }>(`/api/v1/agents/${agentId}/tokens/rotate`, { method: 'POST' });
     appState.modals.agentTokenPayload = { title: 'MCP Token 已重新生成', token: res.token };
@@ -33,6 +34,7 @@ async function rotateToken(agentId: string) {
     <header class="flex flex-col md:flex-row md:items-end justify-between gap-4">
       <div class="flex flex-col gap-1">
         <h1 class="text-[24px] leading-[32px] font-semibold text-light-on-surface">我的 Agent</h1>
+        <p class="text-[13px] text-light-on-surface-variant">仅显示当前账号拥有的 Agent；项目中的他人 Agent 不在此管理。</p>
       </div>
       <div class="flex flex-wrap items-center gap-2.5 shrink-0">
         <button

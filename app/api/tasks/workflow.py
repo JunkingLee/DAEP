@@ -10,6 +10,14 @@ def register_task_workflow_transition_route(
     transition_task_workflow, event, sync_work_package_parent, enforce_orchestrated_stage_exit,
     enforce_task_review_request, record_task_review_stage,
 ):
+    def require_transition_authority(c,pid,tid,a,current,target):
+        if is_admin(a):
+            return
+        if current in ('REVIEW','DONE') or target == 'DONE':
+            require_project_access(c,pid,a,write=True)
+        else:
+            require_task_access(c,tid,a,assigned_only=True)
+
     @app.post('/api/v1/tasks/{tid}/workflow-transition')
     def transition_task_workflow_endpoint(tid:str,b:dict,authorization:str=Header(None),idempotency_key:str=Header(None)):
         a=actor(authorization)
@@ -21,6 +29,18 @@ def register_task_workflow_transition_route(
             pid=task_project(c,tid)
             if not pid: raise HTTPException(404,'Task not found')
             current=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status']
+            published = c.execute("""SELECT id,status,current_stage_key,workflow_version_id
+                FROM workflow_runs WHERE project_id=? AND task_id=? ORDER BY started_at DESC,id DESC LIMIT 1""",
+                (pid,tid)).fetchone()
+            if published and published['workflow_version_id']:
+                require_transition_authority(c,pid,tid,a,current,target)
+                require_task_access(c,tid,a)
+                raise HTTPException(409,detail={
+                    'code':'PUBLISHED_WORKFLOW_REQUIRED',
+                    'message':'发布版任务请在同一 Run 的执行中心办理步骤或门禁；运行完成后，请有权审核人选择「确认任务交付」。',
+                    'project_id':pid,'task_id':tid,'workflow_run_id':published['id'],'workflow_run_status':published['status'],
+                    'workflow_run_stage':published['current_stage_key'],'task_status':current,
+                })
             workflow_stages=active_workflow_run_stages(c,pid,tid,current)
             if workflow_stages is None: workflow_stages=project_workflow_config(c,pid).get('stages',[])
             stage=next((x for x in workflow_stages if x.get('key')==target),None)
@@ -30,11 +50,7 @@ def register_task_workflow_transition_route(
             if a.get('actor_type')=='AGENT' and (target=='DONE' or stage.get('approval_role','none') not in ('none',None,'')):
                 raise HTTPException(403,'Agent cannot enter approval or completion stages; human review is required')
             current=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status']
-            if is_admin(a): pass
-            elif current in ('REVIEW','DONE') or target in ('DONE',):
-                require_project_access(c,pid,a,write=True)
-            else:
-                require_task_access(c,tid,a,assigned_only=True)
+            require_transition_authority(c,pid,tid,a,current,target)
             scoped_key=f'workflow:{a["id"]}:{tid}:{idempotency_key}' if idempotency_key else None
             if scoped_key:
                 prior=c.execute('SELECT id,payload FROM events WHERE idempotency_key=?',(scoped_key,)).fetchone()
