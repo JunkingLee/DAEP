@@ -125,7 +125,7 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
 
             me = call("GET", "/me")["id"]
             project = call("POST", "/projects", {"name": title})["id"]
-            req = call("POST", "/requirements", {"project_id": project, "title": title})["id"]
+            req = call("POST", "/requirements", {"project_id": project, "title": f"Matrix requirements {suffix}"})["id"]
             task = call("POST", "/tasks", {"requirement_id": req, "title": title,
                                            "assignee_member_ids": [me]})["id"]
             alternate_title = f"Other drawer {suffix}"
@@ -157,7 +157,7 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
 
             page.reload(wait_until="domcontentloaded")
             page.get_by_label("切换当前项目").select_option(project)
-            page.locator(".agenda-row").filter(has_text=title).click()
+            page.locator(".agenda-row").filter(has=page.get_by_text(title, exact=True)).click()
             drawer = page.get_by_role("dialog", name=title)
             tab = drawer.get_by_role("button", name="任务协作空间", exact=True)
             explainer = drawer.get_by_test_id("task-collaboration-explainer")
@@ -309,7 +309,7 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
             assert call("GET", session_path)["status"] == "PAUSED"
             assert len(held_session) == 1
             drawer.get_by_role("button", name="关闭窗口").click()
-            page.locator(".agenda-row").filter(has_text=alternate_title).click()
+            page.locator(".agenda-row").filter(has=page.get_by_text(alternate_title, exact=True)).click()
             other = page.get_by_role("dialog", name=alternate_title)
             other.get_by_role("button", name="任务协作空间", exact=True).click()
             expect(other.get_by_role("heading", name="实时协作消息", exact=True)).to_be_visible()
@@ -326,6 +326,8 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
             draft.press("Enter")
             expect(other.get_by_role("button", name="发送", exact=True)).to_be_disabled()
             assert len(send_requests) == 1
+            history = call("GET", alternate_messages)["items"]
+            assert sum(item["content"] == draft_value for item in history) == 1
             assert len(held_send) == 1
             original, response = held_session.pop()
             assert response.ok, response.text()
@@ -335,6 +337,9 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
             expect(draft).to_have_value(draft_value)
             expect(other.get_by_role("button", name="发送", exact=True)).to_be_disabled()
             expect(page.get_by_text("协作会话已切换为 PAUSED", exact=True)).to_have_count(0)
+            b_session = other.locator("details").filter(has=page.get_by_text(session_fold, exact=True))
+            b_session.locator("summary").click()
+            expect(b_session.get_by_text("OPEN", exact=True)).to_be_visible()
             submission, response = held_send.pop()
             assert response.ok, response.text()
             submission.fulfill(response=response)
