@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue';
-import { evidenceTypeLabel, formatSlaDuration, formatTime, taskStatusMeta, workflowNodeTypeMeta } from '../../api';
+import { ApiError, evidenceTypeLabel, formatSlaDuration, formatTime, taskStatusMeta, workflowNodeTypeMeta } from '../../api';
+import {
+  assigneeCollaborationNotice,
+  collaborationRestriction,
+  isTerminalTaskStatus,
+  projectCollaborationNotice,
+  taskGrantTimelineLabel,
+  terminalCollaborationNotice,
+  terminalGrantNotice,
+} from '../../taskUx';
 import ModalShell from '../ModalShell.vue';
 import StatusTag from '../StatusTag.vue';
 import type { ManualArtifactRework } from '../../types';
@@ -287,8 +296,8 @@ function timelineSummary(item: Record<string, unknown>): string {
     return decision === 'REJECT' ? '交付版本被驳回' : decision === 'APPROVE' ? '交付版本审核通过' : '审核交付版本';
   }
   if (item.event_type === 'artifact.submitted') return '提交交付版本';
-  if (item.event_type === 'agent.task_grant.authorized') return '授权 Agent 执行';
-  return String(item.event_type || '任务事件');
+  const code = typeof item.event_type === 'string' ? item.event_type : '';
+  return taskGrantTimelineLabel(code) ?? (code ? `任务事件 · ${code}` : '任务事件');
 }
 
 function timelineNote(item: Record<string, unknown>): string {
@@ -416,26 +425,57 @@ function canReviewArtifact(version: Record<string, unknown>): boolean {
 let panelSeq = 0;
 const panelPending = ref(false);
 const panelError = ref('');
+const panelRestriction = ref('');
+const taskIsTerminal = computed(() => isTerminalTaskStatus(task.value?.status));
+const isSoleTaskAssignee = computed(() => Boolean(appState.me?.id
+  && Array.isArray(task.value?.assignees)
+  && task.value.assignees.length === 1
+  && task.value.assignees[0].id === appState.me.id));
 type Rows = {items: Record<string,unknown>[]};
 async function loadPanel(tid: string, tab: DetailTab) {
   const seq = ++panelSeq;
-  const live = () => seq === panelSeq && tid === appState.activeTaskId && activeTab.value === tab;
+  const sessionSeq = appState.authSessionSeq;
+  const projectId = appState.selectedProjectId;
+  const live = () => seq === panelSeq && tid === appState.activeTaskId && activeTab.value === tab
+    && sessionSeq === appState.authSessionSeq && projectId === appState.selectedProjectId;
   panelError.value = '';
+  panelRestriction.value = '';
   panelPending.value = true;
   const base = '/api/v1/tasks/' + tid;
   try {
     if (tab === 'collab') {
-      if (!Array.isArray(task.value?.assignees) || task.value.assignees.length !== 1) {
-        panelError.value = '协作前需要指定一名任务负责人。';
+      if (isProjectClosed.value) {
+        panelRestriction.value = projectCollaborationNotice;
         return;
       }
-      const [session, messages, proposals, grants] = await Promise.all([
-        api<Record<string,unknown>>(base+'/collaboration-session'),
+      if (taskIsTerminal.value) {
+        panelRestriction.value = terminalCollaborationNotice;
+        return;
+      }
+      if (!Array.isArray(task.value?.assignees) || task.value.assignees.length !== 1) {
+        panelRestriction.value = '协作前需要指定一名任务负责人。';
+        return;
+      }
+      if (!isSoleTaskAssignee.value) {
+        panelRestriction.value = assigneeCollaborationNotice;
+        return;
+      }
+      // This existing endpoint can initialize the active assignee's session.
+      // Do not call it on pages for ineligible viewers or try reading history first.
+      const session = await api<Record<string,unknown>>(base+'/collaboration-session');
+      if (!live()) return;
+      if (typeof session?.id !== 'string' || !['OPEN', 'PAUSED', 'CLOSED'].includes(String(session.status))) {
+        throw new Error('Invalid collaboration session response');
+      }
+      const [messages, proposals, grants] = await Promise.all([
         api<Rows>(base+'/collaboration-messages'),
         api<Rows>(base+'/collaboration-proposals'),
         api<Rows>(base+'/collaboration-grants'),
       ]);
       if (!live()) return;
+      if (!Array.isArray(messages?.items) || !Array.isArray(proposals?.items) || !Array.isArray(grants?.items)) {
+        throw new Error('Invalid collaboration panel response');
+      }
       collabSession.value = session;
       collabMessages.value = messages.items;
       collabProposals.value = proposals.items;
@@ -456,7 +496,17 @@ async function loadPanel(tid: string, tab: DetailTab) {
       if (live()) artifactQuality.value = data;
     }
   } catch (err) {
-    if (live()) panelError.value = err instanceof Error ? err.message : '加载失败';
+    if (live()) {
+      const restriction = tab === 'collab' ? collaborationRestriction(err) : undefined;
+      if (restriction) {
+        panelRestriction.value = restriction;
+      } else if (tab === 'collab') {
+        const status = err instanceof ApiError && err.status >= 400 && err.status <= 599 ? `（HTTP ${err.status}）` : '';
+        panelError.value = `暂时无法加载协作空间${status}，消息未读取。`;
+      } else {
+        panelError.value = err instanceof Error ? err.message : '加载失败';
+      }
+    }
   } finally {
     if (live()) panelPending.value = false;
   }
@@ -1016,7 +1066,7 @@ function toggleDep(depId: string) {
         class="p-3 rounded-lg border border-warning/30 bg-warning-container text-on-warning-container text-[12px] flex items-center gap-2"
       >
         <span class="material-symbols-outlined text-[16px]" aria-hidden="true">lock</span>
-        <span>当前项目已收口（CLOSED），任务详情与协作空间处于只读查看模式。</span>
+        <span>当前项目已收口（CLOSED），可以查看任务详情；协作空间不可用。</span>
       </div>
 
       <!-- Status & Quick Actions Bar -->
@@ -1037,13 +1087,16 @@ function toggleDep(depId: string) {
 
         <div v-if="!isProjectClosed" class="flex flex-wrap items-center gap-2">
           <button
-            v-if="Array.isArray(task.assignees) && task.assignees.length === 1 && task.assignees[0].id === appState.me?.id"
+            v-if="isSoleTaskAssignee && !taskIsTerminal"
             type="button"
             class="h-8 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] font-medium hover:bg-light-surface-container-low"
             @click="appState.modals.executionGrant = true"
           >
             授权 Agent 执行
           </button>
+          <p v-else-if="isSoleTaskAssignee && taskIsTerminal" class="text-[12px] text-light-on-surface-variant">
+            {{ terminalGrantNotice }}
+          </p>
           <button
             v-if="isManager"
             type="button"
@@ -1091,8 +1144,12 @@ function toggleDep(depId: string) {
         </button>
       </div>
 
+      <p v-if="activeTab === 'collab'" data-testid="task-collaboration-explainer" class="text-[12px] text-light-on-surface-variant">
+        协作消息用于记录与沟通，不会启动 Agent 或推进工作流。
+      </p>
       <p v-if="panelPending" role="status" class="py-6 text-center">正在加载…</p>
-      <p v-else-if="panelError" role="alert">{{panelError}} <button v-if="activeTab !== 'collab' || !workspace?.task.unassigned" class="text-light-primary" @click="showPanel(activeTab)">重试</button></p>
+      <p v-else-if="activeTab === 'collab' && panelRestriction" role="status" data-testid="task-collaboration-restriction">{{ panelRestriction }}</p>
+      <p v-else-if="panelError" role="alert">{{panelError}} <button class="text-light-primary" @click="showPanel(activeTab)">重试</button></p>
       <template v-else>
       <section v-if="activeTab === 'results'" class="space-y-3">
         <p v-if="resultError">{{resultError}} <button class="text-light-primary" @click="loadAll(String(task.id))">重试</button></p>
@@ -1480,11 +1537,11 @@ function toggleDep(depId: string) {
                 <div class="flex items-start justify-between gap-3">
                   <div class="min-w-0 flex-1">
                     <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span class="font-medium text-light-on-surface">{{ timelineSummary(ev) }}</span>
+                      <span class="font-medium text-light-on-surface" :data-event-code="ev.event_type" :title="ev.kind === 'event' ? String(ev.event_type || '') : undefined">{{ timelineSummary(ev) }}</span>
                       <span class="text-light-on-surface-variant">{{ timelineActorLabel(ev) }}</span>
                     </div>
                     <p v-if="timelineNote(ev)" class="mt-1 whitespace-pre-wrap break-words text-light-on-surface-variant leading-5">
-                      进度备注：{{ timelineNote(ev) }}
+                      {{ ev.event_type === 'artifact.version.reviewed' ? '审核说明：' : '进度备注：' }}{{ timelineNote(ev) }}
                     </p>
                   </div>
                   <span class="font-mono tabular-nums text-light-on-surface-variant shrink-0">{{ formatTime(String(ev.occurred_at || '')) }}</span>
@@ -1897,7 +1954,6 @@ function toggleDep(depId: string) {
           <!-- Messages -->
           <section class="p-4 rounded-lg border border-light-outline-variant flex flex-col gap-3">
             <h3 class="text-[14px] font-semibold text-light-on-surface">实时协作消息</h3>
-            <p class="text-[12px] text-light-on-surface-variant">协作消息用于记录与沟通，不会启动 Agent 或推进工作流。</p>
             <div class="max-h-56 overflow-y-auto space-y-2 pr-1">
               <div v-if="!collabMessages.length" class="text-[12px] text-light-on-surface-variant py-4 text-center">
                 暂无会话消息，发送第一条人机协同消息。

@@ -128,6 +128,26 @@ def test_cross_function_execution_grant_is_visible_in_both_workbench_views(daep_
             expect(notice).to_be_visible()
             week.click()
             expect(notice).to_have_count(0)
+
+            # The task can become terminal after the browser loaded a valid
+            # assignment. Exercise the real submit control with that exact
+            # backend refusal, without making any new authorization record.
+            stale_grant_url = re.compile(r"/api/v1/tasks/[^/]+/agent-grants$")
+
+            def stale_grant(route):
+                if route.request.method == "POST":
+                    route.fulfill(status=409, json={"detail": "Task is not eligible for Agent authorization"})
+                else:
+                    route.continue_()
+
+            issuer.route(stale_grant_url, stale_grant)
+            with issuer.expect_response(lambda r: stale_grant_url.search(r.url)
+                                        and r.request.method == "POST") as refused:
+                grant_dialog.get_by_role("button", name="签发授权", exact=True).click()
+            assert refused.value.status == 409
+            expect(issuer.get_by_text("任务已结束，不能再签发 Agent 执行授权。", exact=True)).to_be_visible()
+            expect(grant_dialog).to_be_visible()
+            issuer.unroute(stale_grant_url, stale_grant)
             grant_dialog.get_by_role("button", name="取消", exact=True).click()
             issuer.keyboard.press("Escape")
             expect(issuer.get_by_role("dialog")).to_have_count(0)
