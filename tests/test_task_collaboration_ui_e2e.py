@@ -5,6 +5,7 @@ Run with DAEP_RUN_BROWSER_E2E=1 and a working Playwright Chromium install.
 from __future__ import annotations
 
 import os
+from uuid import uuid4
 
 import pytest
 
@@ -101,5 +102,182 @@ def test_workflow_designer_data_is_available_to_web2_browser(daep_server):
             }""")
             assert result["workflow"] is not None
             assert "gates" in result["gates"]
+        finally:
+            browser.close()
+
+def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
+    """Use the real task drawer and server; inject only controlled stale/error responses."""
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page()
+        try:
+            login(page, daep_server)
+            api = daep_server + "/api/v1"
+            token = page.evaluate("localStorage.getItem('daep.web.access_token')")
+            suffix = uuid4().hex[:8]
+            title = f"Collaboration matrix {suffix}"
+
+            def call(method, path, data=None, bearer=token):
+                response = page.request.fetch(api + path, method=method,
+                                              headers={"Authorization": "Bearer " + bearer}, data=data)
+                assert response.ok, response.text()
+                return response.json()
+
+            me = call("GET", "/me")["id"]
+            project = call("POST", "/projects", {"name": title})["id"]
+            req = call("POST", "/requirements", {"project_id": project, "title": title})["id"]
+            task = call("POST", "/tasks", {"requirement_id": req, "title": title,
+                                           "assignee_member_ids": [me]})["id"]
+            path = "/tasks/" + task
+            session_path = path + "/collaboration-session"
+            message_path = path + "/collaboration-messages"
+            proposals_path = path + "/collaboration-proposals"
+            grants_path = path + "/collaboration-grants"
+
+            def add_agent(tag):
+                result = call("POST", "/agents", {"name": f"Matrix {tag} {suffix}"})
+                result_id = result["agent"]["id"]
+                call("POST", f"/agents/{result_id}/projects", {"project_id": project, "role": "member"})
+                return result_id, result["token"], result["agent"]["name"]
+
+            granted, agent_token, granted_name = add_agent("existing")
+            next_agent, _, next_name = add_agent("new")
+            call("GET", session_path)
+            grant = call("POST", grants_path, {"agent_id": granted,
+                "scopes": ["session.read", "session.message.send", "session.proposal.create"]})["id"]
+            call("POST", f"/collaboration-grants/{grant}/accept", {}, agent_token)
+            proposal = call("POST", proposals_path, {"grant_id": grant, "proposal_type": "HELP_REQUEST",
+                "payload": {"summary": "Matrix Agent proposal"}}, agent_token)["id"]
+            decision_path = f"/collaboration-proposals/{proposal}/decision"
+            revoke_path = f"/collaboration-grants/{grant}"
+
+            page.reload(wait_until="domcontentloaded")
+            page.get_by_label("切换当前项目").select_option(project)
+            page.locator(".agenda-row").filter(has_text=title).click()
+            drawer = page.get_by_role("dialog", name=title)
+            tab = drawer.get_by_role("button", name="任务协作空间", exact=True)
+            explainer = drawer.get_by_test_id("task-collaboration-explainer")
+            heading = drawer.get_by_role("heading", name="实时协作消息", exact=True)
+
+            def visit():
+                tab.click()
+                expect(heading).to_be_visible()
+
+            def request_seen(method, url_path, action, status=None):
+                with page.expect_response(lambda response: response.url == api + url_path
+                                          and response.request.method == method) as found:
+                    action()
+                response = found.value
+                if status is not None:
+                    assert response.status == status, response.text()
+                else:
+                    assert response.ok, response.text()
+                return response
+
+            def mock_error(method, url_path, status, detail, action):
+                url = api + url_path
+
+                def fail(route):
+                    if route.request.method == method:
+                        route.fulfill(status=status, json={"detail": detail})
+                    else:
+                        route.continue_()
+
+                page.route(url, fail)
+                try:
+                    request_seen(method, url_path, action, status)
+                finally:
+                    page.unroute(url, fail)
+
+            terminal = "Task is not eligible for Agent authorization"
+            read_matrix = [
+                (session_path, 409, terminal, "任务已结束，协作空间不可用"),
+                (message_path, 403, "Only the active human Task assignee can read collaboration history",
+                 "仅当前唯一、有效的人类任务负责人"),
+                (proposals_path, 409, terminal, "任务已结束，协作空间不可用"),
+                (grants_path, 409, "Task is not eligible for collaboration grant inspection",
+                 "任务已结束或项目未处于活动状态"),
+            ]
+            for url, status, detail, expected in read_matrix:
+                mock_error("GET", url, status, detail, tab.click)
+                expect(drawer.get_by_test_id("task-collaboration-restriction")).to_contain_text(expected)
+                expect(explainer).to_be_visible()
+                expect(heading).to_have_count(0)
+                expect(drawer.get_by_text(detail, exact=False)).to_have_count(0)
+            visit()
+
+            def expand(summary):
+                element = drawer.get_by_text(summary, exact=True)
+                if not element.evaluate("(el) => el.parentElement.open"):
+                    element.click()
+
+            session_fold = "高级治理 · 协作会话状态"
+            grants_fold = "高级治理 · 协作提案与授权"
+
+            def assert_toast(expected, raw=None):
+                expect(page.get_by_text(expected, exact=True)).to_be_visible()
+                if raw:
+                    expect(page.get_by_text(raw, exact=False)).to_have_count(0)
+                expect(explainer).to_be_visible()
+
+            expand(session_fold)
+            pause = drawer.get_by_role("button", name="设为 PAUSED", exact=True)
+            mock_error("PATCH", session_path, 409, terminal, pause.click)
+            assert_toast("任务已结束，不能更新会话状态。", terminal)
+            closed = "A closed collaboration Session cannot be reopened"
+            mock_error("PATCH", session_path, 409, closed, pause.click)
+            assert_toast("协作会话已关闭，不能重新开启。", closed)
+            assert request_seen("PATCH", session_path, pause.click).json()["status"] == "PAUSED"
+            resume = drawer.get_by_role("button", name="设为 OPEN", exact=True)
+            assert request_seen("PATCH", session_path, resume.click).json()["status"] == "OPEN"
+
+            message = drawer.get_by_placeholder("输入协作消息或回复…")
+            content = f"Matrix account message {suffix}"
+            message.fill(content)
+            send = drawer.get_by_role("button", name="发送", exact=True)
+            mock_error("POST", message_path, 409, terminal, send.click)
+            assert_toast("任务已结束，不能发送协作消息。", terminal)
+            mock_error("POST", message_path, 408, "private-upstream-timeout", send.click)
+            assert_toast("发送协作消息请求超时，请先刷新确认结果，再决定是否重试。", "private-upstream-timeout")
+            expect(message).to_have_value(content)
+            request_seen("POST", message_path, send.click)
+            expect(drawer.get_by_text(content, exact=True)).to_be_visible()
+
+            expand(grants_fold)
+            drawer.get_by_placeholder("提案标题…").fill("Member proposal that must be refused")
+            member_submit = drawer.get_by_role("button", name="提交提案", exact=True)
+            refusal = request_seen("POST", proposals_path, member_submit.click, 403)
+            assert refusal.json()["detail"] == "Agent authentication required to create collaboration proposals"
+            assert_toast("当前只允许具有对应授权的 Agent 提交协作提案，成员账号不能从这里提交。")
+            refuse_proposal = drawer.get_by_role("button", name="拒绝", exact=True)
+            decide_detail = "Collaboration proposal is no longer pending"
+            mock_error("POST", decision_path, 409, decide_detail, refuse_proposal.click)
+            assert_toast("这条协作提案已不再待处理，请刷新后核对状态。", decide_detail)
+            assert request_seen("POST", decision_path, refuse_proposal.click).json()["status"] == "REJECTED"
+            expect(heading).to_be_visible()
+
+            expand(grants_fold)
+            target = drawer.locator("select").filter(has=drawer.locator("option", has_text=next_name))
+            grant_button = drawer.get_by_role("button", name="授权协作", exact=True)
+            target.select_option(granted)
+            duplicate = request_seen("POST", grants_path, grant_button.click, 409)
+            assert duplicate.json()["detail"]["grant_id"] == grant
+            assert_toast("该 Agent 已有有效协作授权，无需重复授权。")
+            target.select_option(next_agent)
+            mock_error("POST", grants_path, 409, terminal, grant_button.click)
+            assert_toast("任务已结束，不能授予协作权限。", terminal)
+            mock_error("POST", grants_path, 500, {"message": "private-unknown-grant-error"}, grant_button.click)
+            assert_toast("暂时无法授予协作权限（HTTP 500），请先核对当前状态。", "private-unknown-grant-error")
+            request_seen("POST", grants_path, grant_button.click)
+            expect(heading).to_be_visible()
+
+            expand(grants_fold)
+            existing = drawer.locator("li").filter(has_text=granted_name)
+            revoke = existing.get_by_role("button", name="撤销", exact=True)
+            revoke_detail = "Only the Agent Owner who authorized this grant can revoke it"
+            mock_error("DELETE", revoke_path, 403, revoke_detail, revoke.click)
+            assert_toast("只有签发该授权的 Agent 所有人可以撤销。", revoke_detail)
+            request_seen("DELETE", revoke_path, revoke.click)
+            expect(heading).to_be_visible()
         finally:
             browser.close()

@@ -3,12 +3,14 @@ import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { ApiError, evidenceTypeLabel, formatSlaDuration, formatTime, taskStatusMeta, workflowNodeTypeMeta } from '../../api';
 import {
   assigneeCollaborationNotice,
+  collaborationErrorMessage,
   collaborationRestriction,
   isTerminalTaskStatus,
   projectCollaborationNotice,
   taskGrantTimelineLabel,
   terminalCollaborationNotice,
   terminalGrantNotice,
+  type CollaborationAction,
 } from '../../taskUx';
 import ModalShell from '../ModalShell.vue';
 import StatusTag from '../StatusTag.vue';
@@ -501,8 +503,7 @@ async function loadPanel(tid: string, tab: DetailTab) {
       if (restriction) {
         panelRestriction.value = restriction;
       } else if (tab === 'collab') {
-        const status = err instanceof ApiError && err.status >= 400 && err.status <= 599 ? `（HTTP ${err.status}）` : '';
-        panelError.value = `暂时无法加载协作空间${status}，消息未读取。`;
+        panelError.value = collaborationErrorMessage('read', err);
       } else {
         panelError.value = err instanceof Error ? err.message : '加载失败';
       }
@@ -897,9 +898,22 @@ async function submitRegressionResult(rid: string, status: 'PASS' | 'FAIL') {
   }
 }
 
+// Keep collaboration action errors local; never echo backend detail in toasts.
+function collaborationFailureReporter(action: CollaborationAction) {
+  const taskId = appState.activeTaskId;
+  const projectId = appState.selectedProjectId;
+  const session = appState.authSessionSeq;
+  return (error: unknown) => {
+    if (taskId !== appState.activeTaskId || projectId !== appState.selectedProjectId
+        || session !== appState.authSessionSeq || (error instanceof ApiError && error.status === 499)) return;
+    showToast(collaborationErrorMessage(action, error), 'error');
+  };
+}
+
 async function updateSessionStatus(status: 'OPEN' | 'PAUSED' | 'CLOSED') {
   const tid = appState.activeTaskId;
   if (!tid) return;
+  const reportFailure = collaborationFailureReporter('session');
   busy.value = true;
   try {
     collabSession.value = await api(`/api/v1/tasks/${tid}/collaboration-session`, {
@@ -908,7 +922,7 @@ async function updateSessionStatus(status: 'OPEN' | 'PAUSED' | 'CLOSED') {
     });
     showToast(`协作会话已切换为 ${status}`, 'success');
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '更新会话状态失败', 'error');
+    reportFailure(err);
   } finally {
     busy.value = false;
   }
@@ -917,6 +931,7 @@ async function updateSessionStatus(status: 'OPEN' | 'PAUSED' | 'CLOSED') {
 async function sendCollabMessage() {
   const tid = appState.activeTaskId;
   if (!tid || !msgContent.value.trim()) return;
+  const reportFailure = collaborationFailureReporter('message');
   busy.value = true;
   try {
     await api(`/api/v1/tasks/${tid}/collaboration-messages`, {
@@ -926,7 +941,7 @@ async function sendCollabMessage() {
     msgContent.value = '';
     await loadAll(tid);
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '发送协作消息失败', 'error');
+    reportFailure(err);
   } finally {
     busy.value = false;
   }
@@ -935,6 +950,7 @@ async function sendCollabMessage() {
 async function createProposal() {
   const tid = appState.activeTaskId;
   if (!tid || !proposalForm.title.trim()) return;
+  const reportFailure = collaborationFailureReporter('createProposal');
   busy.value = true;
   try {
     await api(`/api/v1/tasks/${tid}/collaboration-proposals`, {
@@ -946,7 +962,7 @@ async function createProposal() {
     await loadAll(tid);
     showToast('协作建议已发布', 'success');
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '发布失败', 'error');
+    reportFailure(err);
   } finally {
     busy.value = false;
   }
@@ -955,6 +971,7 @@ async function createProposal() {
 async function decideProposal(pid: string, decision: 'ACCEPTED' | 'REJECTED') {
   const tid = appState.activeTaskId;
   if (!tid) return;
+  const reportFailure = collaborationFailureReporter('decideProposal');
   busy.value = true;
   try {
     await api(`/api/v1/collaboration-proposals/${pid}/decision`, {
@@ -964,7 +981,7 @@ async function decideProposal(pid: string, decision: 'ACCEPTED' | 'REJECTED') {
     await loadAll(tid);
     showToast(decision === 'ACCEPTED' ? '已采纳建议' : '已拒绝建议', 'success');
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '决策失败', 'error');
+    reportFailure(err);
   } finally {
     busy.value = false;
   }
@@ -973,6 +990,7 @@ async function decideProposal(pid: string, decision: 'ACCEPTED' | 'REJECTED') {
 async function grantTaskCollab() {
   const tid = appState.activeTaskId;
   if (!tid || !collabGrantForm.agent_id) return;
+  const reportFailure = collaborationFailureReporter('grant');
   busy.value = true;
   try {
     const expiresAt = new Date(Date.now() + collabGrantForm.days * 86400 * 1000).toISOString();
@@ -986,10 +1004,10 @@ async function grantTaskCollab() {
       }),
     });
     collabGrantForm.agent_id = '';
-    await Promise.all([loadAll(tid), loadMyAgents()]);
+    await Promise.allSettled([loadAll(tid), loadMyAgents()]);
     showToast('已授予任务协作权限', 'success');
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '授权失败', 'error');
+    reportFailure(err);
   } finally {
     busy.value = false;
   }
@@ -998,16 +1016,17 @@ async function grantTaskCollab() {
 async function revokeCollabGrant(gid: string) {
   const tid = appState.activeTaskId;
   if (!tid) return;
+  const reportFailure = collaborationFailureReporter('revoke');
   busy.value = true;
   try {
     await api(`/api/v1/collaboration-grants/${gid}`, {
       method: 'DELETE',
       body: JSON.stringify({ reason: '任务空间内撤销协作授权' }),
     });
-    await Promise.all([loadAll(tid), loadMyAgents()]);
+    await Promise.allSettled([loadAll(tid), loadMyAgents()]);
     showToast('已撤销协作授权', 'success');
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '撤销失败', 'error');
+    reportFailure(err);
   } finally {
     busy.value = false;
   }
