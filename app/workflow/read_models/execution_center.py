@@ -84,7 +84,7 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
                   wr.workflow_snapshot_json,wr.workflow_snapshot_sha256,
                   wr.started_at,wr.updated_at,wr.completed_at,
                   wr.parent_run_id,wr.restart_idempotency_key,wr.restart_reason,
-                  t.title AS task_title
+                  t.title AS task_title,t.status AS task_status,t.progress AS task_progress
            FROM workflow_runs wr
            JOIN tasks t ON t.id=wr.task_id
            WHERE wr.tenant_id=? AND wr.project_id=? AND wr.id=?""",
@@ -305,12 +305,35 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
              "retry_of_execution_id": row.get("retry_of_execution_id"),
              "attempt_count": row.get("attempt_count")},
         ))
+    step_names = {step["id"]: step["definition"].get("name") or step["step_key"] for step in steps}
     for row in human_executions:
+        payload = {"actor_member_id": row["actor_member_id"], "actor_name": row.get("actor_name"),
+                   "outcome": row["outcome"], "execution_id": row["id"],
+                   "stage_name": step_names.get(row["step_instance_id"])}
         timeline.append(_timeline_item(
             "HUMAN_EXECUTION", row["id"], row["started_at"],
-            f"Human Step {row['id']}", row["status"], row["step_instance_id"],
-            {"actor_member_id": row["actor_member_id"], "actor_name": row.get("actor_name"),
-             "outcome": row["outcome"]},
+            f"Human Step {row['id']}", row["status"], row["step_instance_id"], payload,
+        ))
+        if row.get("completed_at"):
+            timeline.append(_timeline_item(
+                "HUMAN_EXECUTION_COMPLETED", row["id"] + ":completed", row["completed_at"],
+                "人工阶段完成记录", row["status"], row["step_instance_id"], payload,
+            ))
+
+    # Only show Task artifact events that recorded this exact Run.
+    # Historical events with no linkage are not attributed by timestamp guesses.
+    task_artifact_events = c.execute("""SELECT id,event_type,created_at,payload
+        FROM events WHERE tenant_id=? AND task_id=? AND event_type IN ('artifact.submitted','artifact.version.reviewed')
+          AND payload::jsonb->>'workflow_run_id'=?
+        ORDER BY created_at DESC,id DESC LIMIT 100""",
+        (tenant_id, run["task_id"], workflow_run_id)).fetchall()
+    for row in task_artifact_events:
+        info = _json(row["payload"], {})
+        review = row["event_type"] == "artifact.version.reviewed"
+        timeline.append(_timeline_item(
+            "TASK_ARTIFACT_REVIEWED" if review else "TASK_ARTIFACT_SUBMITTED", row["id"], row["created_at"],
+            "任务制品审核" if review else "任务制品提交", info.get("review_status") if review else None,
+            payload={"artifact_version_id": info.get("artifact_version_id"), "version_number": info.get("version_number")},
         ))
     for row in artifacts:
         timeline.append(_timeline_item(

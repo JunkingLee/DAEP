@@ -522,11 +522,15 @@ async function revokeCollabGrant(gid: string) {
             type="button"
             class="h-8 rounded border text-[12px] font-medium"
             :class="execForm.duration_mode === opt.k ? 'border-light-primary bg-light-on-primary-container text-light-primary' : 'border-light-outline-variant'"
+            :aria-pressed="execForm.duration_mode === opt.k"
             @click="execForm.duration_mode = opt.k"
           >
             {{ opt.label }}
           </button>
         </div>
+        <p v-if="execForm.duration_mode === 'permanent'" role="status" class="mt-2 rounded border border-amber-400 bg-amber-50 p-2 text-[12px] text-amber-900">
+          长期授权不会自动到期，建议按任务周期授权。
+        </p>
       </div>
 
       <div class="flex justify-end gap-2 pt-2">

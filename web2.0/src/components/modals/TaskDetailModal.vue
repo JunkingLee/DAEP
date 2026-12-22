@@ -133,6 +133,34 @@ const technicalIds = ref<string[]>([]);
 const technicalReason = ref('');
 const technicalExplicitNA = ref(false);
 const technicalNotes = ref<Record<string, { outcome: TechnicalCheck['outcome']; note: string; reference: string; sha256: string }>>({});
+const openTechnicalVersion = ref('');
+const technicalDetailsPanel = ref<HTMLElement>();
+function revealTechnicalVersion(versionId: string, review = false) {
+  openTechnicalVersion.value = versionId;
+  if (review && technicalReview.value?.versionId !== versionId) {
+    technicalReview.value = { versionId, comment: '', confirmed: false };
+  }
+  void nextTick(() => technicalDetailsPanel.value?.scrollIntoView({ block: 'start' }));
+}
+const selectedTechnicalVersion = computed(() => artifactVersions.value.find(item => String(item.id) === openTechnicalVersion.value));
+function shortDigest(value: string) {
+  return value.length > 20 ? value.slice(0, 8) + '…' + value.slice(-6) : value;
+}
+async function copyDigest(value: string) {
+  try {
+    await navigator.clipboard.writeText(value);
+    showToast('摘要已复制', 'success');
+  } catch {
+    showToast('无法自动复制，请展开摘要后手动复制', 'error');
+  }
+}
+function acParts(id: string, text: string) {
+  const trimmed = text.trim();
+  const suffix = trimmed.startsWith(id) ? trimmed.slice(id.length) : '';
+  const cleaned = /^\s*[|｜：:·-]/.test(suffix) ? suffix.replace(/^\s*[|｜：:·-]\s*/, '') : trimmed;
+  const match = /验证(?:方法)?[：:]/.exec(cleaned);
+  return match ? [cleaned.slice(0, match.index).trim(), cleaned.slice(match.index + match[0].length).trim()] : [cleaned, ''];
+}
 const technicalReview = ref<{ versionId: string; comment: string; confirmed: boolean }>();
 const applicableCriteria = computed(() => technicalScope.value?.criteria.filter(item => item.applicable) || []);
 const scopeLabels: Record<TechnicalScope['state'], string> = {
@@ -169,6 +197,14 @@ async function saveTechnicalScope() {
 function artifactTechnical(version: Record<string, unknown>) {
   return version.technical_acceptance as TechnicalArtifact | null | undefined;
 }
+function technicalEvidenceSummary(version: Record<string, unknown>): string {
+  const manifest = artifactTechnical(version);
+  if (!manifest) return '';
+  const passed = manifest.checks.filter(check => check.outcome === 'PASS' && check.evidence.length > 0).length;
+  const current = technicalScope.value;
+  return current && current.scope_sha256 === manifest.scope_sha256 && current.run_id === manifest.run_id
+    ? `${passed}/${applicableCriteria.value.length} PASS` : `${passed} PASS（历史记录）`;
+}
 function technicalBlockers(version: Record<string, unknown>): string[] {
   return Array.isArray(version.technical_acceptance_blockers) ? version.technical_acceptance_blockers.map(String) : [];
 }
@@ -197,6 +233,13 @@ const timelineItems = ref<Array<Record<string, unknown>>>([]);
 const agentAssignments = ref<Array<Record<string, unknown>>>([]);
 const regressions = ref<Array<Record<string, unknown>>>([]);
 const collabSession = ref<Record<string, unknown> | null>(null);
+function collaborationAuthor(item: Record<string, unknown>) {
+  if (item.author_name) return String(item.author_name);
+  if (item.author_type === 'AGENT') return item.author_agent_id ? `Agent · ${item.author_agent_id}` : 'Agent';
+  const id = item.author_member_id || item.author_id;
+  const match = appState.projectMembers.find(member => member.id === id);
+  return match?.name || (id ? `成员 · ${id}` : '成员');
+}
 const collabMessages = ref<Array<Record<string, unknown>>>([]);
 const collabProposals = ref<Array<Record<string, unknown>>>([]);
 const collabGrants = ref<Array<Record<string, unknown>>>([]);
@@ -239,11 +282,22 @@ function timelineSummary(item: Record<string, unknown>): string {
   if (item.kind === 'artifact') return '提交了交付物';
   if (item.event_type === 'task.created') return '创建任务';
   if (item.event_type === 'task.assigned') return '分派任务';
+  if (item.event_type === 'artifact.version.reviewed') {
+    const decision = timelinePayload(item).decision;
+    return decision === 'REJECT' ? '交付版本被驳回' : decision === 'APPROVE' ? '交付版本审核通过' : '审核交付版本';
+  }
+  if (item.event_type === 'artifact.submitted') return '提交交付版本';
+  if (item.event_type === 'agent.task_grant.authorized') return '授权 Agent 执行';
   return String(item.event_type || '任务事件');
 }
 
 function timelineNote(item: Record<string, unknown>): string {
-  if (item.kind !== 'event' || item.event_type !== 'task.progress.updated') return '';
+  if (item.kind !== 'event') return '';
+  if (item.event_type === 'artifact.version.reviewed') {
+    const data = timelinePayload(item);
+    return String(data.comment || data.review_comment || data.reason || '').trim();
+  }
+  if (item.event_type !== 'task.progress.updated') return '';
   return String(timelinePayload(item).note || '').trim();
 }
 
@@ -466,6 +520,7 @@ watch(
     reviewing.value = undefined;
     artifactRejection.value = undefined;
     technicalScope.value = undefined;
+    openTechnicalVersion.value = '';
     technicalReview.value = undefined;
     manualReworkDraft.value = undefined;
     manualReworks.value = [];
@@ -945,7 +1000,7 @@ function toggleDep(depId: string) {
   <ModalShell
     :open="Boolean(appState.activeTaskId)"
     :title="String(task?.title || '任务详情与协作空间')"
-    :subtitle="task ? `任务 ID: ${task.id} · 更新于 ${formatTime(String(task.updated_at || ''))}` : '正在加载…'"
+    :subtitle="task ? `任务 ID: ${task.id} · 任务进度更新于 ${formatTime(String(task.updated_at || ''))}` : '正在加载…'"
     drawer
     max-width-class="max-w-5xl"
     @close="appState.activeTaskId = null"
@@ -973,7 +1028,7 @@ function toggleDep(depId: string) {
             :icon="taskStatusMeta(String(task.status), legacyWorkflow ? appState.workflow?.stages : undefined).icon"
           />
           <span class="text-[13px] font-mono tabular-nums font-semibold text-light-on-surface">
-            {{ legacyWorkflow ? '进度' : '任务进度' }} {{ task.progress }}%
+            {{ legacyWorkflow ? '进度' : '任务汇报进度' }} {{ task.progress }}%
           </span>
           <span v-if="Array.isArray(task.assignees) && task.assignees.length" class="text-[12px] text-light-on-surface-variant">
             负责人: {{ (task.assignees as Array<{ name: string }>).map((a) => a.name).join('、') }}
@@ -1016,7 +1071,7 @@ function toggleDep(depId: string) {
         <button
           v-for="t in [
             { id: 'overview', label: '概览与进度' },
-            { id: 'results', label: `Agent 交付 (${workspace?.results.length || 0})` },
+            { id: 'results', label: `Agent 交付证据 (${workspace?.results.length || 0})` },
             { id: 'artifacts', label: `交付物与质量 (${artifactVersions.length})` },
             { id: 'workpackages', label: '工作包' },
             { id: 'regressions', label: '回归测试' },
@@ -1041,7 +1096,7 @@ function toggleDep(depId: string) {
       <template v-else>
       <section v-if="activeTab === 'results'" class="space-y-3">
         <p v-if="resultError">{{resultError}} <button class="text-light-primary" @click="loadAll(String(task.id))">重试</button></p>
-        <p v-else-if="!workspace?.results.length" class="empty">这项任务暂时没有 Agent 交付。</p>
+        <p v-else-if="!workspace?.results.length" class="empty">这项任务暂时没有 Agent 交付。文件或测试报告可到「交付物与质量」查看。</p>
         <article v-for="item in results" :key="item.id" class="review-card p-4 border border-light-outline-variant rounded-xl space-y-3">
           <div class="flex justify-between gap-3">
             <h3 class="font-semibold break-all">{{item.title}}</h3>
@@ -1086,8 +1141,12 @@ function toggleDep(depId: string) {
 
           <section v-if="technicalScope" data-testid="task-technical-scope" class="p-4 rounded-lg border border-light-outline-variant space-y-2 text-[13px]">
             <h3 class="font-semibold">任务承担的验收标准（AC）</h3>
-            <p role="status">{{ scopeLabels[technicalScope.state] }}</p>
-            <p v-if="technicalScope.baseline_sha256" class="break-all font-mono text-[12px]">验收基线 {{ technicalScope.baseline_sha256 }}</p>
+            <StatusTag :label="scopeLabels[technicalScope.state]" :tone="technicalScope.state === 'SCOPED' ? 'success' : technicalScope.state === 'STALE' || technicalScope.state === 'UNSCOPED_REQUIRED' ? 'warning' : 'neutral'" />
+            <details v-if="technicalScope.baseline_sha256" class="text-[12px]">
+              <summary class="cursor-pointer">验收基线 <code>{{ shortDigest(technicalScope.baseline_sha256) }}</code></summary>
+              <code class="block break-all">{{ technicalScope.baseline_sha256 }}</code>
+              <button type="button" class="text-light-primary underline" @click="copyDigest(technicalScope.baseline_sha256!)">复制验收基线 SHA</button>
+            </details>
             <p v-if="technicalScope.baseline_source?.kind === 'VERSIONED'" class="break-all text-[12px]">
               规格来源 {{ technicalScope.baseline_source.repository }} · {{ technicalScope.baseline_source.path }} · {{ technicalScope.baseline_source.commit_sha }}
             </p>
@@ -1099,18 +1158,18 @@ function toggleDep(depId: string) {
             <p v-if="technicalScope.work_package" class="text-[12px]">子工作包只做支持工作。请明确标为不适用并填写理由；需承担 AC 时建立有独立 Run 的任务。</p>
             <p v-if="technicalScope.reason">分配依据：{{ technicalScope.reason }}</p>
             <form v-if="isManager && !isProjectClosed && technicalScope.baseline_sha256 && technicalScope.criteria.length" class="space-y-2" @submit.prevent="saveTechnicalScope">
-              <label v-for="criterion in technicalScope.criteria" :key="criterion.id" class="flex gap-2">
+              <div class="max-h-72 overflow-y-auto space-y-2 pr-1"><label v-for="criterion in technicalScope.criteria" :key="criterion.id" class="flex items-start gap-2 rounded border border-light-outline-variant p-2">
                 <input v-model="technicalIds" :value="criterion.id" type="checkbox" :disabled="busy || technicalExplicitNA || technicalScope.work_package" />
-                <span>{{ criterion.id }} · {{ criterion.text }}</span>
-              </label>
+                <span class="min-w-0 break-words"><strong class="block">{{ criterion.id }}</strong>{{ acParts(criterion.id, criterion.text)[0] }}<span v-if="acParts(criterion.id, criterion.text)[1]" class="block mt-1 text-[12px] text-light-on-surface-variant">验证方法：{{ acParts(criterion.id, criterion.text)[1] }}</span></span>
+              </label></div>
               <label class="flex gap-2"><input v-model="technicalExplicitNA" type="checkbox" :disabled="busy || technicalScope.can_mark_not_applicable === false" />此任务明确不适用任何 AC</label>
               <p v-if="technicalScope.can_mark_not_applicable === false" class="text-[12px]">已登记技术证据，不能改成不适用；如需调整，须重新分配并提交新制品证据。</p>
               <textarea v-model="technicalReason" aria-label="AC 分配理由" placeholder="说明分配或不适用的依据" class="w-full border rounded p-2" :disabled="busy"></textarea>
-              <button type="submit" class="text-light-primary" :disabled="busy || !technicalReason.trim() || (!technicalExplicitNA && (technicalScope.work_package || !technicalIds.length))">保存 AC 分配</button>
+              <button type="submit" class="rounded bg-light-primary text-light-on-primary px-4 py-2 font-semibold disabled:opacity-50" :disabled="busy || !technicalReason.trim() || (!technicalExplicitNA && (technicalScope.work_package || !technicalIds.length))">保存 AC 分配</button>
             </form>
             <ul v-else class="space-y-1">
               <li v-for="criterion in technicalScope.criteria" :key="criterion.id">
-                {{ criterion.id }} · {{ criterion.text }}（{{ criterion.applicable ? '本任务适用' : '仅需求参考' }}）
+                <strong>{{ criterion.id }}</strong> · {{ acParts(criterion.id, criterion.text)[0] }}（{{ criterion.applicable ? '本任务适用' : '仅需求参考' }}）<span v-if="acParts(criterion.id, criterion.text)[1]" class="block text-[12px] text-light-on-surface-variant">验证方法：{{ acParts(criterion.id, criterion.text)[1] }}</span>
               </li>
             </ul>
             <p class="text-[12px] text-light-on-surface-variant">这里只审任务技术证据，不代替需求 QA 签收。</p>
@@ -1242,7 +1301,7 @@ function toggleDep(depId: string) {
             <p class="text-[12px] text-light-on-surface-variant">
               Run {{ publishedRun.run_id }} · {{ publishedRun.run_status }}
             </p>
-            <p class="text-[12px] text-light-on-surface-variant">任务进度独立记录。请在该运行的执行中心办理步骤、门禁或任务交付。</p>
+            <p class="text-[12px] text-light-on-surface-variant">任务汇报进度由成员或 Agent 更新，不代表 Run 推进。办理步骤、门禁或确认任务交付，请前往此 Run 的执行中心。</p>
             <button
               v-if="canAccessPage('workflow-executions')"
               type="button"
@@ -1328,7 +1387,7 @@ function toggleDep(depId: string) {
           <section class="p-4 rounded-lg border border-light-outline-variant space-y-3">
             <div class="flex items-center justify-between">
               <h3 class="text-[14px] font-semibold text-light-on-surface">Agent 任务指派</h3>
-              <span class="text-[12px] text-light-on-surface-variant font-mono">{{ agentAssignments.length }} 条记录</span>
+              <span class="text-[12px] text-light-on-surface-variant font-mono">{{ agentAssignments.length ? `${agentAssignments.length} 条记录` : '' }}</span>
             </div>
             <div v-if="isManager && !isProjectClosed" class="flex items-center gap-2">
               <select v-model="assignAgentId" class="flex-1 h-8 px-2.5 rounded border border-light-outline-variant text-[12px] bg-light-surface-container-lowest">
@@ -1350,7 +1409,7 @@ function toggleDep(depId: string) {
                 指派执行
               </button>
             </div>
-            <div v-if="!agentAssignments.length" class="text-[12px] text-light-on-surface-variant">暂无 Agent 指派记录。</div>
+            <div v-if="!agentAssignments.length" class="text-[12px] text-light-on-surface-variant">暂无 Agent 指派记录。{{ isManager ? '' : '此处只读；指派由项目 Owner 或 Manager 操作，Agent 执行授权由当前人工负责人发起。' }}</div>
             <ul v-else class="space-y-2">
               <li
                 v-for="aa in agentAssignments"
@@ -1577,43 +1636,37 @@ function toggleDep(depId: string) {
             </div>
           </form>
           <div v-if="!artifactVersions.length" class="p-6 text-[13px] text-light-on-surface-variant">暂无交付物版本记录。</div>
-          <table v-else class="w-full text-left border-collapse text-[13px]">
-            <thead>
+          <div v-else class="overflow-x-auto"><table class="block sm:table w-full text-left border-collapse text-[13px]">
+            <thead class="hidden sm:table-header-group">
               <tr class="border-b border-light-outline-variant bg-light-surface-container-low text-[12px] text-light-on-surface-variant">
-                <th class="py-2.5 px-4 font-medium">版本</th>
-                <th class="py-2.5 px-4 font-medium">类型 / URI</th>
-                <th class="py-2.5 px-4 font-medium">Commit</th>
-                <th class="py-2.5 px-4 font-medium">提交来源</th>
-                <th class="py-2.5 px-4 font-medium">审核状态</th>
-                <th v-if="artifactVersions.some(item => isPendingArtifactReview(item) || canOpenManualRework(item))" class="py-2.5 px-4 font-medium text-right">核准</th>
+                <th class="block sm:table-cell py-2.5 px-4 font-medium">版本</th>
+                <th class="block sm:table-cell py-2.5 px-4 font-medium">类型 / URI</th>
+                <th class="block sm:table-cell py-2.5 px-4 font-medium">Commit</th>
+                <th class="block sm:table-cell py-2.5 px-4 font-medium">提交来源</th>
+                <th class="block sm:table-cell py-2.5 px-4 font-medium">审核状态</th>
+                <th v-if="artifactVersions.some(item => isPendingArtifactReview(item) || canOpenManualRework(item))" class="block sm:table-cell py-2.5 px-4 font-medium text-right">核准</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-light-outline-variant">
-              <tr v-for="av in artifactVersions" :key="String(av.id)">
-                <td class="py-2.5 px-4 font-mono font-semibold">v{{ av.version_number }}</td>
-                <td class="py-2.5 px-4">
+            <tbody class="block sm:table-row-group divide-y divide-light-outline-variant">
+              <tr class="block sm:table-row" v-for="av in artifactVersions" :key="String(av.id)">
+                <td class="block sm:table-cell py-2.5 px-4 font-mono font-semibold">v{{ av.version_number }}</td>
+                <td class="block sm:table-cell py-2.5 px-4">
                   <span class="font-mono text-[12px] text-light-primary">{{ av.artifact_type }}</span>
                   <p class="text-[12px] text-light-on-surface-variant font-mono truncate max-w-xs">{{ av.uri }}</p>
                 </td>
-                <td class="py-2.5 px-4 font-mono text-[12px]">{{ av.commit_sha ? String(av.commit_sha).slice(0, 8) : '—' }}</td>
-                <td class="py-2.5 px-4 text-[12px]">
+                <td class="block sm:table-cell py-2.5 px-4 font-mono text-[12px]">{{ av.commit_sha ? String(av.commit_sha).slice(0, 8) : '—' }}</td>
+                <td class="block sm:table-cell py-2.5 px-4 text-[12px]">
                   <span class="font-medium">{{ av.actor_name || av.actor_type }}</span>
                   <span class="text-light-on-surface-variant ml-1">({{ av.actor_type === 'AGENT' ? 'Agent' : '人工' }})</span>
                 </td>
-                <td class="py-2.5 px-4">
+                <td class="block sm:table-cell py-2.5 px-4">
                   <StatusTag
                     :label="String(av.review_status)"
                     :tone="av.review_status === 'APPROVED' ? 'success' : av.review_status === 'REJECTED' ? 'error' : 'warning'"
                   />
-                  <div v-if="artifactTechnical(av)" data-testid="artifact-technical-evidence" class="mt-2 space-y-1 break-all text-[12px]">
-                    <p>技术证据 · Run {{ artifactTechnical(av)?.run_id }} · 制品 {{ artifactTechnical(av)?.artifact_version_id }}</p>
-                    <p>验收基线 {{ artifactTechnical(av)?.baseline_sha256 }}</p>
-                    <p>任务范围 {{ artifactTechnical(av)?.scope_sha256 }}</p>
-                    <div v-for="check in artifactTechnical(av)?.checks" :key="check.criterion_id">
-                      <p>{{ check.criterion_id }} · {{ check.outcome }} · {{ check.note }}</p>
-                      <p v-for="item in check.evidence" :key="item.reference">{{ item.reference }} · {{ item.sha256 }}</p>
-                    </div>
-                  </div>
+                  <button v-if="artifactTechnical(av)" type="button" class="block mt-1 underline" @click="revealTechnicalVersion(String(av.id))">
+                    查看技术证据 · {{ technicalEvidenceSummary(av) }}
+                  </button>
                   <p v-if="technicalBlockers(av).length" data-testid="artifact-technical-blockers" role="status" class="text-warning text-[12px]">
                     技术审核受阻：{{ technicalBlockers(av).join('、') }}
                   </p>
@@ -1624,24 +1677,19 @@ function toggleDep(depId: string) {
                     审核人：{{ av.reviewer_name || av.reviewed_by_member_id || '—' }} · 审核时间：{{ av.reviewed_at ? formatTime(String(av.reviewed_at)) : '—' }}
                   </p>
                 </td>
-                <td v-if="artifactVersions.some(item => isPendingArtifactReview(item) || canOpenManualRework(item))" class="py-2.5 px-4 text-right space-x-1.5">
+                <td v-if="artifactVersions.some(item => isPendingArtifactReview(item) || canOpenManualRework(item))" class="block sm:table-cell py-2.5 px-4 text-right space-x-1.5">
                   <template v-if="isPendingArtifactReview(av)">
                   <button
                     type="button"
-                    class="h-7 px-2 rounded bg-success text-on-success text-[11px] font-medium"
+                    class="h-7 px-2 rounded border border-light-outline-variant text-[11px] font-medium"
                     :disabled="busy || !!artifactRejection || technicallyBlocked(av)"
                     @click="technicalScope?.state === 'SCOPED'
-                      ? technicalReview = { versionId: String(av.id), comment: '', confirmed: false }
+                      ? revealTechnicalVersion(String(av.id), true)
                       : reviewArtifactVersion(String(av.id), 'APPROVE')"
                   >
                     {{ technicalScope?.state === 'SCOPED' ? '审核技术证据' : '通过' }}
                   </button>
-                  <form v-if="technicalReview?.versionId === String(av.id)" class="text-left space-y-2" @submit.prevent="reviewArtifactVersion(String(av.id), 'APPROVE')">
-                    <label class="flex gap-1"><input v-model="technicalReview.confirmed" type="checkbox" :disabled="busy" />已核对当前制品、Run 和全部适用 AC 的技术证据</label>
-                    <textarea v-model="technicalReview.comment" aria-label="技术审核结论" class="w-full border p-1" :disabled="busy"></textarea>
-                    <button type="submit" :disabled="busy || technicallyBlocked(av) || !technicalReview.confirmed || !technicalReview.comment.trim()">确认技术审核通过</button>
-                    <button type="button" :disabled="busy" @click="technicalReview = undefined">取消技术审核</button>
-                  </form>
+
                   <button
                     type="button"
                     class="h-7 px-2 rounded border border-light-outline-variant text-[11px] font-medium"
@@ -1658,7 +1706,29 @@ function toggleDep(depId: string) {
                 </td>
               </tr>
             </tbody>
-          </table>
+          </table></div>
+          <section v-if="selectedTechnicalVersion" ref="technicalDetailsPanel" aria-label="制品技术证据详情" class="p-3 sm:p-5 border-t border-light-outline-variant space-y-3">
+            <div class="flex items-center justify-between gap-3"><h3 class="font-semibold">v{{ selectedTechnicalVersion.version_number }} 技术证据</h3>
+              <button type="button" class="underline shrink-0" @click="openTechnicalVersion = ''">收起技术证据</button></div>
+                  <div v-if="artifactTechnical(selectedTechnicalVersion)" data-testid="artifact-technical-evidence" class="space-y-3 break-words text-[13px]">
+                    <p>技术证据 · Run {{ artifactTechnical(selectedTechnicalVersion)?.run_id }} · 制品 {{ artifactTechnical(selectedTechnicalVersion)?.artifact_version_id }}</p>
+                    <p>验收基线 {{ artifactTechnical(selectedTechnicalVersion)?.baseline_sha256 }}</p>
+                    <p>任务范围 {{ artifactTechnical(selectedTechnicalVersion)?.scope_sha256 }}</p>
+                    <div class="p-3 border rounded space-y-2" v-for="check in artifactTechnical(selectedTechnicalVersion)?.checks" :key="check.criterion_id">
+                      <p>{{ check.criterion_id }} · {{ check.outcome }} · {{ check.note }}</p>
+                      <div v-for="item in check.evidence" :key="item.reference" class="break-all whitespace-normal">
+                        <p>{{ item.reference }}</p><details><summary><code>{{ shortDigest(item.sha256) }}</code></summary><code class="block">{{ item.sha256 }}</code><button type="button" class="underline" @click="copyDigest(item.sha256)">复制证据 SHA</button></details>
+                      </div>
+                    </div>
+                  </div>
+
+                  <form v-if="technicalReview?.versionId === String(selectedTechnicalVersion.id)" class="text-left space-y-3 border-t pt-3" @submit.prevent="reviewArtifactVersion(String(selectedTechnicalVersion.id), 'APPROVE')">
+                    <label class="flex gap-1"><input v-model="technicalReview.confirmed" type="checkbox" :disabled="busy" />已核对当前制品、Run 和全部适用 AC 的技术证据</label>
+                    <textarea v-model="technicalReview.comment" aria-label="技术审核结论" class="w-full border p-1" :disabled="busy"></textarea>
+                    <button type="submit" class="rounded bg-light-primary text-light-on-primary px-4 py-2 font-semibold disabled:opacity-50" :disabled="busy || technicallyBlocked(selectedTechnicalVersion) || !technicalReview.confirmed || !technicalReview.comment.trim()">确认技术审核通过</button>
+                    <button type="button" :disabled="busy" @click="technicalReview = undefined">取消技术审核</button>
+                  </form>
+          </section>
         </section>
         <section v-if="manualReworks.length" aria-label="任务人工返工记录" class="border rounded p-4 space-y-3">
           <h3 class="font-semibold">任务人工返工记录</h3>
@@ -1801,7 +1871,7 @@ function toggleDep(depId: string) {
 
       <!-- Tab 5: Task Collaboration Space (Gap #3) -->
       <div v-if="activeTab === 'collab'" class="space-y-5">
-        <div class="p-4 rounded-lg border border-light-outline-variant bg-light-surface-container-low/40 flex flex-wrap items-center justify-between gap-3">
+        <details class="fold"><summary>高级治理 · 协作会话状态</summary><div class="p-4 rounded-lg border border-light-outline-variant bg-light-surface-container-low/40 flex flex-wrap items-center justify-between gap-3">
           <div class="flex items-center gap-2.5">
             <span class="text-[13px] font-semibold text-light-on-surface">协作会话状态:</span>
             <StatusTag
@@ -1821,12 +1891,13 @@ function toggleDep(depId: string) {
               设为 {{ st }}
             </button>
           </div>
-        </div>
+        </div></details>
 
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div class="space-y-4">
           <!-- Messages -->
           <section class="p-4 rounded-lg border border-light-outline-variant flex flex-col gap-3">
             <h3 class="text-[14px] font-semibold text-light-on-surface">实时协作消息</h3>
+            <p class="text-[12px] text-light-on-surface-variant">协作消息用于记录与沟通，不会启动 Agent 或推进工作流。</p>
             <div class="max-h-56 overflow-y-auto space-y-2 pr-1">
               <div v-if="!collabMessages.length" class="text-[12px] text-light-on-surface-variant py-4 text-center">
                 暂无会话消息，发送第一条人机协同消息。
@@ -1837,7 +1908,7 @@ function toggleDep(depId: string) {
                 class="p-2.5 rounded border border-light-outline-variant bg-light-surface-container-low/30 text-[12px]"
               >
                 <div class="flex items-center justify-between text-light-on-surface-variant mb-1">
-                  <span class="font-medium text-light-on-surface">{{ cm.author_name }} ({{ cm.author_type }})</span>
+                  <span class="font-medium text-light-on-surface">{{ collaborationAuthor(cm) }}</span>
                   <span class="font-mono tabular-nums">{{ formatTime(String(cm.created_at || '')) }}</span>
                 </div>
                 <p class="text-light-on-surface whitespace-pre-line">{{ cm.content }}</p>
@@ -1847,7 +1918,7 @@ function toggleDep(depId: string) {
               <input
                 v-model="msgContent"
                 type="text"
-                placeholder="输入协作指令或回复…"
+                placeholder="输入协作消息或回复…"
                 class="flex-1 h-9 px-3 rounded border border-light-outline-variant text-[13px]"
                 @keyup.enter="sendCollabMessage"
               />
@@ -1863,7 +1934,7 @@ function toggleDep(depId: string) {
           </section>
 
           <!-- Proposals & Session Grants -->
-          <div class="space-y-4">
+          <details class="fold"><summary>高级治理 · 协作提案与授权</summary><div class="space-y-4">
             <section class="p-4 rounded-lg border border-light-outline-variant space-y-3">
               <h3 class="text-[14px] font-semibold text-light-on-surface">协作提案 (Proposals)</h3>
               <template v-if="!isProjectClosed">
@@ -1912,7 +1983,7 @@ function toggleDep(depId: string) {
                       />
                     </div>
                     <p class="text-light-on-surface-variant mt-0.5">
-                      {{ cp.author_name }} ({{ cp.author_type === 'AGENT' ? 'Agent' : '成员' }}) · {{ cp.summary }}
+                      {{ collaborationAuthor(cp) }} · {{ cp.summary }}
                     </p>
                   </div>
                   <div v-if="cp.status === 'PENDING' && !isProjectClosed" class="flex items-center gap-1 shrink-0">
@@ -1979,7 +2050,7 @@ function toggleDep(depId: string) {
                 </li>
               </ul>
             </section>
-          </div>
+          </div></details>
         </div>
       </div>
       </template>

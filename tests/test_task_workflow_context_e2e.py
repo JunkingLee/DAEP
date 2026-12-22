@@ -101,6 +101,10 @@ def test_published_task_drawer_opens_original_run_without_skipping_step(daep_ser
             assert unchanged["workflow_run"]["current_stage_key"] == "READY"
             assert unchanged["timeline"] == before["timeline"]
             assert unchanged["steps"] == before["steps"]
+            submitted = call("POST", f"/tasks/{task['id']}/artifacts", pm, {
+                "artifact_type": "test_report", "uri": "https://example.invalid/manual-stage-timing",
+            })
+            assert submitted["review_status"] == "PENDING"
 
             page.add_init_script("localStorage.setItem('daep.web.access_token', " + json.dumps(pm) + ")")
             page.goto(daep_server, wait_until="domcontentloaded")
@@ -131,7 +135,7 @@ def test_published_task_drawer_opens_original_run_without_skipping_step(daep_ser
             page.locator(".agenda-row").filter(has_text=title).click()
             drawer = page.get_by_role("dialog", name=title)
             box = drawer.get_by_role("region", name="发布版工作流运行")
-            expect(drawer.get_by_text("任务进度 30%", exact=True)).to_be_visible()
+            expect(drawer.get_by_text("任务汇报进度 30%", exact=True)).to_be_visible()
             expect(box.get_by_text("当前运行阶段：Locked intake（READY）", exact=True)).to_be_visible()
             expect(drawer.get_by_text("推荐下一步", exact=False)).to_have_count(0)
             expect(drawer.get_by_role("button", name="流转阶段", exact=True)).to_have_count(0)
@@ -142,13 +146,22 @@ def test_published_task_drawer_opens_original_run_without_skipping_step(daep_ser
             assert loaded.value.ok, loaded.value.text()
             assert loaded.value.json()["workflow_run"]["id"] == run["id"]
             expect(drawer).to_be_hidden()
-            page.get_by_role("button", name="开始 Human Step", exact=True).click()
-            page.get_by_role("button", name="完成 Human Step", exact=True).click()
-            expect(page.get_by_role("button", name="开始 Human Step", exact=True)).to_be_visible()
+            expect(page.get_by_text("本 Run 已有任务制品记录，但当前人工阶段尚未确认。", exact=False)).to_be_visible()
+            page.get_by_role("button", name="确认开始人工阶段 · Locked intake", exact=True).click()
+            page.get_by_role("button", name="确认完成人工阶段 · Locked intake", exact=True).click()
+            expect(page.get_by_role("button", name="确认开始人工阶段 · Locked execution", exact=True)).to_be_visible()
+            expect(page.locator(".eyeline").get_by_text(run["id"], exact=True)).to_be_visible()
             progressed = call("GET", run_path + "/execution-center", pm)
             assert progressed["workflow_run"]["current_stage_key"] == "IN_PROGRESS"
             assert any(row["kind"] == "RUN_EVENT" and row["title"] == "STEP_ACTIVATED"
                        for row in progressed["timeline"])
             assert progressed["workflow_run"]["id"] == run["id"]
+            history = progressed["timeline"]
+            artifact_index = next(i for i, item in enumerate(history)
+                                  if item["kind"] == "TASK_ARTIFACT_SUBMITTED"
+                                  and item["payload"]["artifact_version_id"] == submitted["artifact_version_id"])
+            human_index = next(i for i, item in enumerate(history) if item["kind"] == "HUMAN_EXECUTION")
+            assert artifact_index < human_index
+            assert any(item["kind"] == "HUMAN_EXECUTION_COMPLETED" for item in history)
         finally:
             browser.close()
