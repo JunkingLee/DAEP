@@ -84,9 +84,11 @@ def test_rc28_project_scope_write_access_requires_project_manager():
 
 
 def test_rc28_requirement_acceptance_requires_reviewer_or_manager():
-    block = MAIN.split("@app.post('/api/v1/requirements/{rid}/acceptance')",1)[1]
-    assert "role['role'] not in ('owner','manager','reviewer')" in block
-    assert "Reviewer role required" in block
+    block = MAIN.split("@app.post('/api/v1/requirements/{rid}/acceptance')",1)[1].split("def require_acceptance_reviewer",1)[0]
+    assert "require_acceptance_reviewer(c, pid, a, is_admin)" in block
+    policy = MAIN.split("def require_acceptance_reviewer",1)[1].split("def current_candidate_basis",1)[0]
+    assert 'role["role"] not in ("owner", "manager", "reviewer")' in policy
+    assert "Reviewer role required" in policy
 
 
 def test_rc29_delegation_response_revalidates_project_scope():
@@ -160,7 +162,14 @@ def test_rc30_role_matrix_documents_server_side_boundaries():
     # reviewer -> review/acceptance; assignee -> task execution.
     assert "if not is_admin(a): raise HTTPException(403,'Platform administrator required')" in MAIN
     assert "if write and row['role'] not in ('owner', 'manager')" in ACCESS
-    assert "role['role'] not in ('owner','manager','reviewer')" in MAIN
+    guard = MAIN.split("def require_acceptance_reviewer(", 1)[1].split("\ndef ", 1)[0]
+    assert 'actor.get("actor_type") == "AGENT"' in guard
+    assert "WHERE project_id=? AND member_id=?" in guard
+    assert '(pid, actor["id"])' in guard
+    assert 'role["role"] not in ("owner", "manager", "reviewer")' in guard
+    endpoint = MAIN.split("@app.post('/api/v1/requirements/{rid}/acceptance')", 1)[1].split("@app.", 1)[0]
+    assert "lock_acceptance_requirement(c, rid, a, require_project_access," in endpoint
+    assert "require_acceptance_reviewer(c, pid, a, is_admin)" in endpoint
     assert "assigned_only=True" in MAIN
 
 

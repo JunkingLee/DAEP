@@ -1,3 +1,5 @@
+from app.api.requirements.versioned_acceptance import protect_accepted_pilot_task
+
 import json, uuid
 from fastapi import HTTPException, Header
 
@@ -135,6 +137,7 @@ def register_artifact_review_routes(
                 task_sql += ' FOR UPDATE'
             if not c.execute(task_sql, (tid,)).fetchone():
                 raise HTTPException(404, 'Task not found')
+            protect_accepted_pilot_task(c, tid)
             project_row = c.execute(
                 'SELECT p.id AS project_id,p.tenant_id,t.status FROM tasks t JOIN requirements r ON r.id=t.requirement_id JOIN projects p ON p.id=r.project_id WHERE t.id=?',
                 (tid,),

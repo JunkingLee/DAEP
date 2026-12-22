@@ -77,9 +77,12 @@ def register_task_crud_routes(
     def create_task(b:TaskIn,authorization:str=Header(None)):
         a=actor(authorization); tid='tsk_'+uuid.uuid4().hex[:12]
         with conn() as c:
-            req=c.execute('SELECT * FROM requirements WHERE id=?',(b.requirement_id,)).fetchone()
+            req=c.execute('SELECT * FROM requirements WHERE id=? FOR UPDATE',(b.requirement_id,)).fetchone()
             if not req: raise HTTPException(404,'Requirement not found')
             require_project_planning_access(c,req['project_id'],a)
+            if c.execute("""SELECT 1 FROM acceptance_baselines b JOIN tasks t ON t.requirement_id=b.requirement_id
+                WHERE b.requirement_id=? AND b.project_id=? LIMIT 1""", (req['id'],req['project_id'])).fetchone():
+                raise HTTPException(409,'The versioned acceptance pilot supports a single delivery task')
             for dep in b.dependencies:
                 if dep == tid: raise HTTPException(400,'A task cannot depend on itself')
                 if not c.execute('SELECT 1 FROM tasks WHERE id=?',(dep,)).fetchone(): raise HTTPException(400,f'Unknown dependency {dep}')

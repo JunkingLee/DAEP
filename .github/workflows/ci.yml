@@ -136,6 +136,13 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_ci
         run: alembic upgrade head
+      - name: Verify both 0088 data upgrades and restore on PostgreSQL 17
+        env:
+          PGPASSWORD: postgres
+          DAEP_ADMIN_TOKEN: ${{ github.run_id }}-ci-migration-xxxxxxxxxxxxxxxxxxxx
+        run: |
+          git fetch --no-tags origin c2b2277eb7d7ea5405a85cc244b742ef8622afd4 72c9d1abb614b29c332ab70b37689514666167cb
+          bash tests/postgres_acceptance_rework_upgrade.sh
       - name: Generate migration SQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/daep_ci
