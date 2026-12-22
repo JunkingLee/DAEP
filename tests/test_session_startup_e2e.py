@@ -56,7 +56,7 @@ def test_restore_profile_body_timeout_is_cancelled_and_retries_without_relogin(d
                 if (path !== '/api/v1/me' || !window.__holdProfileBody || !res.ok) return res;
                 return new Proxy(res, {get(target, key) {
                   if (key === 'json') return () => {
-                    window.__profileBodyStarted = true;
+                    document.documentElement.dataset.profileBodyStarted = 'true';
                     return new Promise((_, reject) => {
                       const abort = () => {
                         window.__profileBodyAborted = true;
@@ -71,7 +71,7 @@ def test_restore_profile_body_timeout_is_cancelled_and_retries_without_relogin(d
               };
             """)
             page.goto(daep_server, wait_until="domcontentloaded")
-            page.wait_for_function("window.__profileBodyStarted")
+            expect(page.locator("html")).to_have_attribute("data-profile-body-started", "true", timeout=8000)
             expect(switcher(page)).to_have_count(0)
             retry = page.get_by_role("button", name="重新验证会话", exact=True)
             expect(retry).to_be_visible(timeout=13000)
@@ -143,7 +143,7 @@ def test_hung_inbox_and_slow_project_do_not_block_shell_or_publish_old_project_d
                 const path = new URL(input, location.href).pathname;
                 if (path === '/api/v1/me/notifications' && !inbox) {
                   inbox = true;
-                  window.__inboxHeld = true;
+                  document.documentElement.dataset.inboxHeld = 'true';
                   return new Promise((_, reject) => {
                     const abort = () => {
                       window.__inboxAborted = true;
@@ -157,6 +157,7 @@ def test_hung_inbox_and_slow_project_do_not_block_shell_or_publish_old_project_d
                   const res = await native(input, {...init, signal: undefined});
                   return new Promise(resolve => {
                     window.__releaseTasks = () => resolve(res);
+                    document.documentElement.dataset.projectTasksHeld = 'true';
                   });
                 }
                 return native(input, init);
@@ -165,10 +166,11 @@ def test_hung_inbox_and_slow_project_do_not_block_shell_or_publish_old_project_d
             page.goto(daep_server, wait_until="domcontentloaded")
             picker = switcher(page)
             expect(picker.locator(f'option[value="{first}"]')).to_have_count(1, timeout=8000)
-            picker.select_option(first)
-            page.wait_for_function("!!window.__releaseTasks")
+            if picker.input_value() != first:
+                picker.select_option(first)
+            expect(page.locator("html")).to_have_attribute("data-project-tasks-held", "true", timeout=8000)
             expect(page.get_by_test_id("startup-projectWork")).to_be_visible()
-            page.wait_for_function("window.__inboxHeld")
+            expect(page.locator("html")).to_have_attribute("data-inbox-held", "true", timeout=8000)
             picker.select_option(second)
             page.get_by_role("button", name="项目", exact=True).click()
             page.get_by_role("button", name="工作与看板").click()
@@ -219,11 +221,14 @@ def test_previous_session_late_projects_do_not_populate_new_account(daep_server)
                 }
                 hold = false;
                 const res = await native(input, {...init, signal: undefined});
-                return new Promise(resolve => { window.__releaseProjects = () => resolve(res); });
+                return new Promise(resolve => {
+                  window.__releaseProjects = () => resolve(res);
+                  document.documentElement.dataset.previousProjectsHeld = 'true';
+                });
               };
             """)
             page.goto(daep_server, wait_until="domcontentloaded")
-            page.wait_for_function("!!window.__releaseProjects")
+            expect(page.locator("html")).to_have_attribute("data-previous-projects-held", "true", timeout=8000)
             page.get_by_role("button", name=first, exact=True).click()
             page.get_by_role("button", name="退出登录", exact=True).click()
             expect(page.locator("#login-username")).to_be_visible()
@@ -308,12 +313,15 @@ def test_same_project_retry_keeps_new_data_when_old_partial_request_arrives(daep
                 const tracked = new Proxy(res, {get(target, key) {
                   if (key === 'json') return async () => {
                     const data = await target.json();
-                    window.__lateBodyRead = true;
+                    document.documentElement.dataset.lateTaskBodyRead = 'true';
                     return data;
                   };
                   return Reflect.get(target, key, target);
                 }});
-                return new Promise(resolve => { window.__releaseOriginal = () => resolve(tracked); });
+                return new Promise(resolve => {
+                  window.__releaseOriginal = () => resolve(tracked);
+                  document.documentElement.dataset.oldTaskResponseHeld = 'true';
+                });
               };
             """)
             first = True
@@ -332,7 +340,7 @@ def test_same_project_retry_keeps_new_data_when_old_partial_request_arrives(daep
             expect(picker.locator(f'option[value="{pid}"]')).to_have_count(1, timeout=10000)
             if picker.input_value() != pid:
                 picker.select_option(pid)
-            page.wait_for_function("!!window.__releaseOriginal")
+            expect(page.locator("html")).to_have_attribute("data-old-task-response-held", "true", timeout=8000)
             assert page.evaluate("window.__heldTasks") == [old_title]
             page.get_by_role("button", name="项目", exact=True).click()
             page.get_by_role("button", name="工作与看板").click()
@@ -343,7 +351,7 @@ def test_same_project_retry_keeps_new_data_when_old_partial_request_arrives(daep
             retry.click()
             expect(page.get_by_text(new_title, exact=True)).to_be_visible()
             page.evaluate("window.__releaseOriginal()")
-            page.wait_for_function("window.__lateBodyRead")
+            expect(page.locator("html")).to_have_attribute("data-late-task-body-read", "true", timeout=8000)
             page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
             expect(page.get_by_text(old_title, exact=True)).to_be_visible()
             expect(page.get_by_text(new_title, exact=True)).to_be_visible()
