@@ -8,7 +8,13 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const apiTarget = process.env.DAEP_API_URL || 'http://127.0.0.1:8000';
 
+const requestedWebRevision = process.env.DAEP_WEB_BUILD_REVISION?.trim().toLowerCase() || '';
+if (requestedWebRevision && !/^[0-9a-f]{40}$/.test(requestedWebRevision)) {
+  throw new Error('DAEP_WEB_BUILD_REVISION must be a full Git SHA');
+}
+
 export default defineConfig({
+  define: { __DAEP_WEB_REVISION__: JSON.stringify(requestedWebRevision || null) },
   root: __dirname,
   base: '/',
   plugins: [vue(), tailwindcss()],
@@ -25,5 +31,6 @@ export default defineConfig({
   build: {
     outDir: path.resolve(__dirname, 'dist'),
     emptyOutDir: true,
+    manifest: true,
   },
 });
