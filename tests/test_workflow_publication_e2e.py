@@ -110,6 +110,16 @@ def test_published_workflow_in_execution_center(daep_server):
             expect(explainer).to_be_visible()
             expect(drawer.get_by_text("暂无会话消息", exact=False)).to_have_count(0)
             page.unroute(messages_url, unavailable_history)
+
+            def malformed_history(route):
+                route.fulfill(status=200, json={"unexpected": "missing items"})
+
+            page.route(messages_url, malformed_history)
+            drawer.get_by_role("button", name="任务协作空间").click()
+            expect(drawer.get_by_role("alert")).to_contain_text("消息未读取")
+            expect(explainer).to_be_visible()
+            expect(drawer.get_by_text("暂无会话消息", exact=False)).to_have_count(0)
+            page.unroute(messages_url, malformed_history)
             page.keyboard.press("Escape")
             expect(drawer).to_have_count(0)
             page.get_by_role("button", name="项目", exact=True).click()

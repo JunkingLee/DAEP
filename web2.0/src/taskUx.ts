@@ -25,7 +25,10 @@ export function executionGrantMessage(error: unknown): string {
       return '仅当前人类任务负责人可签发 Agent 执行授权。';
     }
   }
-  return error instanceof Error ? error.message : '签发执行授权失败';
+  const status = error instanceof ApiError && error.status >= 400 && error.status <= 599
+    ? `（状态 ${error.status}）`
+    : '';
+  return `未能签发 Agent 执行授权${status}，请核对任务和 Agent 后重试。`;
 }
 
 export function collaborationRestriction(error: unknown): string | undefined {

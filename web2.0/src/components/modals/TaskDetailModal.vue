@@ -464,12 +464,18 @@ async function loadPanel(tid: string, tab: DetailTab) {
       // Do not call it on pages for ineligible viewers or try reading history first.
       const session = await api<Record<string,unknown>>(base+'/collaboration-session');
       if (!live()) return;
+      if (typeof session?.id !== 'string' || !['OPEN', 'PAUSED', 'CLOSED'].includes(String(session.status))) {
+        throw new Error('Invalid collaboration session response');
+      }
       const [messages, proposals, grants] = await Promise.all([
         api<Rows>(base+'/collaboration-messages'),
         api<Rows>(base+'/collaboration-proposals'),
         api<Rows>(base+'/collaboration-grants'),
       ]);
       if (!live()) return;
+      if (!Array.isArray(messages?.items) || !Array.isArray(proposals?.items) || !Array.isArray(grants?.items)) {
+        throw new Error('Invalid collaboration panel response');
+      }
       collabSession.value = session;
       collabMessages.value = messages.items;
       collabProposals.value = proposals.items;
