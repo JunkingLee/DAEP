@@ -197,6 +197,14 @@ async function saveTechnicalScope() {
 function artifactTechnical(version: Record<string, unknown>) {
   return version.technical_acceptance as TechnicalArtifact | null | undefined;
 }
+function technicalEvidenceSummary(version: Record<string, unknown>): string {
+  const manifest = artifactTechnical(version);
+  if (!manifest) return '';
+  const passed = manifest.checks.filter(check => check.outcome === 'PASS' && check.evidence.length > 0).length;
+  const current = technicalScope.value;
+  return current && current.scope_sha256 === manifest.scope_sha256 && current.run_id === manifest.run_id
+    ? `${passed}/${applicableCriteria.value.length} PASS` : `${passed} PASS（历史记录）`;
+}
 function technicalBlockers(version: Record<string, unknown>): string[] {
   return Array.isArray(version.technical_acceptance_blockers) ? version.technical_acceptance_blockers.map(String) : [];
 }
@@ -1657,7 +1665,7 @@ function toggleDep(depId: string) {
                     :tone="av.review_status === 'APPROVED' ? 'success' : av.review_status === 'REJECTED' ? 'error' : 'warning'"
                   />
                   <button v-if="artifactTechnical(av)" type="button" class="block mt-1 underline" @click="revealTechnicalVersion(String(av.id))">
-                    查看技术证据 · {{ artifactTechnical(av)?.checks.filter(c => c.outcome === 'PASS').length }}/{{ artifactTechnical(av)?.checks.length }} PASS
+                    查看技术证据 · {{ technicalEvidenceSummary(av) }}
                   </button>
                   <p v-if="technicalBlockers(av).length" data-testid="artifact-technical-blockers" role="status" class="text-warning text-[12px]">
                     技术审核受阻：{{ technicalBlockers(av).join('、') }}

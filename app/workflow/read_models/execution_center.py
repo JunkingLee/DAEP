@@ -312,7 +312,7 @@ def build_workflow_execution_center(c, *, tenant_id: str, project_id: str,
                    "stage_name": step_names.get(row["step_instance_id"])}
         timeline.append(_timeline_item(
             "HUMAN_EXECUTION", row["id"], row["started_at"],
-            "人工阶段开始确认", None, row["step_instance_id"], payload,
+            f"Human Step {row['id']}", row["status"], row["step_instance_id"], payload,
         ))
         if row.get("completed_at"):
             timeline.append(_timeline_item(

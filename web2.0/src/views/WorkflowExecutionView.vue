@@ -2096,7 +2096,7 @@ async function refreshWorkspace() {
                 <div v-if="executionCenter.timeline.length" class="space-y-2 max-h-80 overflow-auto">
                   <div v-for="item in executionCenter.timeline" :key="item.kind+'-'+item.id" class="flex gap-2 text-[10px] border-l-2 border-light-outline-variant pl-3">
                     <div class="min-w-0">
-                      <p class="font-medium">{{item.title}}<span v-if="item.payload.stage_name"> · {{item.payload.stage_name}}</span><span v-if="item.payload.version_number"> · v{{item.payload.version_number}}</span> <span v-if="item.status" class="text-light-primary">· {{labels[item.status] || item.status}}</span></p>
+                      <p class="font-medium">{{item.kind==='HUMAN_EXECUTION' ? '人工阶段开始确认' : item.title}}<span v-if="item.payload.stage_name"> · {{item.payload.stage_name}}</span><span v-if="item.payload.version_number"> · v{{item.payload.version_number}}</span> <span v-if="item.status && item.kind!=='HUMAN_EXECUTION'" class="text-light-primary">· {{labels[item.status] || item.status}}</span></p>
                       <p class="text-light-on-surface-variant">{{item.at?formatTime(item.at):'—'}} · {{item.kind}}</p>
                       <details v-if="item.payload.execution_id && (item.kind==='HUMAN_EXECUTION'||item.kind==='HUMAN_EXECUTION_COMPLETED')">
                         <summary>人工记录 ID</summary><code class="break-all">{{item.payload.execution_id}}</code>

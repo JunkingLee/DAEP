@@ -85,10 +85,11 @@ def test_task_scope_and_technical_artifact_review_without_requirement_signoff(da
             review_entry.click()
             evidence_panel = drawer.get_by_test_id("artifact-technical-evidence")
             expect(evidence_panel).to_contain_text("首帧与时间戳已核对")
-            expect(evidence_panel.get_by_role("button", name="复制证据 SHA")).to_have_count(29)
+            expect(evidence_panel.locator("details")).to_have_count(29)
             evidence_panel.locator("summary").first.click()
             expect(evidence_panel.get_by_text(f"{100:064x}", exact=True)).to_be_visible()
             evidence_panel.get_by_role("button", name="复制证据 SHA").first.click()
+            expect(page.get_by_text("摘要已复制", exact=True)).to_be_visible()
             assert page.evaluate("navigator.clipboard.readText()") == f"{100:064x}"
             confirm = drawer.get_by_role("button", name="确认技术审核通过")
             expect(confirm).to_be_disabled()
@@ -106,6 +107,7 @@ def test_task_scope_and_technical_artifact_review_without_requirement_signoff(da
                 confirm.click()
             assert review.value.ok, review.value.text()
             assert len(reviews) == 1
+            assert reviews[0].post_data_json["technical_acceptance"]["confirmed_criterion_ids"] == [f"AC-{i:02d}" for i in range(1, 17)]
             report = call("GET", f"/requirements/{requirement['id']}/acceptance-report", admin)
             assert report["status"] != "ACCEPTED"
         finally:

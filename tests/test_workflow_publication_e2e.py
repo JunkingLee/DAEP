@@ -61,7 +61,14 @@ def test_published_workflow_in_execution_center(daep_server):
             page.get_by_label("已发布版本").select_option(version["id"])
             page.get_by_role("button", name="发布版本", exact=True).click()
             expect(page.get_by_text("工作流 v1 已发布，创建任务时可选用")).to_be_visible()
-            page.get_by_role("button", name="取消", exact=True).last.click()
+            designer = page.get_by_role("dialog", name="项目工作流可视化编排器")
+            # Publishing a snapshot does not apply the current draft to the project default.
+            def discard_draft(warning):
+                assert "未保存" in warning.message
+                warning.accept()
+            page.once("dialog", discard_draft)
+            designer.get_by_role("button", name="关闭窗口", exact=True).click()
+            expect(designer).to_be_hidden()
             page.locator(".more-link").click()
             page.get_by_role("button", name="Workflow 执行中心").click()
             page.get_by_role("button", name=title).filter(has_text="Publication").first.click()
@@ -83,6 +90,11 @@ def test_published_workflow_in_execution_center(daep_server):
             assert before_system.status == 409 and detail["code"] == "PUBLISHED_WORKFLOW_REQUIRED", detail
             assert detail["workflow_run_status"] == "ACTIVE" and detail["workflow_run_stage"] == "VERIFY"
             assert "确认任务交付" in detail["message"]
+            observer = post("/members", name="Read-only Run observer")
+            post(base + "/members", member_id=observer["id"], role="member")
+            denied = page.request.post(daep_server + "/api/v1" + task_path + "/workflow-transition",
+                headers={"Authorization": "Bearer " + observer["token"]}, data={"target_stage": "DONE"})
+            assert denied.status == 403, denied.text()
             page.get_by_role("button", name="执行系统步骤").click()
             expect(page.locator(".entry[aria-pressed=true]")).to_contain_text("已完成")
             delivery = page.get_by_role("region", name="任务交付状态")
