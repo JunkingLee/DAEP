@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { webBuild } from './webBuild';
 import { computed, defineAsyncComponent, ref, onMounted, onUnmounted, nextTick, watch } from 'vue';
 import StartupStatus from './components/StartupStatus.vue';
 import AdminAndProfileModals from './components/modals/AdminAndProfileModals.vue';
@@ -228,9 +229,15 @@ async function handleRefresh() {
     if (session === appState.authSessionSeq) refreshing.value = false;
   }
 }
+const { revision: frontendBuildRevision, backendRevision, asset: frontendBuildEntry,
+  mismatch: webBuildMismatch, refreshNotice: webAssetRefreshNotice } = webBuild;
 </script>
 
 <template>
+  <aside v-if="webAssetRefreshNotice" role="status" data-testid="web-asset-refresh-notice"
+    class="mx-auto max-w-[1440px] px-4 py-2 text-sm bg-warning-container text-on-warning-container">
+    部分页面资源未能加载。请先保存正在编辑的内容，再手动刷新页面；平台不会自动刷新或清除草稿。
+  </aside>
   <!-- Boot State -->
   <main v-if="appState.booting || appState.restoreError" class="welcome">
     <section>
@@ -409,4 +416,19 @@ async function handleRefresh() {
       {{ appState.toast.message }}
     </div>
   </div>
+
+  <footer data-testid="web-build-status"
+    :data-web-revision="frontendBuildRevision ?? 'unknown'"
+    :data-backend-revision="backendRevision ?? 'unknown'"
+    :data-web-asset="frontendBuildEntry ?? 'unknown'"
+    class="mx-auto max-w-[1440px] px-4 py-3 text-[12px] text-light-on-surface-variant space-y-1">
+    <div class="flex flex-wrap gap-x-4 gap-y-1 break-all">
+      <span>Web 入口：<code>{{ frontendBuildEntry || '未知' }}</code></span>
+      <span>Web 源码版本：<code>{{ frontendBuildRevision || '未知' }}</code></span>
+      <span>服务端版本：<code>{{ backendRevision || '未知' }}</code></span>
+    </div>
+    <p v-if="webBuildMismatch" data-testid="web-build-mismatch" role="status" class="text-warning">
+      Web 与服务端构建版本不同。若刚升级，请先保存草稿，再手动刷新页面。
+    </p>
+  </footer>
 </template>
