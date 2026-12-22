@@ -180,16 +180,23 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
 
             def mock_error(method, url_path, status, detail, action):
                 url = api + url_path
+                marker = uuid4().hex
 
                 def fail(route):
                     if route.request.method == method:
-                        route.fulfill(status=status, json={"detail": detail})
+                        route.fulfill(status=status, json={"detail": detail},
+                                      headers={"X-Test-Reply": marker})
                     else:
                         route.continue_()
 
                 page.route(url, fail)
                 try:
-                    request_seen(method, url_path, action, status)
+                    # Parallel reads from a previous failed load can still be in
+                    # flight. Match this particular controlled response only.
+                    with page.expect_response(lambda r: r.url == url and r.request.method == method
+                                              and r.headers.get("x-test-reply") == marker) as found:
+                        action()
+                    assert found.value.status == status, found.value.text()
                 finally:
                     page.unroute(url, fail)
 
