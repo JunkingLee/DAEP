@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
+import { ApiError } from '../api';
 import { appState, login } from '../store/appStore';
 
 const username = ref('');
@@ -12,12 +13,15 @@ async function handleSubmit() {
     appState.authError = '请输入账号和密码';
     return;
   }
+  if (submitting.value) return;
   submitting.value = true;
   try {
     await login(username.value, password.value);
     password.value = '';
   } catch (e) {
-    appState.authError = e instanceof Error ? e.message : '登录失败';
+    if (!appState.me && !appState.token && !(e instanceof ApiError && e.status === 499)) {
+      appState.authError = e instanceof Error ? e.message : '登录失败';
+    }
   } finally {
     submitting.value = false;
   }

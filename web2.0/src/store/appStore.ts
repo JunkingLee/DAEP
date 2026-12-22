@@ -27,12 +27,28 @@ import type {
 
 export const AUTH_STORAGE_KEY = 'daep.web.access_token';
 
+type LoadState = 'idle' | 'loading' | 'ready' | 'error';
+export type StartupSection = 'projects' | 'projectWork' | 'projectAgents' | 'overview' | 'governance'
+  | 'coordination' | 'agents' | 'inbox' | 'delivery' | 'notificationAudit' | 'preferences' | 'templates' | 'users' | 'tenants';
+const projectSections: StartupSection[] = ['projectWork', 'projectAgents', 'overview', 'governance', 'coordination'];
+
+function emptyStartup(): Record<StartupSection, LoadState> {
+  return {
+    projects: 'idle', projectWork: 'idle', projectAgents: 'idle', overview: 'idle', governance: 'idle',
+    coordination: 'idle', agents: 'idle', inbox: 'idle', delivery: 'idle', notificationAudit: 'idle',
+    preferences: 'idle', templates: 'idle',
+    users: 'idle', tenants: 'idle',
+  };
+}
+
 interface AppState {
   authSessionSeq: number;
   projectSelectionSeq: number;
   token: string;
   booting: boolean;
   authError: string;
+  restoreError: string;
+  startup: Record<StartupSection, LoadState>;
   me: UserProfile | null;
   activePage: NavPageId;
   searchQuery: string;
@@ -125,6 +141,8 @@ export const appState = reactive<AppState>({
   token: '',
   booting: true,
   authError: '',
+  restoreError: '',
+  startup: emptyStartup(),
   me: null,
   activePage: 'workbench',
   searchQuery: '',
@@ -216,6 +234,47 @@ export const appState = reactive<AppState>({
     riskDetailId: null,
   },
 });
+
+let sessionRequests = new AbortController();
+let projectRequests = new AbortController();
+const sectionRequests = new Map<StartupSection, symbol>();
+
+function advanceSession() {
+  appState.authSessionSeq += 1;
+  sessionRequests.abort();
+  sessionRequests = new AbortController();
+}
+function cancelProjectRequests() {
+  projectRequests.abort();
+  projectRequests = new AbortController();
+}
+function ignoreLoad(p: Promise<unknown>) {
+  void p.catch(() => {});
+}
+
+async function loadSection<T>(
+  key: StartupSection, request: () => Promise<T>, apply: (value: T) => void, project = false,
+) {
+  const attempt = Symbol(key);
+  const seq = appState.authSessionSeq;
+  const selection = appState.projectSelectionSeq;
+  sectionRequests.set(key, attempt);
+  const current = () => appState.authSessionSeq === seq && sectionRequests.get(key) === attempt
+    && (!project || appState.projectSelectionSeq === selection);
+  // Keep previously loaded data available during background refreshes.
+  if (appState.startup[key] !== 'ready') appState.startup[key] = 'loading';
+  try {
+    const value = await request();
+    if (current()) {
+      apply(value);
+      appState.startup[key] = 'ready';
+    }
+  } catch (error) {
+    if (!current()) return;
+    appState.startup[key] = 'error';
+    throw error;
+  }
+}
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let wsConn: WebSocket | null = null;
@@ -310,40 +369,73 @@ export function canAccessPage(page: NavPageId): boolean {
   return true;
 }
 
-export async function api<T = unknown>(path: string, opts: RequestInit = {}): Promise<T> {
+export async function api<T = unknown>(path: string, opts: RequestInit = {}, timeoutMs?: number): Promise<T> {
   const reqSeq = appState.authSessionSeq;
   const reqToken = appState.token;
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...((opts.headers as Record<string, string>) || {}),
+  const headers = new Headers(opts.headers);
+  if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  if (reqToken) headers.set('Authorization', `Bearer ${reqToken}`);
+
+  const controller = new AbortController();
+  const sources = opts.signal ? [sessionRequests.signal, opts.signal] : [sessionRequests.signal];
+  const budget = timeoutMs ?? ((!opts.method || opts.method.toUpperCase() === 'GET') ? 12000 : 0);
+  const cancelled = () => new ApiError(499, '会话或项目已切换');
+  const stillCurrent = () => reqSeq === appState.authSessionSeq && reqToken === appState.token
+    && !sources.some(source => source.aborted);
+  let stop!: (error: ApiError) => void;
+  const stopped = new Promise<never>((_, reject) => { stop = reject; });
+  const stopWith = (error: ApiError) => { stop(error); controller.abort(); };
+  const cancel = () => stopWith(cancelled());
+  for (const source of sources) {
+    if (source.aborted) cancel();
+    else source.addEventListener('abort', cancel, { once: true });
+  }
+  const timer = budget > 0
+    ? setTimeout(() => stopWith(new ApiError(408, '请求超时，请重试')), budget)
+    : undefined;
+  const read = async () => {
+    if (!stillCurrent()) throw cancelled();
+    const res = await fetch(path, { ...opts, headers, signal: controller.signal });
+    if (!stillCurrent() || controller.signal.aborted) throw cancelled();
+    if (res.status === 401 && reqToken && path !== '/api/v1/auth/login') {
+      const error = new ApiError(401, '登录凭证已失效，请重新登录');
+      // Establish the real HTTP status before dropping the session; don't wait for a stalled body.
+      stop(error);
+      clearSession(error.message);
+      throw error;
+    }
+    let data: Record<string, unknown>;
+    try {
+      data = (await res.json()) as Record<string, unknown>;
+    } catch (error) {
+      if (controller.signal.aborted || !stillCurrent()) throw error;
+      data = {};
+    }
+    if (!stillCurrent() || controller.signal.aborted) throw cancelled();
+    if (!res.ok) {
+      if (path === '/api/v1/auth/login' || path === '/api/v1/me') {
+        throw new ApiError(res.status, path === '/api/v1/auth/login' && [401, 403].includes(res.status)
+          ? '账号或密码不正确，或账号不可用' : '服务器暂时无法验证登录，请重试');
+      }
+      const fallback = res.status === 403 ? '当前账号没有执行此操作的权限' : res.statusText || '请求失败';
+      throw new ApiError(res.status, formatApiDetail(data?.detail ?? data?.message, fallback));
+    }
+    return data as T;
   };
-  if (reqToken) {
-    headers.Authorization = `Bearer ${reqToken}`;
-  }
-
-  const res = await fetch(path, { ...opts, headers });
-  let data: Record<string, unknown> = {};
   try {
-    data = (await res.json()) as Record<string, unknown>;
-  } catch {
-    // non-json
+    return await Promise.race([stopped, read()]);
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    if (!stillCurrent()) throw cancelled();
+    throw new ApiError(0, '暂时无法连接 DAEP，请检查网络后重试');
+  } finally {
+    clearTimeout(timer);
+    for (const source of sources) source.removeEventListener('abort', cancel);
   }
+}
 
-  if (reqSeq !== appState.authSessionSeq || reqToken !== appState.token) {
-    throw new ApiError(499, '会话已切换');
-  }
-
-  if (res.status === 401 && reqToken && !path.startsWith('/api/v1/auth/login')) {
-    clearSession('登录凭证已失效，请重新登录');
-    throw new ApiError(401, '登录凭证已失效，请重新登录');
-  }
-
-  if (!res.ok) {
-    const fallback = res.status === 403 ? '当前账号没有执行此操作的权限' : res.statusText || '请求失败';
-    throw new ApiError(res.status, formatApiDetail(data.detail ?? data.message, fallback));
-  }
-
-  return data as T;
+function projectApi<T>(path: string): Promise<T> {
+  return api<T>(path, { signal: projectRequests.signal });
 }
 
 function stopWebSocket() {
@@ -386,9 +478,11 @@ function connectWebSocket() {
     });
     const ws = new WebSocket(`${proto}//${location.host}/ws/v1?${query.toString()}`);
     ws.onopen = () => {
+      if (wsConn !== ws) return;
       wsReconnectAttempt = 0;
     };
     ws.onmessage = (ev) => {
+      if (wsConn !== ws) return;
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'connected') {
@@ -407,7 +501,8 @@ function connectWebSocket() {
       }
     };
     ws.onclose = () => {
-      if (wsConn === ws) wsConn = null;
+      if (wsConn !== ws) return;
+      wsConn = null;
       scheduleWebSocketReconnect();
     };
     ws.onerror = () => {
@@ -420,6 +515,7 @@ function connectWebSocket() {
 }
 
 function clearProjectContext() {
+  for (const section of projectSections) appState.startup[section] = 'idle';
   appState.activeTaskId = null;
   appState.activeRequirementId = null;
   appState.focusedResultId = null;
@@ -453,8 +549,11 @@ function clearProjectContext() {
 }
 
 export function clearSession(authErr = '') {
-  appState.authSessionSeq += 1;
+  advanceSession();
   appState.projectSelectionSeq += 1;
+  cancelProjectRequests();
+  sectionRequests.clear();
+  appState.startup = emptyStartup();
   appState.token = '';
   localStorage.removeItem(AUTH_STORAGE_KEY);
   stopWebSocket();
@@ -479,19 +578,24 @@ export function clearSession(authErr = '') {
   appState.tenants = [];
   appState.searchQuery = '';
   appState.authError = authErr;
+  appState.restoreError = '';
+  if (toastTimer) clearTimeout(toastTimer);
+  appState.toast = { visible: false, message: '', tone: 'neutral' };
   appState.booting = false;
 }
 
 export async function login(username: string, password: string) {
   appState.authError = '';
-  const seq = ++appState.authSessionSeq;
+  advanceSession();
+  const seq = appState.authSessionSeq;
   const data = await api<{ access_token: string }>('/api/v1/auth/login', {
     method: 'POST',
     body: JSON.stringify({ username: username.trim(), password }),
-  });
+  }, 12000);
   if (seq !== appState.authSessionSeq) return;
+  if (!data?.access_token) throw new ApiError(502, '服务器未返回登录凭证，请重试');
   appState.token = data.access_token;
-  appState.authSessionSeq += 1;
+  advanceSession();
   localStorage.setItem(AUTH_STORAGE_KEY, appState.token);
   await activateSession();
 }
@@ -509,81 +613,117 @@ export async function logout() {
 }
 
 export async function restoreSession() {
+  if (appState.me || (appState.token && appState.booting)) return;
   const saved = localStorage.getItem(AUTH_STORAGE_KEY);
   if (!saved) {
     appState.booting = false;
     return;
   }
   appState.token = saved;
-  appState.booting = true;
-  try {
-    await activateSession();
-  } catch {
-    clearSession('登录状态已失效，请重新登录');
-  }
+  await activateSession();
 }
 
-export async function activateSession() {
+async function activateSession() {
+  if (!appState.token) return;
   const seq = appState.authSessionSeq;
   appState.booting = true;
-  const profile = await api<UserProfile>('/api/v1/me');
-  if (seq !== appState.authSessionSeq) return;
-  appState.me = profile;
-  await Promise.all([loadProjects(), loadMyAgents(), loadInbox(), loadNotificationPreferences(), loadWorkflowTemplates()]);
-  if (seq !== appState.authSessionSeq) return;
-  if (profile.role === 'admin') {
-    await Promise.all([loadUsers(), loadTenants()]);
+  appState.restoreError = '';
+  try {
+    const profile = await api<UserProfile>('/api/v1/me', {}, 8000);
+    if (seq !== appState.authSessionSeq) return;
+    if (!profile?.id || !profile.name || !profile.role) throw new ApiError(502, '无法识别会话');
+    appState.me = profile;
+    appState.booting = false;
+    connectWebSocket();
+    ignoreLoad(loadInitialProjects());
+    ignoreLoad(loadMyAgents());
+    ignoreLoad(loadInbox());
+    ignoreLoad(loadNotificationHistory());
+    ignoreLoad(loadNotificationPreferences());
+    ignoreLoad(loadWorkflowTemplates());
+    if (profile.role === 'admin') {
+      ignoreLoad(loadUsers());
+      ignoreLoad(loadTenants());
+    }
+  } catch (error) {
+    if (seq !== appState.authSessionSeq) return;
+    // Only a definitive HTTP 401 or an explicit switch/logout drops the saved credential.
+    appState.restoreError = error instanceof ApiError && error.status === 408
+      ? '验证会话超时。已保留登录凭证，可以重试。'
+      : '暂时无法验证会话。已保留登录凭证，可以重试。';
+    appState.booting = false;
   }
-  if (!appState.selectedProjectId && appState.projects[0]) {
-    await selectProject(appState.projects[0].id);
-  }
-  connectWebSocket();
-  appState.booting = false;
 }
 
 export async function loadProjects() {
-  appState.projects = await api<ProjectItem[]>('/api/v1/projects');
+  return loadSection('projects', () => api<ProjectItem[]>('/api/v1/projects'), projects => {
+    appState.projects = projects;
+  });
 }
 
-export async function selectProject(projectId: string) {
+async function loadInitialProjects() {
+  const seq = appState.authSessionSeq;
+  await loadProjects();
+  if (seq === appState.authSessionSeq && !appState.selectedProjectId && appState.projects[0]) {
+    ignoreLoad(selectProject(appState.projects[0].id));
+  }
+}
+
+async function loadProjectWork(pid: string, seq: number) {
+  return loadSection('projectWork', () => Promise.all([
+    loadProjectMembers(pid, seq),
+    loadRequirements(pid, seq),
+    loadTasks(pid, seq),
+  ]), () => {}, true);
+}
+
+export async function selectProject(projectId: string, waitForSupplemental = false) {
   if (!projectId) return;
+  const previous = appState.selectedProjectId;
   const seq = ++appState.projectSelectionSeq;
-  if (appState.selectedProjectId !== projectId) {
+  cancelProjectRequests();
+  if (previous !== projectId) {
     clearProjectContext();
     appState.selectedProjectId = projectId;
     if (!canAccessPage(appState.activePage)) navigateTo('workbench');
   }
-  await Promise.all([
-    loadProjectMembers(projectId, seq),
-    loadRequirements(projectId, seq),
-    loadTasks(projectId, seq),
-    loadProjectBoundAgents(projectId),
+  const core = loadProjectWork(projectId, seq);
+  const supplemental = Promise.allSettled([
+    loadSection('projectAgents', () => Promise.all([
+      loadProjectBoundAgents(projectId), loadCollaborationData(projectId, seq),
+    ]), () => {}, true),
+    loadSection('overview', () => loadOverviewAndHealth(projectId, seq), () => {}, true),
+    loadSection('governance', () => loadGovernanceData(projectId, seq), () => {}, true),
+    loadSection('coordination', () => loadCoordination(projectId, seq), () => {}, true),
   ]);
+  await core;
+  if (!waitForSupplemental) return;
+  const results = await supplemental;
   if (seq !== appState.projectSelectionSeq || appState.selectedProjectId !== projectId) return;
-  await Promise.all([
-    loadOverviewAndHealth(projectId, seq),
-    loadCollaborationData(projectId, seq),
-    loadGovernanceData(projectId, seq),
-    loadCoordination(projectId, seq),
-  ]);
+  const failure = results.find(result => result.status === 'rejected');
+  if (failure?.status === 'rejected') throw failure.reason;
+}
+
+export function chooseProject(projectId: string) {
+  ignoreLoad(selectProject(projectId));
 }
 
 async function loadProjectMembers(pid: string, seq: number) {
-  const rows = await api<ProjectMemberItem[]>(`/api/v1/projects/${pid}/members`);
+  const rows = await projectApi<ProjectMemberItem[]>(`/api/v1/projects/${pid}/members`);
   if (seq === appState.projectSelectionSeq && appState.selectedProjectId === pid) {
     appState.projectMembers = rows;
   }
 }
 
 async function loadRequirements(pid: string, seq: number) {
-  const rows = await api<RequirementItem[]>(`/api/v1/projects/${pid}/requirements`);
+  const rows = await projectApi<RequirementItem[]>(`/api/v1/projects/${pid}/requirements`);
   if (seq === appState.projectSelectionSeq && appState.selectedProjectId === pid) {
     appState.requirements = rows;
   }
 }
 
 async function loadTasks(pid: string, seq: number) {
-  const rows = await api<TaskItem[]>(`/api/v1/projects/${pid}/tasks`);
+  const rows = await projectApi<TaskItem[]>(`/api/v1/projects/${pid}/tasks`);
   if (seq === appState.projectSelectionSeq && appState.selectedProjectId === pid) {
     appState.tasks = rows;
   }
@@ -591,8 +731,8 @@ async function loadTasks(pid: string, seq: number) {
 
 async function loadOverviewAndHealth(pid: string, seq: number) {
   const [health, gov] = await Promise.all([
-    api<{ health_score: number | null; items: WorkHealthItem[] }>(`/api/v1/projects/${pid}/work-health`),
-    api<Record<string, unknown>>(`/api/v1/projects/${pid}/governance`),
+    projectApi<{ health_score: number | null; items: WorkHealthItem[] }>(`/api/v1/projects/${pid}/work-health`),
+    projectApi<Record<string, unknown>>(`/api/v1/projects/${pid}/governance`),
   ]);
   if (seq !== appState.projectSelectionSeq || appState.selectedProjectId !== pid) return;
   appState.workHealthScore = health.health_score ?? null;
@@ -603,8 +743,8 @@ async function loadOverviewAndHealth(pid: string, seq: number) {
 export async function loadCollaborationData(pid = appState.selectedProjectId, seq = appState.projectSelectionSeq) {
   if (!pid) return;
   const [agentRes, delRes] = await Promise.all([
-    api<{ items: ProjectAgentItem[] }>(`/api/v1/projects/${pid}/agents`),
-    api<{ items: DelegationItem[] }>(`/api/v1/projects/${pid}/delegations?limit=200`),
+    projectApi<{ items: ProjectAgentItem[] }>(`/api/v1/projects/${pid}/agents`),
+    projectApi<{ items: DelegationItem[] }>(`/api/v1/projects/${pid}/delegations?limit=200`),
   ]);
   if (seq !== appState.projectSelectionSeq || appState.selectedProjectId !== pid) return;
   appState.projectAgents = agentRes.items || [];
@@ -613,7 +753,7 @@ export async function loadCollaborationData(pid = appState.selectedProjectId, se
 
 export async function loadCoordination(pid = appState.selectedProjectId, seq = appState.projectSelectionSeq) {
   if (!pid) return;
-  const data = await api<Record<string, unknown>>(`/api/v1/projects/${pid}/coordination`);
+  const data = await projectApi<Record<string, unknown>>(`/api/v1/projects/${pid}/coordination`);
   if (seq !== appState.projectSelectionSeq || appState.selectedProjectId !== pid) return;
   // The API's public field is exception_work_packages; normalize it to the
   // stable view-model name consumed by ExceptionsInboxView.
@@ -645,7 +785,7 @@ export async function loadProjectApprovals(pid = appState.selectedProjectId, seq
     && appState.selectedProjectId === pid;
   appState.approvalsState = 'loading';
   try {
-    const response = await api<{ items: ApprovalItem[] }>(`/api/v1/projects/${pid}/approvals?status=ALL`);
+    const response = await projectApi<{ items: ApprovalItem[] }>(`/api/v1/projects/${pid}/approvals?status=ALL`);
     if (!stillCurrent()) return;
     appState.approvals = response.items || [];
     appState.approvalsState = 'ready';
@@ -659,13 +799,13 @@ export async function loadProjectApprovals(pid = appState.selectedProjectId, seq
 export async function loadGovernanceData(pid = appState.selectedProjectId, seq = appState.projectSelectionSeq) {
   if (!pid) return;
   const [wf, gates, decs, qp, qd, risks, audit] = await Promise.all([
-    api<{ config: WorkflowConfig }>(`/api/v1/projects/${pid}/workflow`),
-    api<{ gates: Record<string, { config: Record<string, unknown>; system_locked?: boolean }> }>(`/api/v1/projects/${pid}/gates`),
-    api<{ items: DecisionItem[] }>(`/api/v1/projects/${pid}/decisions?limit=100`),
-    api<{ policy: QualityPolicy }>(`/api/v1/projects/${pid}/quality-policy`),
-    api<Record<string, unknown>>(`/api/v1/projects/${pid}/quality-dashboard?days=${appState.qualityRangeDays}`),
-    api<{ items: QualityRiskItem[] }>(`/api/v1/projects/${pid}/risks?limit=100`),
-    api<{ items: Array<Record<string, unknown>> }>(`/api/v1/projects/${pid}/audit?limit=100`),
+    projectApi<{ config: WorkflowConfig }>(`/api/v1/projects/${pid}/workflow`),
+    projectApi<{ gates: Record<string, { config: Record<string, unknown>; system_locked?: boolean }> }>(`/api/v1/projects/${pid}/gates`),
+    projectApi<{ items: DecisionItem[] }>(`/api/v1/projects/${pid}/decisions?limit=100`),
+    projectApi<{ policy: QualityPolicy }>(`/api/v1/projects/${pid}/quality-policy`),
+    projectApi<Record<string, unknown>>(`/api/v1/projects/${pid}/quality-dashboard?days=${appState.qualityRangeDays}`),
+    projectApi<{ items: QualityRiskItem[] }>(`/api/v1/projects/${pid}/risks?limit=100`),
+    projectApi<{ items: Array<Record<string, unknown>> }>(`/api/v1/projects/${pid}/audit?limit=100`),
     loadProjectApprovals(pid, seq),
   ]);
   if (seq !== appState.projectSelectionSeq || appState.selectedProjectId !== pid) return;
@@ -680,14 +820,15 @@ export async function loadGovernanceData(pid = appState.selectedProjectId, seq =
 
 export async function refreshCurrentProject() {
   if (!appState.selectedProjectId) return;
-  await selectProject(appState.selectedProjectId);
+  await selectProject(appState.selectedProjectId, true);
 }
 
 export async function refreshActiveView() {
   const tasks: Array<Promise<unknown>> = [
-    loadProjects(),
+    loadInitialProjects(),
     loadMyAgents(),
     loadInbox(),
+    loadNotificationHistory(),
     loadNotificationPreferences(),
     loadWorkflowTemplates(),
   ];
@@ -705,54 +846,94 @@ export async function loadProjectBoundAgents(pid = appState.selectedProjectId) {
     appState.projectBoundAgents = [];
     return;
   }
-  appState.projectBoundAgents = [];
-  const res = await api<{ items: Array<Pick<AgentItem, 'id' | 'name' | 'description' | 'status' | 'owner_member_id' | 'tenant_id' | 'created_at' | 'updated_at' | 'last_seen_at'>> }>(`/api/v1/projects/${pid}/bound-agent-identities`);
-  if (appState.selectedProjectId === pid) appState.projectBoundAgents = res.items || [];
+  const seq = appState.projectSelectionSeq;
+  const res = await projectApi<{ items: Array<Pick<AgentItem, 'id' | 'name' | 'description' | 'status' | 'owner_member_id' | 'tenant_id' | 'created_at' | 'updated_at' | 'last_seen_at'>> }>(`/api/v1/projects/${pid}/bound-agent-identities`);
+  if (seq === appState.projectSelectionSeq && appState.selectedProjectId === pid) appState.projectBoundAgents = res.items || [];
 }
 
 export async function loadMyAgents() {
-  const [agentsList, taskGrantsRes, issuedTaskGrantsRes, collabGrantsRes] = await Promise.all([
+  return loadSection('agents', () => Promise.all([
     api<AgentItem[]>('/api/v1/agents'),
     api<{ items: AgentTaskGrantItem[] }>('/api/v1/agent-grants/me'),
     api<{ items: AgentTaskGrantItem[] }>('/api/v1/agent-grants/me/issued'),
     api<{ items: CollaborationGrantItem[] }>('/api/v1/members/me/collaboration-grants'),
-  ]);
-  appState.myAgents = agentsList;
-  appState.myTaskGrants = taskGrantsRes.items || [];
-  appState.myIssuedTaskGrants = issuedTaskGrantsRes.items || [];
-  appState.myCollaborationGrants = collabGrantsRes.items || [];
+  ]), ([agentsList, taskGrantsRes, issuedTaskGrantsRes, collabGrantsRes]) => {
+    appState.myAgents = agentsList;
+    appState.myTaskGrants = taskGrantsRes.items || [];
+    appState.myIssuedTaskGrants = issuedTaskGrantsRes.items || [];
+    appState.myCollaborationGrants = collabGrantsRes.items || [];
+  });
 }
 
 export async function loadInbox(status?: 'PENDING' | 'ACKNOWLEDGED' | 'ALL') {
-  if (status) appState.inboxFilter = status;
-  const [inboxRes, delRes, auditRes] = await Promise.all([
-    api<{ items: NotificationItem[]; unread_count: number }>(`/api/v1/me/notifications?status=${appState.inboxFilter}&limit=100`),
-    api<{ items: NotificationItem[] }>('/api/v1/me/notification-delivery?status=ALL&limit=100').catch(() => ({ items: [] })),
-    api<{ items: Array<Record<string, unknown>> }>('/api/v1/me/notification-audit?limit=100').catch(() => ({ items: [] })),
-  ]);
-  appState.notifications = inboxRes.items || [];
-  appState.unreadCount = inboxRes.unread_count || 0;
-  appState.notificationDelivery = delRes.items || [];
-  appState.notificationAudit = auditRes.items || [];
+  if (status && status !== appState.inboxFilter) {
+    appState.inboxFilter = status;
+    appState.startup.inbox = 'loading';
+  }
+  const filter = appState.inboxFilter;
+  return loadSection('inbox', () =>
+    api<{ items: NotificationItem[]; unread_count: number }>(`/api/v1/me/notifications?status=${filter}&limit=100`),
+    res => {
+      appState.notifications = res.items || [];
+      appState.unreadCount = res.unread_count || 0;
+    },
+  );
+}
+function loadNotificationDelivery() {
+  return loadSection('delivery', () =>
+    api<{ items: NotificationItem[] }>('/api/v1/me/notification-delivery?status=ALL&limit=100'),
+    res => { appState.notificationDelivery = res.items || []; },
+  );
+}
+function loadNotificationAudit() {
+  return loadSection('notificationAudit', () =>
+    api<{ items: Array<Record<string, unknown>> }>('/api/v1/me/notification-audit?limit=100'),
+    res => { appState.notificationAudit = res.items || []; },
+  );
+}
+export function loadNotificationHistory() {
+  return Promise.all([loadNotificationDelivery(), loadNotificationAudit()]);
 }
 
 export async function loadNotificationPreferences() {
-  appState.notificationPrefs = await api<NotificationPrefs>('/api/v1/me/notification-preferences');
+  return loadSection('preferences', () => api<NotificationPrefs>('/api/v1/me/notification-preferences'),
+    prefs => { appState.notificationPrefs = prefs; });
 }
 
 export async function loadWorkflowTemplates() {
-  const res = await api<{ items: WorkflowTemplate[] }>('/api/v1/workflow-templates').catch(() => ({ items: [] }));
-  appState.workflowTemplates = res.items || [];
+  return loadSection('templates', () => api<{ items: WorkflowTemplate[] }>('/api/v1/workflow-templates'),
+    res => { appState.workflowTemplates = res.items || []; });
 }
 
 export async function loadUsers() {
   if (!isAdmin.value) return;
-  appState.users = await api<PlatformMember[]>('/api/v1/members');
+  return loadSection('users', () => api<PlatformMember[]>('/api/v1/members'),
+    users => { appState.users = users; });
 }
 
 export async function loadTenants() {
   if (!isAdmin.value) return;
-  appState.tenants = await api<TenantItem[]>('/api/v1/tenants');
+  return loadSection('tenants', () => api<TenantItem[]>('/api/v1/tenants'),
+    tenants => { appState.tenants = tenants; });
+}
+
+export function retryStartup(section: StartupSection) {
+  const pid = appState.selectedProjectId;
+  const seq = appState.projectSelectionSeq;
+  const loaders: Record<StartupSection, () => Promise<unknown>> = {
+    projects: loadInitialProjects, agents: loadMyAgents, inbox: loadInbox, delivery: loadNotificationDelivery,
+    notificationAudit: loadNotificationAudit, preferences: loadNotificationPreferences,
+    templates: loadWorkflowTemplates, users: loadUsers, tenants: loadTenants,
+    projectWork: () => loadProjectWork(pid, seq),
+    projectAgents: () => loadSection('projectAgents', () => Promise.all([
+      loadProjectBoundAgents(pid), loadCollaborationData(pid, seq),
+    ]), () => {}, true),
+    overview: () => loadSection('overview', () => loadOverviewAndHealth(pid, seq), () => {}, true),
+    governance: () => loadSection('governance', () => loadGovernanceData(pid, seq), () => {}, true),
+    coordination: () => loadSection('coordination', () => loadCoordination(pid, seq), () => {}, true),
+  };
+  if (!appState.me || (projectSections.includes(section) && !pid)) return;
+  ignoreLoad(loaders[section]());
 }
 
 export function navigateTo(page: NavPageId) {
@@ -762,14 +943,16 @@ export function navigateTo(page: NavPageId) {
   }
   if (appState.activePage !== page) appState.searchQuery = '';
   appState.activePage = page;
-  if (page === 'agents') loadMyAgents().catch(() => {});
+  if (page === 'agents' && appState.startup.agents !== 'loading') ignoreLoad(loadMyAgents());
   if (page === 'exceptions') {
-    loadInbox().catch(() => {});
-    loadNotificationPreferences().catch(() => {});
-    if (appState.selectedProjectId) loadCoordination().catch(() => {});
+    if (appState.startup.inbox !== 'loading') ignoreLoad(loadInbox());
+    if (appState.startup.delivery !== 'loading') ignoreLoad(loadNotificationDelivery());
+    if (appState.startup.notificationAudit !== 'loading') ignoreLoad(loadNotificationAudit());
+    if (appState.startup.preferences !== 'loading') ignoreLoad(loadNotificationPreferences());
+    if (appState.selectedProjectId && appState.startup.coordination !== 'loading') retryStartup('coordination');
   }
   if (page === 'users' && isAdmin.value) {
-    loadUsers().catch(() => {});
-    loadTenants().catch(() => {});
+    if (appState.startup.users !== 'loading') ignoreLoad(loadUsers());
+    if (appState.startup.tenants !== 'loading') ignoreLoad(loadTenants());
   }
 }
