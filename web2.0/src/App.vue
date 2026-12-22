@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, onMounted, onUnmounted, nextTick, watch } from 'vue';
+import StartupStatus from './components/StartupStatus.vue';
 import AdminAndProfileModals from './components/modals/AdminAndProfileModals.vue';
 import AgentAndGrantModals from './components/modals/AgentAndGrantModals.vue';
 import GovernanceModals from './components/modals/GovernanceModals.vue';
@@ -9,13 +10,16 @@ import TaskDetailModal from './components/modals/TaskDetailModal.vue';
 import {
   appState,
   canAccessPage,
+  chooseProject,
+  clearSession,
   isAdmin,
   logout,
   navigateTo,
   refreshActiveView,
+  restoreSession,
   roleDisplayLabel,
-  selectProject,
   showToast,
+  type StartupSection,
 } from './store/appStore';
 import './studio.css';
 import type { NavPageId } from './types';
@@ -43,7 +47,7 @@ const matches = computed(() => {
     label: item.label, icon: item.icon, group: group.label, go: () => handleNav(item.id),
   })));
   const projects = appState.projects.map(project => ({
-    label: project.name, icon: 'folder', group: '项目', go: () => selectProject(project.id),
+    label: project.name, icon: 'folder', group: '项目', go: () => chooseProject(project.id),
   }));
   const term = query.value.trim().toLowerCase();
   const tasks = appState.tasks.map(task => ({
@@ -93,6 +97,32 @@ const shortNames: Partial<Record<NavPageId,string>> = {
   overview:'总览', work:'看板', 'requirement-analysis':'需求', packages:'工作包',
 };
 const refreshing = ref(false);
+watch(() => appState.authSessionSeq, () => {
+  profileMenuOpen.value = false;
+  moreOpen.value = false;
+  refreshing.value = false;
+  launcher.value?.close();
+});
+
+const sectionLabels: Record<StartupSection, string> = {
+  projects: '项目列表', projectWork: '项目成员、需求和任务', projectAgents: '项目协作数据',
+  overview: '项目概览', governance: '项目治理数据', coordination: '异常协调数据',
+  agents: '个人 Agent 与授权', inbox: '通知', delivery: '通知投递记录', notificationAudit: '通知审计',
+  preferences: '通知偏好', templates: '工作流模板', users: '平台成员', tenants: '租户',
+};
+const pageRequirements = computed<StartupSection[]>(() => {
+  const page = appState.activePage;
+  if (page === 'users') return ['users', 'tenants'];
+  if (page === 'agents') return ['agents'];
+  if (page === 'portfolio') return ['projects'];
+  if (page === 'workbench' || page === 'exceptions') return [];
+  if (!appState.selectedProjectId) return ['projects'];
+  if (page === 'overview') return ['projectWork', 'overview'];
+  if (page === 'governance') return ['projectWork', 'governance'];
+  if (page === 'collaboration') return ['projectWork', 'projectAgents'];
+  return ['projectWork'];
+});
+const pageBlocked = computed(() => pageRequirements.value.some(key => appState.startup[key] !== 'ready'));
 
 interface NavGroup {
   label: string;
@@ -188,22 +218,32 @@ function handleNav(id: NavPageId) {
 async function handleRefresh() {
   if (refreshing.value) return;
   refreshing.value = true;
+  const session = appState.authSessionSeq;
   try {
     await refreshActiveView();
-    showToast('当前视图数据已刷新', 'success');
-  } catch (err) {
-    showToast(err instanceof Error ? err.message : '刷新失败', 'error');
+    if (session === appState.authSessionSeq) showToast('当前视图数据已刷新', 'success');
+  } catch {
+    if (session === appState.authSessionSeq) showToast('部分数据暂时未更新，可在对应区域重试', 'error');
   } finally {
-    refreshing.value = false;
+    if (session === appState.authSessionSeq) refreshing.value = false;
   }
 }
 </script>
 
 <template>
   <!-- Boot State -->
-  <div v-if="appState.booting" class="min-h-screen flex items-center justify-center bg-light-surface text-light-on-surface-variant text-[13px]">
-    正在恢复 DAEP Control Plane 会话…
-  </div>
+  <main v-if="appState.booting || appState.restoreError" class="welcome">
+    <section>
+      <img src="/logo/daep-mark.svg" alt="" width="56" height="56" />
+      <h1>验证 DAEP 会话</h1>
+      <p v-if="appState.booting" role="status">正在验证登录状态…</p>
+      <p v-else role="alert">{{ appState.restoreError }}</p>
+      <div class="flex flex-wrap gap-4">
+        <button v-if="appState.restoreError" class="primary-action" type="button" @click="restoreSession">重新验证会话</button>
+        <button v-if="appState.token" class="text-light-primary underline" type="button" @click="clearSession()">改用其他账号</button>
+      </div>
+    </section>
+  </main>
 
   <!-- Unauthenticated State -->
   <SignInView v-else-if="!appState.me" />
@@ -229,9 +269,10 @@ async function handleRefresh() {
             <select
               :value="appState.selectedProjectId"
               aria-label="切换当前项目"
-              @change="selectProject(($event.target as HTMLSelectElement).value)"
+              :disabled="appState.startup.projects !== 'ready' || !appState.projects.length"
+              @change="chooseProject(($event.target as HTMLSelectElement).value)"
             >
-              <option v-if="!appState.projects.length" value="">暂无项目</option>
+              <option v-if="!appState.projects.length" value="">{{ appState.startup.projects === 'error' ? '项目列表加载失败' : appState.startup.projects === 'ready' ? '暂无项目' : '正在加载项目…' }}</option>
               <option v-for="p in appState.projects" :key="p.id" :value="p.id">
                 {{ p.name }}{{ p.status === 'CLOSED' ? ' (已关闭)' : '' }}
               </option>
@@ -307,6 +348,8 @@ async function handleRefresh() {
       </div>
       <!-- Workspace Canvas -->
       <main class="canvas flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
+        <StartupStatus v-for="key in pageRequirements" :key="key" :section="key" :label="sectionLabels[key]" />
+        <template v-if="!pageBlocked">
         <OverviewView v-if="appState.activePage === 'overview'" />
         <PortfolioView v-else-if="appState.activePage === 'portfolio'" />
         <WorkbenchView v-else-if="appState.activePage === 'workbench'" />
@@ -319,7 +362,8 @@ async function handleRefresh() {
         <DependenciesView v-else-if="appState.activePage === 'dependencies'" />
         <GovernanceView v-else-if="appState.activePage === 'governance'" />
         <ExceptionsInboxView v-else-if="appState.activePage === 'exceptions'" />
-        <UsersAdminView v-else-if="appState.activePage === 'users'" />
+        <UsersAdminView v-else-if="appState.activePage === 'users' && isAdmin" />
+        </template>
       </main>
     </div>
 

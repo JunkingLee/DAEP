@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import StartupStatus from '../components/StartupStatus.vue';
 import { formatTime, taskStatusMeta } from '../api';
 import { api, appState, canCreateWorkItems, currentWorkFunction, isProjectClosed, navigateTo } from '../store/appStore';
 import { resultLabel, type Workbench } from '../workspace';
@@ -94,19 +95,22 @@ const issuedExecutionGrants = computed(() => filterActiveGrants(appState.myIssue
     <header class="daybreak">
       <p class="date">{{ today }}</p>
       <h1>我的工作台</h1>
-      <p v-if="!appState.selectedProjectId">创建第一个项目，开始团队协作。</p>
+      <p v-if="!appState.selectedProjectId && appState.startup.projects !== 'ready'">项目加载后可查看待办。</p>
+      <p v-else-if="!appState.selectedProjectId">创建第一个项目，开始团队协作。</p>
       <p v-else-if="error">暂时无法更新项目动态</p>
       <p v-else-if="!feed">正在整理待办…</p>
       <p v-else-if="counts.all"><strong>{{counts.all}}</strong> 项待办 · {{ waiting ? waiting + ' 项需优先处理' : counts.mine + ' 项由我负责' }}</p>
       <p v-else>当前项目暂无待办，今天可以从容安排。</p>
-      <button v-if="!appState.selectedProjectId || (canCreateWorkItems && !isProjectClosed)" class="primary-action" @click="create">
+      <button v-if="(appState.startup.projects === 'ready' && !appState.selectedProjectId) || (appState.startup.projectWork === 'ready' && canCreateWorkItems && !isProjectClosed)" class="primary-action" @click="create">
         <span class="material-symbols-outlined" aria-hidden="true">add</span>
         {{ !appState.selectedProjectId ? '新建项目' : !appState.requirements.length ? '新建需求' : '新建任务' }}
       </button>
-      <button v-else class="primary-action" @click="navigateTo('work')">查看看板<span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span></button>
+      <button v-else-if="appState.selectedProjectId" class="primary-action" @click="navigateTo('work')">查看看板<span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span></button>
       <button v-if="appState.selectedProjectId" type="button" class="mt-2 text-sm font-medium text-light-primary" @click="navigateTo('requirement-analysis')">原始需求录入与评审</button>
     </header>
-    <div class="agenda-grid">
+    <StartupStatus section="projects" label="项目列表" />
+    <StartupStatus v-if="appState.selectedProjectId" section="projectWork" label="项目成员、需求和任务" />
+    <div v-if="appState.selectedProjectId || appState.startup.projects === 'ready'" class="agenda-grid">
       <section class="sheet queue" :aria-busy="pending">
         <header class="sheet-head">
           <h2>待办事项</h2>
@@ -149,9 +153,10 @@ const issuedExecutionGrants = computed(() => filterActiveGrants(appState.myIssue
             <p>{{ error ? '暂时无法更新交付记录' : pending ? '正在更新…' : '暂无交付记录' }}</p>
             <span>Agent 提交的最新成果会显示在这里。</span>
           </div>
-          <button class="rail-link" @click="navigateTo('agents')"><span class="material-symbols-outlined" aria-hidden="true">smart_toy</span>我的本地 Agent <b>{{appState.myAgents.length}}</b><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
+          <button class="rail-link" @click="navigateTo('agents')"><span class="material-symbols-outlined" aria-hidden="true">smart_toy</span>我的本地 Agent <b v-if="appState.startup.agents === 'ready'">{{appState.myAgents.length}}</b><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
+          <StartupStatus section="agents" label="个人 Agent 与授权" />
         </section>
-        <section v-if="currentWorkFunction === 'product'" class="sheet">
+        <section v-if="currentWorkFunction === 'product' && appState.startup.projectWork === 'ready'" class="sheet">
           <header class="sheet-head">
             <h2>需求交付与验收队列</h2>
             <button v-if="!isProjectClosed && appState.requirements.length" class="text-light-primary text-sm" @click="appState.modals.createRequirement=true">新建需求</button>
@@ -169,12 +174,13 @@ const issuedExecutionGrants = computed(() => filterActiveGrants(appState.myIssue
         </section>
         <section class="sheet shortcuts">
           <button class="rail-link" @click="navigateTo('work')"><span class="material-symbols-outlined" aria-hidden="true">view_kanban</span>项目看板<span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
-          <button class="rail-link" @click="appState.modals.collabGrantInbox = true"><span class="material-symbols-outlined" aria-hidden="true">group</span>协作授权 <b>{{appState.myCollaborationGrants.length}}</b><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
-          <button class="rail-link" @click="navigateTo('exceptions')"><span class="material-symbols-outlined" aria-hidden="true">inbox</span>未读消息 <b>{{appState.unreadCount}}</b><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
+          <button v-if="appState.startup.agents === 'ready'" class="rail-link" @click="appState.modals.collabGrantInbox = true"><span class="material-symbols-outlined" aria-hidden="true">group</span>协作授权 <b>{{appState.myCollaborationGrants.length}}</b><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
+          <button class="rail-link" @click="navigateTo('exceptions')"><span class="material-symbols-outlined" aria-hidden="true">inbox</span>未读消息 <b v-if="appState.startup.inbox === 'ready'">{{appState.unreadCount}}</b><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
+          <StartupStatus section="inbox" label="通知" />
         </section>
       </aside>
     </div>
-    <details class="grants">
+    <details v-if="appState.startup.agents === 'ready'" class="grants">
       <summary>执行授权 · 收到 {{activeExecutionGrants.length}} 项，已签发 {{issuedExecutionGrants.length}} 项</summary>
         <!-- Execution Grant: three identities are intentionally separated -->
         <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-5">

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import { formatTime, taskStatusMeta } from '../api';
+import StartupStatus from '../components/StartupStatus.vue';
 import StatusTag from '../components/StatusTag.vue';
 import {
   api,
@@ -11,6 +12,7 @@ import {
   loadCollaborationData,
   loadCoordination,
   loadInbox,
+  loadNotificationHistory,
   loadNotificationPreferences,
   refreshCurrentProject,
   selectProject,
@@ -223,6 +225,7 @@ async function ackMessage(mid: string, status: 'ACKNOWLEDGED' | 'REJECTED') {
       body: JSON.stringify({ status }),
     });
     await loadInbox();
+    void loadNotificationHistory().catch(() => {});
     showToast(status === 'ACKNOWLEDGED' ? '已确认收到消息' : '已拒绝该消息', 'success');
   } catch (err) {
     showToast(err instanceof Error ? err.message : '处理失败', 'error');
@@ -367,6 +370,8 @@ function formatPayload(payload: unknown): string {
 
     <!-- Tab 1: Exceptions & Coordination -->
     <div v-if="activeTab === 'exceptions'" class="space-y-6">
+      <StartupStatus v-if="appState.selectedProjectId" section="coordination" label="异常协调数据" />
+      <template v-if="!appState.selectedProjectId || appState.startup.coordination === 'ready'">
       <div
         v-if="isProjectClosed"
         class="p-3.5 rounded-lg border border-warning/30 bg-warning-container text-on-warning-container text-[13px] flex items-center gap-2"
@@ -618,10 +623,13 @@ function formatPayload(payload: unknown): string {
           </ul>
         </section>
       </div>
+      </template>
     </div>
 
     <!-- Tab 2: Member Inbox -->
     <div v-if="activeTab === 'inbox'" class="space-y-4">
+      <StartupStatus section="inbox" label="通知" />
+      <template v-if="appState.startup.inbox === 'ready'">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="inline-flex items-center rounded border border-light-outline-variant bg-light-surface-container-lowest p-0.5">
           <button
@@ -634,7 +642,7 @@ function formatPayload(payload: unknown): string {
                 ? 'bg-light-primary text-light-on-primary'
                 : 'text-light-on-surface-variant hover:text-light-on-surface'
             "
-            @click="loadInbox(st)"
+            @click="loadInbox(st).catch(() => {})"
           >
             {{ st === 'PENDING' ? '未读待确认' : st === 'ACKNOWLEDGED' ? '已确认' : '全部消息' }}
           </button>
@@ -704,11 +712,13 @@ function formatPayload(payload: unknown): string {
           </div>
         </article>
       </div>
+      </template>
     </div>
 
     <!-- Tab 3: Delivery & Audit -->
     <div v-if="activeTab === 'delivery'" class="space-y-6">
-      <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden">
+      <StartupStatus section="delivery" label="通知投递记录" />
+      <section v-if="appState.startup.delivery === 'ready'" class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden">
         <header class="px-5 py-3.5 border-b border-light-outline-variant flex items-center justify-between">
           <h2 class="text-[15px] font-semibold text-light-on-surface">通知投递状态 (Outbox Delivery)</h2>
           <span class="text-[12px] text-light-on-surface-variant font-mono tabular-nums">
@@ -747,7 +757,8 @@ function formatPayload(payload: unknown): string {
         </div>
       </section>
 
-      <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden">
+      <StartupStatus section="notificationAudit" label="通知审计" />
+      <section v-if="appState.startup.notificationAudit === 'ready'" class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden">
         <header class="px-5 py-3.5 border-b border-light-outline-variant flex items-center justify-between">
           <h2 class="text-[15px] font-semibold text-light-on-surface">个人通知审计日志</h2>
           <span class="text-[12px] text-light-on-surface-variant font-mono tabular-nums">
@@ -773,7 +784,8 @@ function formatPayload(payload: unknown): string {
 
     <!-- Tab 4: Notification Preferences & SLA -->
     <div v-if="activeTab === 'preferences'" class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-      <section class="lg:col-span-2 bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-6 space-y-5">
+      <StartupStatus section="preferences" label="通知偏好" />
+      <section v-if="appState.startup.preferences === 'ready'" class="lg:col-span-2 bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-6 space-y-5">
         <div>
           <h2 class="text-[16px] font-semibold text-light-on-surface">协作授权与到期提醒偏好</h2>
           <p class="text-[13px] text-light-on-surface-variant mt-0.5">
