@@ -21,6 +21,17 @@ def register_task_workflow_transition_route(
             pid=task_project(c,tid)
             if not pid: raise HTTPException(404,'Task not found')
             current=c.execute('SELECT status FROM tasks WHERE id=?',(tid,)).fetchone()['status']
+            published = c.execute("""SELECT id,status,current_stage_key,workflow_version_id
+                FROM workflow_runs WHERE project_id=? AND task_id=? ORDER BY started_at DESC,id DESC LIMIT 1""",
+                (pid,tid)).fetchone()
+            if published and published['workflow_version_id']:
+                require_task_access(c,tid,a)
+                raise HTTPException(409,detail={
+                    'code':'PUBLISHED_WORKFLOW_REQUIRED',
+                    'message':'发布版任务请在同一 Run 的执行中心办理步骤或门禁；运行完成后，请有权审核人选择「确认任务交付」。',
+                    'project_id':pid,'task_id':tid,'workflow_run_id':published['id'],'workflow_run_status':published['status'],
+                    'workflow_run_stage':published['current_stage_key'],'task_status':current,
+                })
             workflow_stages=active_workflow_run_stages(c,pid,tid,current)
             if workflow_stages is None: workflow_stages=project_workflow_config(c,pid).get('stages',[])
             stage=next((x for x in workflow_stages if x.get('key')==target),None)

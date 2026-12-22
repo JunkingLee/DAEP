@@ -41,11 +41,11 @@ def register_agent_routes(
 ):
 
     @app.get("/api/v1/agents")
-    def list_agents(authorization: str = Header(default="")):
+    def list_agents(authorization: str = Header(default=""), owned_only: bool = False):
         a = actor(authorization)
         require_member_actor(a)
         with conn() as c:
-            if is_admin(a):
+            if is_admin(a) and not owned_only:
                 rows = c.execute(
                     "SELECT id,name,description,status,owner_member_id,created_at,updated_at,last_seen_at FROM agents WHERE tenant_id=? ORDER BY created_at DESC",
                     (a.get("tenant_id", "tenant-default"),),

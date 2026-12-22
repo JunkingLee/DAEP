@@ -340,7 +340,7 @@ export async function api<T = unknown>(path: string, opts: RequestInit = {}): Pr
 
   if (!res.ok) {
     const fallback = res.status === 403 ? '当前账号没有执行此操作的权限' : res.statusText || '请求失败';
-    throw new ApiError(res.status, formatApiDetail(data.detail ?? data.message, fallback));
+    throw new ApiError(res.status, formatApiDetail(data.detail ?? data.message, fallback), data.detail);
   }
 
   return data as T;
@@ -711,13 +711,18 @@ export async function loadProjectBoundAgents(pid = appState.selectedProjectId) {
 }
 
 export async function loadMyAgents() {
+  const owner = appState.me?.id;
+  const session = appState.authSessionSeq;
+  if (!owner) return;
   const [agentsList, taskGrantsRes, issuedTaskGrantsRes, collabGrantsRes] = await Promise.all([
-    api<AgentItem[]>('/api/v1/agents'),
+    api<AgentItem[]>('/api/v1/agents?owned_only=true'),
     api<{ items: AgentTaskGrantItem[] }>('/api/v1/agent-grants/me'),
     api<{ items: AgentTaskGrantItem[] }>('/api/v1/agent-grants/me/issued'),
     api<{ items: CollaborationGrantItem[] }>('/api/v1/members/me/collaboration-grants'),
   ]);
-  appState.myAgents = agentsList;
+  if (owner !== appState.me?.id || session !== appState.authSessionSeq) return;
+  // Defend the personal surface even if a deployed API predates the filter.
+  appState.myAgents = agentsList.filter(agent => agent.owner_member_id === owner);
   appState.myTaskGrants = taskGrantsRes.items || [];
   appState.myIssuedTaskGrants = issuedTaskGrantsRes.items || [];
   appState.myCollaborationGrants = collabGrantsRes.items || [];

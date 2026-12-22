@@ -36,7 +36,7 @@ def test_task_scope_and_technical_artifact_review_without_requirement_signoff(da
             observer = call("POST", "/members", admin, {"name": "Project observer"})
             for member in (dev, observer):
                 call("POST", base + "/members", admin, {"member_id": member["id"], "role": "member"})
-            requirement = call("POST", "/requirements", admin, {"project_id": pid, "title": f"Evidence {suffix}", "acceptance_criteria": ["Play fixed time window"]})
+            requirement = call("POST", "/requirements", admin, {"project_id": pid, "title": f"Evidence {suffix}", "acceptance_criteria": [f"AC-{i:02d}｜固定时间窗 {i}。验证：核对首帧和时间戳。" for i in range(1, 17)]})
             version = call("POST", base + "/workflow-versions", admin, {"stages": [
                 {"key": "READY", "name": "Review package", "order": 1,
                  "node_config": {"node_type": "SYSTEM"}},
@@ -54,7 +54,9 @@ def test_task_scope_and_technical_artifact_review_without_requirement_signoff(da
             drawer = page.get_by_role("dialog", name=title)
             panel = drawer.get_by_test_id("task-technical-scope")
             expect(panel).to_contain_text("未分配 AC")
-            panel.get_by_role("checkbox", name="AC-01", exact=False).check()
+            for i in range(1, 17):
+                panel.get_by_role("checkbox", name=f"AC-{i:02d}", exact=False).check()
+            expect(panel.get_by_text("验证方法：核对首帧和时间戳。", exact=True)).to_have_count(16)
             panel.get_by_label("AC 分配理由").fill("该任务负责固定时间窗播放")
             with page.expect_response(lambda r: r.url == api_url + task_url + "/technical-acceptance-scope"
                                       and r.request.method == "PUT") as scope_save:
@@ -66,24 +68,44 @@ def test_task_scope_and_technical_artifact_review_without_requirement_signoff(da
                 "artifact_type": "test_report", "uri": "https://example.invalid/technical",
                 "metadata": {"test_summary": {"total": 1, "passed": 1, "failed": 0}},
                 "technical_acceptance": {"scope_sha256": scope["scope_sha256"], "run_id": scope["run_id"], "checks": [
-                    {"criterion_id": "AC-01", "outcome": "PASS", "note": "首帧与时间戳已核对",
-                     "evidence": [{"reference": "https://example.invalid/evidence", "sha256": "a" * 64}]},
+                    {"criterion_id": f"AC-{i:02d}", "outcome": "PASS", "note": "首帧与时间戳已核对",
+                     "evidence": [{"reference": f"https://example.invalid/evidence-{i}-{j}",
+                                   "sha256": f"{i*100+j:064x}"} for j in range(2 if i <= 13 else 1)]}
+                    for i in range(1, 17)
                 ]},
             })["artifact_version_id"]
             drawer.get_by_role("button", name="关闭窗口").click()
             page.get_by_role("heading", name=title, exact=True).click()
             drawer.get_by_role("button", name="交付物与质量", exact=False).click()
-            expect(drawer.get_by_test_id("artifact-technical-evidence")).to_contain_text("首帧与时间戳已核对")
-            drawer.get_by_role("button", name="审核技术证据", exact=True).click()
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+            expect(drawer.get_by_role("button", name="查看技术证据 · 16/16 PASS")).to_be_visible()
+            expect(drawer.get_by_test_id("artifact-technical-evidence")).to_have_count(0)
+            review_entry = drawer.get_by_role("button", name="审核技术证据", exact=True)
+            review_entry.click()
+            evidence_panel = drawer.get_by_test_id("artifact-technical-evidence")
+            expect(evidence_panel).to_contain_text("首帧与时间戳已核对")
+            expect(evidence_panel.get_by_role("button", name="复制证据 SHA")).to_have_count(29)
+            evidence_panel.locator("summary").first.click()
+            expect(evidence_panel.get_by_text(f"{100:064x}", exact=True)).to_be_visible()
+            evidence_panel.get_by_role("button", name="复制证据 SHA").first.click()
+            assert page.evaluate("navigator.clipboard.readText()") == f"{100:064x}"
             confirm = drawer.get_by_role("button", name="确认技术审核通过")
             expect(confirm).to_be_disabled()
             drawer.get_by_role("checkbox", name="已核对当前制品", exact=False).check()
             expect(confirm).to_be_disabled()
             drawer.get_by_label("技术审核结论").fill("证据对应当前 Run 和交付制品")
-            with page.expect_response(lambda r: r.url == api_url + f"/artifact-versions/{artifact}/review"
+            review_entry.click()
+            expect(drawer.get_by_label("技术审核结论")).to_have_value("证据对应当前 Run 和交付制品")
+            expect(drawer.get_by_role("checkbox", name="已核对当前制品", exact=False)).to_be_checked()
+            reviews = []
+            review_url = api_url + f"/artifact-versions/{artifact}/review"
+            page.on("request", lambda r: reviews.append(r) if r.method == "POST" and r.url == review_url else None)
+            with page.expect_response(lambda r: r.url == review_url
                                       and r.request.method == "POST") as review:
                 confirm.click()
             assert review.value.ok, review.value.text()
+            assert len(reviews) == 1
             report = call("GET", f"/requirements/{requirement['id']}/acceptance-report", admin)
             assert report["status"] != "ACCEPTED"
         finally:
