@@ -1,4 +1,6 @@
 """Published Run completion and human Task delivery are distinct."""
+import pytest
+
 from tests.api_support import ADMIN, bind_agent_to_task_project, client, setup_project_task
 from tests.technical_acceptance_support import scope_technical_task, technical_approve, technical_proof
 
@@ -44,6 +46,12 @@ def test_published_manual_terminal_delivery_requires_evidence_and_finalizes_once
     assert call("GET", task_path)["status"] == "IN_PROGRESS"
     call("POST", path + "/finalize-delivery", reviewer_h, {}, 409)
 
+    preflight = path + "/delivery-preflight"
+    assert call("GET", preflight, reviewer_h)["reason"] == "LATEST_COMPLETED_RUN_REQUIRED"
+    call("GET", preflight, agent_h, status=403)
+    outsider = call("POST", "/api/v1/members", body={"name": "Not a member of this project"})
+    call("GET", preflight, {"Authorization": "Bearer " + outsider["token"]}, status=403)
+
     step = call("GET", path + "/execution-center")["workflow_run"]["current_step_instance_id"]
     manual = call("POST", path + f"/steps/{step}/human-execution", reviewer_h, {
         "actor_member_id": reviewer["id"], "idempotency_key": step,
@@ -59,6 +67,20 @@ def test_published_manual_terminal_delivery_requires_evidence_and_finalizes_once
     call("POST", path + "/finalize-delivery", worker, {}, 403)
     call("POST", path + "/finalize-delivery", reviewer_h, {}, 409)
 
+    before = call("GET", base + "/audit")["items"]
+    missing = call("GET", preflight, reviewer_h)
+    assert missing == call("GET", preflight, reviewer_h)
+    assert call("GET", base + "/audit")["items"] == before
+    assert missing["execution"] == {"run_id": run["id"], "status": "COMPLETED", "is_current": True}
+    assert missing["task"] == {"id": tid, "status": "IN_PROGRESS"}
+    assert missing["requirement"] == {"id": requirement["id"], "current_status": "OPEN"}
+    assert (missing["reviewer_authorized"], missing["assessment"], missing["reason"]) == (
+        True, "BLOCKED", "MISSING_TASK_ARTIFACT")
+    masked = call("GET", preflight, worker)
+    assert (masked["reviewer_authorized"], masked["assessment"], masked["reason"]) == (
+        False, "NOT_EVALUATED", "REVIEWER_REQUIRED")
+    assert "artifact" not in masked and "gate_key" not in masked
+
     scope = scope_technical_task(tid)
     evidence = call("POST", task_path + "/artifacts", agent_h, {
         "artifact_type": "test_report", "uri": "https://example.invalid/published-delivery-report",
@@ -67,7 +89,22 @@ def test_published_manual_terminal_delivery_requires_evidence_and_finalizes_once
     })
     assert call("GET", "/api/v1/agents/me/grants", agent_h)["items"]
     call("POST", path + "/finalize-delivery", reviewer_h, {}, 409)
+    assert call("GET", preflight, reviewer_h)["reason"] == "ARTIFACT_REVIEW_REQUIRED"
     technical_approve(evidence['artifact_version_id'], scope, headers=reviewer_h)
+    clear = call("GET", preflight, reviewer_h)
+    assert clear["assessment"] == "NO_KNOWN_BLOCKER"
+    assert clear["artifact"]["version_id"] == evidence["artifact_version_id"]
+    assert clear["artifact"]["association"] == "TASK_VERSION_IN_RUN_WINDOW"
+    # A previously clear snapshot cannot authorize a later POST.
+    gate_path = base + "/gates/LOCAL_RELEASE_REVIEW"
+    call("PUT", gate_path, body={"enabled": True, "required_roles": ["manager"], "applies_to": "DONE"})
+    denied = call("POST", path + "/finalize-delivery", reviewer_h, {}, 403)
+    assert "LOCAL_RELEASE_REVIEW" in denied["detail"]
+    gated = call("GET", preflight, reviewer_h)
+    assert (gated["reviewer_authorized"], gated["assessment"], gated["reason"]) == (True, "BLOCKED", "PROJECT_GATE_ROLE")
+    assert gated["gate_key"] == "LOCAL_RELEASE_REVIEW"
+    assert call("GET", task_path)["status"] == "IN_PROGRESS"
+    call("PUT", gate_path, body={"enabled": False, "applies_to": "DONE"})
     # Changing the Task via a project-default transition must not create a second Run.
     call("POST", task_path + "/workflow-transition", ADMIN, {"target_stage": "REVIEW"}, 409)
     assert call("GET", task_path)["status"] == "IN_PROGRESS"
@@ -76,6 +113,8 @@ def test_published_manual_terminal_delivery_requires_evidence_and_finalizes_once
     assert not closed["idempotent_replay"]
     repeated = call("POST", path + "/finalize-delivery", reviewer_h, {"comment": "Retry"})
     assert repeated["event_id"] == closed["event_id"] and repeated["idempotent_replay"]
+    assert call("GET", preflight, reviewer_h)["reason"] == "ALREADY_DELIVERED"
+    assert call("GET", preflight, reviewer_h)["requirement"]["current_status"] == "OPEN"
     assert call("GET", path + "/execution-center", reviewer_h)["delivery"]["status"] == "DONE"
     assert len([r for r in call("GET", base + "/workflow-runs")["items"] if r["task_id"] == tid]) == 1
     call("GET", task_path + "/agent-grants", worker, status=409)
@@ -93,9 +132,11 @@ def test_published_manual_terminal_delivery_requires_evidence_and_finalizes_once
     accepted = call("POST", req_path + "/acceptance", reviewer_h,
                     {"decision": "APPROVE", "verified_criteria": [0]})
     assert accepted["status"] == "ACCEPTED"
+    assert call("GET", preflight, reviewer_h)["requirement"]["current_status"] == "ACCEPTED"
 
 
-def test_corrective_restart_keeps_approved_history_but_requires_a_new_run_bound_artifact():
+@pytest.mark.parametrize("check_sibling_gate", [False, True])
+def test_corrective_restart_keeps_approved_history_but_requires_a_new_run_bound_artifact(check_sibling_gate):
     def call(method, path, body=None, status=200):
         response = client.request(method, "/api/v1" + path, headers=ADMIN, json=body)
         assert response.status_code == status, (path, response.text)
@@ -155,7 +196,11 @@ def test_corrective_restart_keeps_approved_history_but_requires_a_new_run_bound_
     assert held["id"] == first and held["review_status"] == "APPROVED"
     assert held["technical_acceptance"]["run_id"] == old_run
     assert held["technical_acceptance_blockers"] == ["TECHNICAL_EVIDENCE_STALE"]
+    history = call("GET", original_path + "/delivery-preflight")
+    assert not history["execution"]["is_current"] and history["reason"] == "HISTORICAL_RUN"
+    assert "artifact" not in history
     corrected_path = complete_run(new_run)
+    assert call("GET", corrected_path + "/delivery-preflight")["reason"] == "ARTIFACT_BEFORE_RUN"
     call("POST", corrected_path + "/finalize-delivery", {"comment": "Cannot reuse historical A2"}, 409)
     late = submit("late-evidence", old_proof, expected=409)
     assert late["detail"]["code"] == "TECHNICAL_RUN_CHANGED"
@@ -166,9 +211,25 @@ def test_corrective_restart_keeps_approved_history_but_requires_a_new_run_bound_
     new_artifact = submit("A3-after-correction", new_proof)
     confirmed = technical_approve(new_artifact, current_scope)
     assert confirmed["technical_acceptance"]["run_id"] == new_run
+    # The configurable sibling rule applies to other tasks of the same requirement,
+    # not every explicit dependency. Turning it off restores the existing policy.
+    if check_sibling_gate:
+        gate_path = base + "/gates/ALL_SIBLINGS"
+        call("PUT", gate_path, {"enabled": True, "required_all_tasks_done": True})
+        assert call("GET", corrected_path + "/delivery-preflight")["assessment"] == "NO_KNOWN_BLOCKER"
+        sibling = call("POST", "/tasks", {"requirement_id": requirement["id"], "title": "Independent sibling"})
+        blocked = call("GET", corrected_path + "/delivery-preflight")
+        assert blocked["reason"] == "OTHER_REQUIREMENT_TASKS_PENDING" and blocked["gate_key"] == "ALL_SIBLINGS"
+        rejected = call("POST", corrected_path + "/finalize-delivery", {}, 409)["detail"]
+        assert sibling["id"] in rejected["pending_task_ids"]
+        call("PUT", gate_path, {"enabled": False})
     assert call("POST", corrected_path + "/finalize-delivery", {"comment": "A3 evidence matched"})["status"] == "DONE"
     versions = call("GET", task_path + "/artifact-versions")["items"]
     assert [(v["id"], v["review_status"]) for v in versions] == [(new_artifact, "APPROVED"), (first, "APPROVED")]
     report = call("GET", f"/requirements/{requirement['id']}/acceptance-report")
-    assert report["status"] == "OPEN" and report["ready_for_acceptance"] is True
-    assert report["tasks"][0]["latest_artifact_version"]["id"] == new_artifact
+    assert report["status"] == "OPEN"
+    if check_sibling_gate:
+        assert not report["ready_for_acceptance"] and sibling["id"] in report["missing_delivery_evidence_task_ids"]
+    else:
+        assert report["ready_for_acceptance"] is True
+    assert next(item for item in report["tasks"] if item["id"] == tid)["latest_artifact_version"]["id"] == new_artifact
