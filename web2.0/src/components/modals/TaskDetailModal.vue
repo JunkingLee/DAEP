@@ -7,7 +7,7 @@ import {
   collaborationRestriction,
   isTerminalTaskStatus,
   projectCollaborationNotice,
-  taskGrantTimelineLabel,
+  taskTimelineLabel,
   terminalCollaborationNotice,
   terminalGrantNotice,
   type CollaborationAction,
@@ -299,7 +299,7 @@ function timelineSummary(item: Record<string, unknown>): string {
   }
   if (item.event_type === 'artifact.submitted') return '提交交付版本';
   const code = typeof item.event_type === 'string' ? item.event_type : '';
-  return taskGrantTimelineLabel(code) ?? (code ? `任务事件 · ${code}` : '任务事件');
+  return taskTimelineLabel(code) ?? (code ? `任务事件 · ${code}` : '任务事件');
 }
 
 function timelineNote(item: Record<string, unknown>): string {

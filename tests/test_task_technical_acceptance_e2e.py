@@ -76,6 +76,11 @@ def test_task_scope_and_technical_artifact_review_without_requirement_signoff(da
             })["artifact_version_id"]
             drawer.get_by_role("button", name="关闭窗口").click()
             page.get_by_role("heading", name=title, exact=True).click()
+            audit = call("GET", task_url + "/work-timeline", admin)["items"]
+            assert any(row.get("event_type") == "task.technical_acceptance.scoped" for row in audit)
+            event = drawer.locator('[data-event-code="task.technical_acceptance.scoped"]')
+            expect(event).to_have_text("设置任务技术验收范围")
+            expect(event).to_have_attribute("title", "task.technical_acceptance.scoped")
             drawer.get_by_role("button", name="交付物与质量", exact=False).click()
             page.set_viewport_size({"width": 390, "height": 844})
             page.context.grant_permissions(["clipboard-read", "clipboard-write"])
