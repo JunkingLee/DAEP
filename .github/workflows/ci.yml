@@ -1,9 +1,9 @@
 name: DAEP CI
-# Keep release-candidate validation intact and run CI on the active 1.1 development line.
+# Validate release candidates and both active development lines on the merged SHA.
 
 on:
   push:
-    branches: ["main", "release/**", "develop/1.1.0"]
+    branches: ["main", "release/**", "develop/1.1.0", "develop/1.2.0"]
   pull_request:
 
 permissions:

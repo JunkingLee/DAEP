@@ -1,6 +1,8 @@
 """Published Run completion and human Task delivery are distinct."""
 import pytest
 
+from app.core.database.connection import conn
+
 from tests.api_support import ADMIN, bind_agent_to_task_project, client, setup_project_task
 from tests.technical_acceptance_support import scope_technical_task, technical_approve, technical_proof
 
@@ -68,7 +70,9 @@ def test_published_manual_terminal_delivery_requires_evidence_and_finalizes_once
     call("POST", path + "/finalize-delivery", reviewer_h, {}, 409)
 
     before = call("GET", base + "/audit")["items"]
-    missing = call("GET", preflight, reviewer_h)
+    first_read = client.get(preflight, headers=reviewer_h)
+    assert first_read.status_code == 200 and first_read.headers["cache-control"] == "private, no-store"
+    missing = first_read.json()
     assert missing == call("GET", preflight, reviewer_h)
     assert call("GET", base + "/audit")["items"] == before
     assert missing["execution"] == {"run_id": run["id"], "status": "COMPLETED", "is_current": True}
@@ -89,6 +93,10 @@ def test_published_manual_terminal_delivery_requires_evidence_and_finalizes_once
     })
     assert call("GET", "/api/v1/agents/me/grants", agent_h)["items"]
     call("POST", path + "/finalize-delivery", reviewer_h, {}, 409)
+    # The same human gains the existing Agent-owner review source only after
+    # an artifact is attributable to their Agent. The Agent token still cannot review.
+    positive_owner = call("GET", preflight, worker)
+    assert positive_owner["reviewer_authorized"] and positive_owner["reason"] == "ARTIFACT_REVIEW_REQUIRED"
     assert call("GET", preflight, reviewer_h)["reason"] == "ARTIFACT_REVIEW_REQUIRED"
     technical_approve(evidence['artifact_version_id'], scope, headers=reviewer_h)
     clear = call("GET", preflight, reviewer_h)
@@ -135,8 +143,8 @@ def test_published_manual_terminal_delivery_requires_evidence_and_finalizes_once
     assert call("GET", preflight, reviewer_h)["requirement"]["current_status"] == "ACCEPTED"
 
 
-@pytest.mark.parametrize("check_sibling_gate", [False, True])
-def test_corrective_restart_keeps_approved_history_but_requires_a_new_run_bound_artifact(check_sibling_gate):
+@pytest.mark.parametrize("extra_gate", [None, "sibling", "work_package"])
+def test_corrective_restart_keeps_approved_history_but_requires_a_new_run_bound_artifact(extra_gate):
     def call(method, path, body=None, status=200):
         response = client.request(method, "/api/v1" + path, headers=ADMIN, json=body)
         assert response.status_code == status, (path, response.text)
@@ -213,7 +221,7 @@ def test_corrective_restart_keeps_approved_history_but_requires_a_new_run_bound_
     assert confirmed["technical_acceptance"]["run_id"] == new_run
     # The configurable sibling rule applies to other tasks of the same requirement,
     # not every explicit dependency. Turning it off restores the existing policy.
-    if check_sibling_gate:
+    if extra_gate == "sibling":
         gate_path = base + "/gates/ALL_SIBLINGS"
         call("PUT", gate_path, {"enabled": True, "required_all_tasks_done": True})
         assert call("GET", corrected_path + "/delivery-preflight")["assessment"] == "NO_KNOWN_BLOCKER"
@@ -221,15 +229,55 @@ def test_corrective_restart_keeps_approved_history_but_requires_a_new_run_bound_
         blocked = call("GET", corrected_path + "/delivery-preflight")
         assert blocked["reason"] == "OTHER_REQUIREMENT_TASKS_PENDING" and blocked["gate_key"] == "ALL_SIBLINGS"
         rejected = call("POST", corrected_path + "/finalize-delivery", {}, 409)["detail"]
+        assert blocked["related"] == {"kind": "REQUIREMENT_TASK", "task_id": sibling["id"]}
         assert sibling["id"] in rejected["pending_task_ids"]
         call("PUT", gate_path, {"enabled": False})
+    if extra_gate == "work_package":
+        # The custom all-siblings gate is absent. This must be the distinct child-WP condition.
+        teammate = call("POST", "/members", {"name": "Preflight supporting work"})
+        call("POST", base + "/members", {"member_id": teammate["id"], "role": "member"})
+        member_h = {"Authorization": "Bearer " + teammate["token"]}
+        registered = client.post("/api/v1" + base + "/agents/register", headers=member_h, json={
+            "agent_name": "preflight-worker", "capabilities": [], "protocols": ["mcp"], "status": "AVAILABLE"})
+        assert registered.status_code == 200, registered.text
+        package = call("POST", task_path + "/work-packages", {
+            "title": "Supporting evidence", "assignee_member_id": teammate["id"], "agent_name": "preflight-worker"})
+        child = package["task_id"]
+        child_path = f"/tasks/{child}"
+        scope_technical_task(child, ids=[], reason="Supporting work only; parent owns technical acceptance")
+
+        def check_package_block(done, has_artifact):
+            result = call("GET", corrected_path + "/delivery-preflight")
+            assert result["reason"] == "ACTIVE_WORK_PACKAGES_UNDELIVERED"
+            assert result["related"] == {"kind": "WORK_PACKAGE", "work_package_id": package["id"], "task_id": child,
+                                         "task_done": done, "has_artifact": has_artifact}
+            denied = call("POST", corrected_path + "/finalize-delivery", {}, 409)
+            assert denied["detail"] == "Active work packages must be completed and carry delivery evidence"
+
+        check_package_block(False, False)
+        # A DONE child without artifacts may exist in imported history. Only this
+        # isolated fixture seeds it; the assertions use the real GET and POST.
+        with conn() as c:
+            c.execute("UPDATE tasks SET status='DONE' WHERE id=?", (child,))
+        check_package_block(True, False)
+        with conn() as c:
+            c.execute("UPDATE tasks SET status='READY' WHERE id=?", (child,))
+        call("POST", child_path + "/artifacts", {"artifact_type": "test_report",
+             "uri": "https://example.invalid/support-report", "metadata": {"test_summary": {"total": 1, "passed": 1}}})
+        check_package_block(False, True)
+        with conn() as c:
+            c.execute("UPDATE tasks SET status='DONE' WHERE id=?", (child,))
+        assert call("GET", corrected_path + "/delivery-preflight")["assessment"] == "NO_KNOWN_BLOCKER"
     assert call("POST", corrected_path + "/finalize-delivery", {"comment": "A3 evidence matched"})["status"] == "DONE"
     versions = call("GET", task_path + "/artifact-versions")["items"]
     assert [(v["id"], v["review_status"]) for v in versions] == [(new_artifact, "APPROVED"), (first, "APPROVED")]
     report = call("GET", f"/requirements/{requirement['id']}/acceptance-report")
     assert report["status"] == "OPEN"
-    if check_sibling_gate:
+    if extra_gate == "sibling":
         assert not report["ready_for_acceptance"] and sibling["id"] in report["missing_delivery_evidence_task_ids"]
+    elif extra_gate == "work_package":
+        # Child has an artifact, but its version has not been independently approved for QA.
+        assert not report["ready_for_acceptance"] and child in report["missing_artifact_version_task_ids"]
     else:
         assert report["ready_for_acceptance"] is True
     assert next(item for item in report["tasks"] if item["id"] == tid)["latest_artifact_version"]["id"] == new_artifact

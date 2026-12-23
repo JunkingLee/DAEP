@@ -13,10 +13,11 @@ from app.workflow.stores.runs import workflow_snapshot_digest
 
 
 class DeliveryBlock(HTTPException):
-    def __init__(self, code, detail, *, status_code=409, gate_key=None):
+    def __init__(self, code, detail, *, status_code=409, gate_key=None, related=None):
         super().__init__(status_code=status_code, detail=detail)
         self.code = code
         self.gate_key = gate_key
+        self.related = related
 
 
 def checked(code, check, *args):
@@ -138,11 +139,24 @@ def check_evidence(c, quality, pid, tid, run, member):
             code = "PROJECT_GATE_ROLE" if exc.status_code == 403 else "PROJECT_GATE"
             if isinstance(exc.detail, dict) and exc.detail.get("pending_task_ids"):
                 code = "OTHER_REQUIREMENT_TASKS_PENDING"
-            raise DeliveryBlock(code, exc.detail, status_code=exc.status_code, gate_key=gate["gate_key"]) from exc
-    if c.execute("""SELECT 1 FROM task_work_packages w JOIN tasks t ON t.id=w.child_task_id
+            related = ({"kind": "REQUIREMENT_TASK", "task_id": exc.detail["pending_task_ids"][0]}
+                       if code == "OTHER_REQUIREMENT_TASKS_PENDING" else None)
+            raise DeliveryBlock(code, exc.detail, status_code=exc.status_code,
+                                gate_key=gate["gate_key"], related=related) from exc
+    unfinished = c.execute("""SELECT w.id,t.id AS child_id,t.status,w.project_id,w.tenant_id,
+            r.project_id AS child_project_id, EXISTS (SELECT 1 FROM artifacts a WHERE a.task_id=t.id) AS has_artifact
+        FROM task_work_packages w JOIN tasks t ON t.id=w.child_task_id
+        LEFT JOIN requirements r ON r.id=t.requirement_id
         WHERE w.parent_task_id=? AND w.status='ACTIVE' AND
           (t.status<>'DONE' OR NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.task_id=t.id))
-        LIMIT 1""", (tid,)).fetchone():
+        ORDER BY w.id LIMIT 1""", (tid,)).fetchone()
+    if unfinished:
+        # Preserve the original blocker even for inconsistent historical links.
+        # Never expose a cross-project identity from such a link in the read model.
+        related = None
+        if unfinished["project_id"] == unfinished["child_project_id"] == pid and unfinished["tenant_id"] == run["tenant_id"]:
+            related = {"kind": "WORK_PACKAGE", "work_package_id": unfinished["id"], "task_id": unfinished["child_id"],
+                       "task_done": unfinished["status"] == "DONE", "has_artifact": unfinished["has_artifact"]}
         raise DeliveryBlock("ACTIVE_WORK_PACKAGES_UNDELIVERED",
-                            "Active work packages must be completed and carry delivery evidence")
+                            "Active work packages must be completed and carry delivery evidence", related=related)
     return evidence

@@ -1,7 +1,7 @@
 """Explicit human Task delivery after a published Workflow Run completes."""
 from app.core.technical_acceptance import lock_technical_requirement
 
-from fastapi import Header, HTTPException
+from fastapi import Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from app.workflow.api.delivery_checks import DeliveryBlock, check_evidence, check_run, latest_run_id, prior_delivery
@@ -32,7 +32,8 @@ def register_workflow_delivery_route(app, services, task_review_authorization, n
         )}
 
     @app.get("/api/v1/projects/{pid}/workflow-runs/{run_id}/delivery-preflight")
-    def delivery_preflight(pid: str, run_id: str, authorization: str = Header(None)):
+    def delivery_preflight(pid: str, run_id: str, response: Response, authorization: str = Header(None)):
+        response.headers["Cache-Control"] = "private, no-store"
         member = actor(authorization)
         if member.get("actor_type") != "MEMBER":
             raise HTTPException(403, "Member authentication required")
@@ -85,6 +86,8 @@ def register_workflow_delivery_route(app, services, task_review_authorization, n
                     result.update(assessment="BLOCKED", reason=exc.code)
                     if exc.gate_key:
                         result["gate_key"] = exc.gate_key
+                    if exc.related:
+                        result["related"] = exc.related
             return result
 
     @app.post("/api/v1/projects/{pid}/workflow-runs/{run_id}/finalize-delivery")
