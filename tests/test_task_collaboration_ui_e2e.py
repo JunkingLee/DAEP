@@ -69,11 +69,24 @@ def test_task_collaboration_workspace_apis_are_reachable_from_web2_browser(daep_
                     payload:{summary:'Human review requested from Web2 browser'}
                 },created.token);
                 const history = await call('/api/v1/tasks/'+task.id+'/collaboration-messages?grant_id='+grant.id);
+                const timeline = await call('/api/v1/tasks/'+task.id+'/work-timeline');
                 return {session:session.id,grant:grant.id,message:message.id,proposal:proposal.id,
+                    project:project.id,
+                    audit:timeline.items.some(x=>x.kind==='event' && x.event_type==='agent.collaboration_message.created'),
                     history:history.items.some(x=>x.id===message.id)};
             }""")
             assert result["session"] and result["grant"] and result["message"] and result["proposal"]
             assert result["history"] is True
+            assert result["audit"] is True
+            page.reload(wait_until="domcontentloaded")
+            page.get_by_label("切换当前项目").select_option(result["project"])
+            page.get_by_role("button", name="项目", exact=True).click()
+            page.get_by_role("button", name="工作与看板").click()
+            page.get_by_role("heading", name="Collaboration workflow task", exact=True).click()
+            drawer = page.get_by_role("dialog", name="Collaboration workflow task")
+            event = drawer.locator('[data-event-code="agent.collaboration_message.created"]')
+            expect(event).to_have_text("发送协作消息")
+            expect(event).to_have_attribute("title", "agent.collaboration_message.created")
         finally:
             browser.close()
 

@@ -45,11 +45,14 @@ export function collaborationRestriction(error: unknown): string | undefined {
   if (error.status === 409 && detail === 'Project is not active') return projectCollaborationNotice;
 }
 
-const grantTimelineLabels = new Map([
+const taskTimelineLabels = new Map([
   ['agent.task_grant.authorized', '授权 Agent 执行'],
   ['agent.task_grant.accepted', 'Agent 已接受执行授权'],
   ['agent.task_grant.completed', 'Agent 执行授权已完成'],
   ['agent.task_grant.revoked', 'Agent 执行授权已撤销'],
   ['agent.task_grant.expired', 'Agent 执行授权已过期'],
+  ['agent.collaboration_message.created', '发送协作消息'],
+  ['task.technical_acceptance.scoped', '设置任务技术验收范围'],
+  ['task.workflow.transitioned', '任务状态已流转'],
 ]);
-export const taskGrantTimelineLabel = (eventCode: string) => grantTimelineLabels.get(eventCode);
+export const taskTimelineLabel = (eventCode: string) => taskTimelineLabels.get(eventCode);
