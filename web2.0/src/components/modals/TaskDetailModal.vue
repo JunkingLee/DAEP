@@ -12,6 +12,7 @@ import {
   terminalGrantNotice,
   type CollaborationAction,
 } from '../../taskUx';
+import { openEvidence } from '../../deliveryEvidence';
 import ModalShell from '../ModalShell.vue';
 import StatusTag from '../StatusTag.vue';
 import type { ManualArtifactRework } from '../../types';
@@ -1117,6 +1118,7 @@ function toggleDep(depId: string) {
         <span>当前项目已收口（CLOSED），可以查看任务详情；协作空间不可用。</span>
       </div>
 
+      <button v-if="task.id && task.requirement_id" class="text-sm text-light-primary underline" @click="openEvidence(String(task.id),String(task.requirement_id),$event)">查看交付依据</button>
       <!-- Status & Quick Actions Bar -->
       <div class="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant">
         <div class="flex flex-wrap items-center gap-2.5">

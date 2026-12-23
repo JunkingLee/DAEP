@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { openEvidence } from "../deliveryEvidence";
 import type { ManualArtifactRework } from '../types';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { formatTime, taskStatusMeta } from '../api';
@@ -1976,6 +1977,7 @@ async function refreshWorkspace() {
           <div class="chart">
             <div class="eyeline"><span>{{labels[selected.status]}}　 /　 {{selected.requirement_title}}</span><code>{{selected.id}}</code></div>
             <h2>{{selected.task_title}}</h2>
+            <button type="button" class="text-sm text-light-primary underline" @click="openEvidence(selected.task_id,selected.requirement_id,$event,selected.id)">查看本 Run 交付依据</button>
             <template v-if="executionCenter">
               <p class="stamp">{{ executionCenter.workflow_run.version_number ? '工作流 v'+executionCenter.workflow_run.version_number : '项目快照' }} · {{integrityLabels[executionCenter.workflow_run.snapshot_integrity] || executionCenter.workflow_run.snapshot_integrity}}</p>
               <p v-if="executionCenter.workflow_run.task_status" class="text-xs">

@@ -7,6 +7,7 @@ import AgentAndGrantModals from './components/modals/AgentAndGrantModals.vue';
 import GovernanceModals from './components/modals/GovernanceModals.vue';
 import ProjectAndWorkModals from './components/modals/ProjectAndWorkModals.vue';
 import RequirementAcceptanceModal from './components/modals/RequirementAcceptanceModal.vue';
+import DeliveryEvidenceMap from './components/DeliveryEvidenceMap.vue';
 import TaskDetailModal from './components/modals/TaskDetailModal.vue';
 import {
   appState,
@@ -95,7 +96,7 @@ watch(() => appState.activePage, () => window.scrollTo(0,0));
 const profileMenuOpen = ref(false);
 const moreOpen = ref(false);
 const shortNames: Partial<Record<NavPageId,string>> = {
-  overview:'总览', work:'看板', 'requirement-analysis':'需求', packages:'工作包',
+  overview:'总览', work:'交付', 'requirement-analysis':'需求', governance:'治理', packages:'工作包',
 };
 const refreshing = ref(false);
 watch(() => appState.authSessionSeq, () => {
@@ -191,6 +192,14 @@ const subnav = computed(() => {
   return (section.value && sections[section.value] || []).flatMap(id => pages.filter(item => item.id === id));
 });
 
+const projectMain = computed(()=>['overview','requirement-analysis','work','governance'].flatMap(id=>subnav.value.filter(x=>x.id===id)));
+const deliveryPages:NavPageId[]=['work','packages','dependencies','workflow-executions'];
+function requirementsList() {
+  appState.workViewTab='requirements';
+  handleNav('work');
+}
+const projectGroup=computed(()=>appState.activePage==='work' && appState.workViewTab==='requirements'?'requirement-analysis':
+  deliveryPages.includes(appState.activePage)?'work':appState.activePage);
 const searchPlaceholder = computed(() => {
   const map: Record<NavPageId, string> = {
     overview: '过滤最近任务…',
@@ -286,6 +295,7 @@ const { revision: frontendBuildRevision, backendRevision, asset: frontendBuildEn
             </select>
               <span class="material-symbols-outlined" aria-hidden="true">unfold_more</span>
             </label>
+            <button v-if="appState.startup.projects === 'ready'" class="text-xs" @click="handleNav('portfolio')">全部项目</button>
             <button aria-label="快速前往" class="jump" @click="openLauncher">
               <span class="material-symbols-outlined" aria-hidden="true">search</span><kbd>{{shortcutLabel}}</kbd>
             </button>
@@ -333,7 +343,12 @@ const { revision: frontendBuildRevision, backendRevision, asset: frontendBuildEn
         </div>
       </header>
       <div v-if="appState.activePage !== 'workbench'" class="subbar">
-        <nav aria-label="当前区域">
+        <nav v-if="section==='overview'" aria-label="项目资料">
+          <button v-for="item in projectMain" :key="item.id" :aria-label="item.label" :title="item.label"
+            :aria-current="projectGroup===item.id?'page':undefined"
+            @click="item.id==='work' && (appState.workViewTab='kanban');handleNav(item.id)">{{shortNames[item.id]}}</button>
+        </nav>
+        <nav v-else aria-label="当前区域">
           <button v-for="item in subnav.slice(0,4)" :key="item.id" :title="item.label" :aria-label="item.label"
             :aria-current="appState.activePage === item.id ? 'page' : undefined"
             @click="handleNav(item.id)">{{shortNames[item.id] || item.label}}</button>
@@ -352,6 +367,15 @@ const { revision: frontendBuildRevision, backendRevision, asset: frontendBuildEn
           </template>
         </nav>
         <input type="search" aria-label="全局搜索过滤" v-model="appState.searchQuery" :placeholder="searchPlaceholder" />
+      </div>
+      <div v-if="section==='overview' && appState.selectedProjectId && (projectGroup==='work'||projectGroup==='requirement-analysis')" class="subbar">
+        <nav v-if="projectGroup==='work'" aria-label="交付工具">
+          <button v-for="item in subnav.filter(x=>deliveryPages.includes(x.id))" :key="item.id" :aria-current="appState.activePage===item.id?'page':undefined" @click="handleNav(item.id)">{{item.id==='work'?'任务看板':item.label}}</button>
+        </nav>
+        <nav v-else aria-label="需求工具">
+          <button @click="handleNav('requirement-analysis')">原始需求与分析</button>
+          <button @click="requirementsList">正式需求与验收</button>
+        </nav>
       </div>
       <!-- Workspace Canvas -->
       <main class="canvas flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
@@ -399,6 +423,7 @@ const { revision: frontendBuildRevision, backendRevision, asset: frontendBuildEn
     <GovernanceModals />
     <AgentAndGrantModals />
     <AdminAndProfileModals />
+    <DeliveryEvidenceMap />
 
     <!-- Toast Banner -->
     <div

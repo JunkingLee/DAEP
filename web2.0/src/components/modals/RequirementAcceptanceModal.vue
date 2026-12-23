@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { taskStatusMeta } from '../../api';
+import { openEvidence } from '../../deliveryEvidence';
 import ModalShell from '../ModalShell.vue';
 import StatusTag from '../StatusTag.vue';
 import { api, appState, isProjectClosed, isReviewer, refreshCurrentProject, showToast } from '../../store/appStore';
@@ -53,8 +54,8 @@ const allCriteriaVerified = computed(() => {
 });
 
 watch(
-  () => appState.activeRequirementId,
-  async (rid, _previous, onCleanup) => {
+  [() => appState.activeRequirementId, () => appState.selectedProjectId, () => appState.authSessionSeq],
+  async ([rid,pid], _previous, onCleanup) => {
     report.value = null;
     checkedIndexes.value = [];
     comment.value = '';
@@ -65,7 +66,7 @@ watch(
     onCleanup(() => { cancelled = true; });
     try {
       const data = await api<AcceptanceReport>(`/api/v1/requirements/${rid}/acceptance-report`);
-      if (!cancelled) report.value = data;
+      if (!cancelled && data.requirement_id===rid && data.project_id===pid) report.value = data;
     } catch (err) {
       if (!cancelled) showToast(err instanceof Error ? err.message : '加载验收报告失败', 'error');
     } finally {
@@ -184,6 +185,7 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
                   >
                     {{ t.title }}
                   </button>
+                  <button class="block text-xs text-light-primary underline" @click="openEvidence(t.id,report.requirement_id,$event)">查看交付依据</button>
                 </td>
                 <td class="py-2 px-3">
                   <StatusTag :label="taskStatusMeta(t.status).label" :tone="taskStatusMeta(t.status).tone" />

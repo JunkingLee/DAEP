@@ -572,8 +572,8 @@ def test_project_role_change_visible_for_independent_web_approval(daep_server):
                 page.get_by_role("button", name="项目", exact=True).click()
 
             def open_approvals(page):
-                page.locator(".more-link").click()
-                page.locator(".more-list").get_by_role("button", name="治理与门禁", exact=True).click()
+
+                page.get_by_role("button", name="治理与门禁", exact=True).click()
                 return page.locator("section").filter(
                     has=page.get_by_role("heading", name="角色变更审批", exact=True))
 
@@ -741,8 +741,7 @@ def test_manager_direct_role_grant_and_member_self_request_are_separate(daep_ser
                 expect(self_dialog.get_by_role("button", name="提交本人申请")).to_be_disabled()
                 assert current_role(own_id) == "member"
 
-                manager_page.locator(".more-link").click()
-                manager_page.locator(".more-list").get_by_role("button", name="治理与门禁", exact=True).click()
+                manager_page.get_by_role("button", name="治理与门禁", exact=True).click()
                 pending = manager_page.locator("section").filter(
                     has=manager_page.get_by_role("heading", name="角色变更审批", exact=True))
                 expect(pending.get_by_text(request_reason, exact=True)).to_be_visible()
