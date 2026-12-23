@@ -220,6 +220,12 @@ def test_published_workflow_in_execution_center(daep_server):
             closed_requests = []
             page.on("request", lambda r: closed_requests.append(r.url) if r.url.startswith(task_url + "/collaboration-") else None)
             finished = open_board_task(page)
+            audit = page.request.get(task_url + "/work-timeline", headers=headers)
+            assert audit.ok, audit.text()
+            assert any(row.get("event_type") == "task.workflow.transitioned" for row in audit.json()["items"])
+            event = finished.locator('[data-event-code="task.workflow.transitioned"]')
+            expect(event).to_have_text("任务状态已流转")
+            expect(event).to_have_attribute("title", "task.workflow.transitioned")
             expect(finished.get_by_text("任务已结束，不能再签发 Agent 执行授权。", exact=True)).to_be_visible()
             expect(finished.get_by_role("button", name="授权 Agent 执行", exact=True)).to_have_count(0)
             finished.get_by_role("button", name="任务协作空间").click()
