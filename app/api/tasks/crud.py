@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import uuid
 from fastapi import Header, HTTPException
+from app.api.tasks.kanban_attention import kanban_attention
 from app.core.schemas import RequirementIn, TaskIn, TaskDependenciesIn
 from app.core.technical_acceptance import (
     ScopeIn, configure_technical_scope, lock_technical_requirement,
@@ -51,7 +52,12 @@ def register_task_crud_routes(
                     assignees_by_task.setdefault(assignee['task_id'],[]).append(
                         {'id':assignee['id'],'name':assignee['name']}
                     )
+            advice = kanban_attention(c,pid) if task_ids and a.get('actor_type') == 'MEMBER' else {}
             for item in result:
+                if a.get('actor_type') == 'MEMBER':
+                    snapshot = advice.get(item['id'])
+                    item['kanban_attention'] = snapshot[1] if snapshot and snapshot[0] == item['status'] else {
+                        "reason":None,"waiting_since":None,"completed_at":None}
                 item['assignees']=assignees_by_task.get(item['id'],[])
                 item['dependencies']=[x['depends_on_task_id'] for x in c.execute('SELECT depends_on_task_id FROM dependencies WHERE task_id=?',(item['id'],))]
             return result

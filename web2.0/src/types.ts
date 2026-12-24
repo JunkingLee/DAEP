@@ -101,6 +101,7 @@ export interface TaskItem {
   updated_at: string;
   assignees?: Array<{ id: string; name: string }>;
   dependencies?: string[];
+  kanban_attention?: {reason:string|null;waiting_since:string|null;completed_at:string|null};
 }
 
 export type WorkflowNodeType = 'MANUAL' | 'AGENT' | 'SCRIPT' | 'CONDITION' | 'SUBWORKFLOW' | 'SYSTEM';

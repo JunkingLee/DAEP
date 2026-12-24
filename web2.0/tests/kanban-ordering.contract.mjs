@@ -1,0 +1,21 @@
+// Run in web2.0: node --experimental-strip-types tests/kanban-ordering.contract.mjs
+import assert from 'node:assert/strict';
+import {attention,orderKanban} from '../src/kanbanOrdering.ts';
+const t=(id,status='READY',extra={})=>({id,status,title:id,created_at:'2026-12-01T00:00:00Z',assignees:[{id:'m',name:'M'}],...extra});
+const base=[t('B'),t('A'),t('dep','DONE'),t('D','READY',{dependencies:['B']}),t('U','READY',{dependencies:['unknown']}),t('S','READY',{kanban_attention:{reason:'SYSTEM_READY',waiting_since:null}}),t('G','READY',{kanban_attention:{reason:'GATE_WAITING',waiting_since:'2026-12-05T00:00:00Z'}}),t('H','READY',{kanban_attention:{reason:'GATE_WAITING',waiting_since:'2026-12-04T00:00:00Z'}})];
+const idx=new Map(base.map(t=>[t.id,t])); const lane=base.filter(t=>t.status==='READY');
+assert.deepEqual(orderKanban(lane,idx,'recommended').map(t=>t.id),['H','G','S','D','A','B','U']);
+assert.deepEqual(orderKanban(lane,idx,'created').map(t=>t.id),['A','B','D','G','H','S','U']);
+assert.equal(attention(base[4],idx).label,'依赖状态未核实');
+assert.equal(attention(t('empty','READY',{assignees:[]}),idx).label,'未配置任务成员');
+assert.equal(attention(t('B','BLOCKED'),idx).rank,0);
+assert.equal(attention(t('X','READY',{dependencies:['dep']}),idx).label,'');
+assert.deepEqual(lane.map(t=>t.id),['B','A','D','U','S','G','H']);
+const done=[t('a','DONE'),t('b','DONE',{kanban_attention:{completed_at:'2026-12-06T00:00:00Z'}})];
+assert.deepEqual(orderKanban(done,idx,'recommended').map(t=>t.id),['b','a']);
+const age=[t('new','READY',{created_at:'2026-12-08T00:00:00Z'}),t('old','READY',{created_at:'2026-12-02T00:00:00Z'}),t('missing','READY',{created_at:'invalid'})];
+assert.deepEqual(orderKanban(age,idx,'recommended').map(t=>t.id),['old','new','missing']);
+assert.deepEqual(orderKanban(age,idx,'created').map(t=>t.id),['new','old','missing']);
+const archived=age.map(x=>({...x,status:'ARCHIVED'}));
+assert.deepEqual(orderKanban(archived,idx,'recommended').map(t=>t.id),['new','old','missing']);
+console.log('Kanban stable within-lane sorting, explicit waits, unknown dependency and completion PASS');

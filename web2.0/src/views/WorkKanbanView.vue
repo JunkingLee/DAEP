@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
+import { attention, orderKanban, type KanbanMode } from '../kanbanOrdering';
 import { formatTime, taskStatusMeta, workflowNodeTypeMeta } from '../api';
 import StatusTag from '../components/StatusTag.vue';
 import {
@@ -51,15 +52,17 @@ const lanes = computed<KanbanLane[]>(() => {
 
 const queryText = computed(() => appState.searchQuery.trim().toLowerCase());
 
+const sortMode=ref<KanbanMode>('recommended');
+const taskIndex=computed(()=>new Map(appState.tasks.map(t=>[t.id,t])));
 function laneTasks(status: string) {
-  return appState.tasks.filter((t) => {
+  return orderKanban(appState.tasks.filter((t) => {
     if (t.status !== status) return false;
     if (!queryText.value) return true;
     return (
       t.title.toLowerCase().includes(queryText.value) ||
       t.id.toLowerCase().includes(queryText.value)
     );
-  });
+  }),taskIndex.value,sortMode.value);
 }
 
 const filteredRequirements = computed(() => {
@@ -132,6 +135,12 @@ const filteredRequirements = computed(() => {
           需求列表与验收 ({{ filteredRequirements.length }})
         </button>
       </div>
+      <label v-if="activeTab === 'kanban'" class="flex flex-wrap items-center gap-2 text-xs text-light-on-surface-variant">
+        列内排序 <select v-model="sortMode" aria-label="列内排序" class="rounded border border-light-outline-variant bg-light-surface-container-lowest p-2">
+          <option value="recommended">需关注优先</option><option value="created">创建时间（新→旧）</option>
+        </select>
+        <span>按当前已知事实；同级未完成任务无可靠等待时间时，创建较早优先；终态最近在前</span>
+      </label>
     </div>
 
     <!-- Dynamic Kanban Board -->
@@ -182,6 +191,7 @@ const filteredRequirements = computed(() => {
             <div class="flex items-start justify-between gap-2">
               <h3 class="text-[13px] font-semibold text-light-on-surface leading-snug">{{ task.title }}</h3>
             </div>
+            <p v-if="sortMode==='recommended' && attention(task,taskIndex).label" data-testid="kanban-attention" class="text-[11px] font-medium text-light-on-surface-variant">{{ attention(task,taskIndex).label }}</p>
             <div class="text-[11px] font-mono text-light-on-surface-variant flex items-center justify-between">
               <span>{{ task.id }}</span>
               <span class="tabular-nums">{{ task.progress }}%</span>
