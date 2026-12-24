@@ -4,6 +4,7 @@ import json
 import re
 import uuid
 from app.workflow.runtime.versions import publish_version
+from app.workflow.engine.governance import SYSTEM_GOVERNANCE_GATES, project_gate_roles_valid, validated_project_gate_roles
 from fastapi import Header, HTTPException
 from app.core.schemas import WorkflowConfigIn, WorkflowTemplateCreateIn, WorkflowTemplateUpdateIn, GateConfigIn
 
@@ -282,8 +283,13 @@ def register_workflow_configuration_routes(app, conn, actor, require_member_acto
             require_project_access(c,pid,a)
             rows=c.execute("SELECT gate_key,config,updated_by,updated_at FROM project_gates WHERE project_id=? AND gate_key<>'ARTIFACT_QUALITY' ORDER BY gate_key",(pid,)).fetchall()
             items={r['gate_key']:{'config':json.loads(r['config']),'updated_by':r['updated_by'],'updated_at':r['updated_at']} for r in rows}
-            items.setdefault('REVIEW_REQUIRED',{'config':{'enabled':True,'required_roles':['reviewer'],'required_evidence':True,'required_all_tasks_done':False},'system_locked':True})
-            items.setdefault('DELIVERY_EVIDENCE',{'config':{'enabled':True,'required_roles':['owner','manager','reviewer'],'required_evidence':True,'required_all_tasks_done':True},'system_locked':True})
+            for item in items.values():
+                item['configuration_requires_review'] = not project_gate_roles_valid(item['config'])
+            # These keys always use immutable system policy, even if imported
+            # history contains a stale row. Never display that row as editable.
+            for key, config in SYSTEM_GOVERNANCE_GATES.items():
+                items[key] = {'config': config, 'system_locked': True, 'configuration_requires_review': False,
+                              'stored_legacy_config_ignored': key in items and items[key]['config'] != config}
             return {'project_id':pid,'gates':items}
 
     @app.put('/api/v1/projects/{pid}/gates/{gate_key}')
@@ -295,7 +301,32 @@ def register_workflow_configuration_routes(app, conn, actor, require_member_acto
         with conn() as c:
             require_project_access(c,pid,a,write=True)
             if not (is_admin(a) or project_role(c,pid,a) in ('owner','manager')): raise HTTPException(403,'Project manager or platform administrator required')
-            cfg=b.model_dump(); cfg['applies_to']=cfg.get('applies_to') or 'DONE'; stamp=now(); tenant=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()['tenant_id']
+            cfg=b.model_dump(); cfg['applies_to']=cfg.get('applies_to') or 'DONE'
+            repair_requested=cfg.pop('repair_legacy_roles')
+            expected_legacy=cfg.pop('expected_legacy_config')
+            validated_project_gate_roles(cfg, gate_key, configuring=True)
+            previous=c.execute('SELECT config FROM project_gates WHERE project_id=? AND gate_key=? FOR UPDATE',
+                               (pid,gate_key)).fetchone()
+            old=json.loads(previous['config']) if previous else None
+            legacy_repair=old is not None and not project_gate_roles_valid(old)
+            if legacy_repair or repair_requested:
+                # Explicit compare-and-swap of the original invalid configuration
+                # under the row lock. A stale repair cannot overwrite a valid
+                # gate or new conditions saved by someone else.
+                conditions={'enabled':True,'applies_to':'DONE','required_evidence':False,'required_all_tasks_done':False}
+                if (not legacy_repair or not repair_requested or expected_legacy != old
+                        or not cfg['required_roles']
+                        or any(cfg[key]!=old.get(key,default) for key,default in conditions.items())):
+                    raise HTTPException(409,detail={
+                        'code':'LEGACY_GATE_REPAIR_REQUIRED',
+                        'message':'Repair legacy gate roles without changing other gate conditions; refresh the configuration',
+                        'gate_key':gate_key,
+                    })
+                # No normalization or loss of historical non-role metadata.
+                cfg={**old,'required_roles':cfg['required_roles']}
+            stamp=now(); tenant=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()['tenant_id']
             c.execute('INSERT INTO project_gates(project_id,gate_key,tenant_id,config,updated_by,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(project_id,gate_key) DO UPDATE SET config=excluded.config,updated_by=excluded.updated_by,updated_at=excluded.updated_at',(pid,gate_key,tenant,json.dumps(cfg),a['id'],stamp))
-            event(c,'project.gate.updated',a['id'],None,{'project_id':pid,'gate_key':gate_key,'config':cfg},tenant_override=tenant)
+            payload={'project_id':pid,'gate_key':gate_key,'config':cfg}
+            if legacy_repair: payload.update(legacy_config_repaired=True,legacy_required_roles_before=old.get('required_roles'))
+            event(c,'project.gate.updated',a['id'],None,payload,tenant_override=tenant)
             return {'project_id':pid,'gate_key':gate_key,'config':cfg,'updated_at':stamp}

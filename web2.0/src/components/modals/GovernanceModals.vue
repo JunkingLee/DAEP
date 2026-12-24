@@ -1573,7 +1573,7 @@ async function removeProjectMember(mid: string) {
   <ModalShell
     :open="appState.modals.projectMembers"
     title="项目成员与权限治理"
-    subtitle="管理当前项目的成员加入、职能标签及角色变更审批申请"
+    subtitle="管理当前项目成员及角色；工作职责仅身份说明，不改变任务分派或审核权限"
     max-width-class="max-w-3xl"
     @close="appState.modals.projectMembers = false"
   >

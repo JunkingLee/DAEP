@@ -109,6 +109,65 @@ def test_published_manual_terminal_delivery_requires_evidence_and_finalizes_once
     assert clear["assessment"] == "NO_KNOWN_BLOCKER"
     assert clear["artifact"]["version_id"] == evidence["artifact_version_id"]
     assert clear["artifact"]["association"] == "TASK_VERSION_IN_RUN_WINDOW"
+    # An imported duty/mixed gate must not disappear or be auto-converted.
+    # Seed only obsolete historical config in isolated PostgreSQL; all repair
+    # and delivery operations are real API routes.
+    import json
+    legacy_key = "LEGACY_DUTY_GATE"
+    legacy_path = base + "/gates/" + legacy_key
+    legacy = {"enabled": True, "required_roles": ["reviewer","tester"],
+              "required_evidence": True, "required_all_tasks_done": False, "applies_to": "DONE"}
+    with conn() as c:
+        tenant = c.execute("SELECT tenant_id FROM projects WHERE id=?", (pid,)).fetchone()["tenant_id"]
+        c.execute("""INSERT INTO project_gates(project_id,gate_key,tenant_id,config,updated_by,updated_at)
+                     VALUES(?,?,?,?,?,?)""", (pid,legacy_key,tenant,json.dumps(legacy),"member-admin","2026-01-01T00:00:00+00:00"))
+    audit_before = call("GET", base + "/audit")["items"]
+    for headers in (ADMIN, reviewer_h):
+        old_gate = call("GET", preflight, headers)
+        assert (old_gate["assessment"], old_gate["reason"],old_gate["gate_key"]) == ("BLOCKED","GATE_CONFIGURATION_REQUIRED",legacy_key)
+        failure=call("POST", path + "/finalize-delivery", headers, {}, 409)["detail"]
+        assert failure["code"]=="INVALID_GATE_REQUIRED_ROLES" and failure["gate_key"]==legacy_key
+    assert call("GET", base + "/audit")["items"] == audit_before
+    assert call("GET", task_path)["status"] == "IN_PROGRESS"
+    assert call("GET", base + "/gates")["gates"][legacy_key]["configuration_requires_review"]
+    call("PUT",legacy_path,reviewer_h,{**legacy,"required_roles":["reviewer"]},403)
+    for invalid in (["tester"],["reviewer","product"],["unknown"]):
+        bad=call("PUT",legacy_path,ADMIN,{**legacy,"required_roles":invalid},422)["detail"]
+        assert bad["code"]=="INVALID_GATE_REQUIRED_ROLES"
+    for changes in ({"required_roles":[]},{"required_roles":["reviewer"],"enabled":False},
+                    {"required_roles":["reviewer"],"required_evidence":False},
+                    {"required_roles":["reviewer"],"required_all_tasks_done":True},
+                    {"required_roles":["reviewer"],"applies_to":"REVIEW"}):
+        denied=call("PUT",legacy_path,ADMIN,{**legacy,**changes,"repair_legacy_roles":True,"expected_legacy_config":legacy},409)["detail"]
+        assert denied["code"]=="LEGACY_GATE_REPAIR_REQUIRED"
+    assert call("GET", base + "/audit")["items"] == audit_before
+    # Plain PUT is not an explicit legacy repair. A stale config is also rejected.
+    no_flag=call("PUT",legacy_path,ADMIN,{**legacy,"required_roles":["reviewer"]},409)["detail"]
+    assert no_flag["code"]=="LEGACY_GATE_REPAIR_REQUIRED"
+    stale=call("PUT",legacy_path,ADMIN,{**legacy,"required_roles":["reviewer"],"repair_legacy_roles":True,
+                                        "expected_legacy_config":{**legacy,"required_evidence":False}},409)["detail"]
+    assert stale["code"]=="LEGACY_GATE_REPAIR_REQUIRED"
+    repair_body={**legacy,"required_roles":["reviewer"],"repair_legacy_roles":True,"expected_legacy_config":legacy}
+    call("PUT",legacy_path,ADMIN,repair_body)
+    corrected = call("GET", preflight, reviewer_h)
+    assert corrected["assessment"]=="NO_KNOWN_BLOCKER"
+    repair = next(e for e in call("GET",base+"/audit")["items"] if e["event_type"]=="project.gate.updated" and e["payload"].get("gate_key")==legacy_key)
+    assert repair["payload"]["legacy_config_repaired"] is True and repair["payload"]["legacy_required_roles_before"]==legacy["required_roles"]
+    # Another operator may subsequently edit an already valid configuration.
+    # Replaying the stale repair must preserve that newer configuration/audit.
+    changed={**legacy,"required_roles":["reviewer"],"required_evidence":False,"applies_to":"REVIEW"}
+    call("PUT",legacy_path,ADMIN,changed)
+    stable=call("GET",base+"/audit")["items"]
+    replay=call("PUT",legacy_path,ADMIN,repair_body,409)["detail"]
+    assert replay["code"]=="LEGACY_GATE_REPAIR_REQUIRED"
+    assert call("GET",base+"/gates")["gates"][legacy_key]["config"]==changed
+    assert call("GET",base+"/audit")["items"]==stable
+    # Restore the originally repaired DONE gate before completing this same Run.
+    # The CAS replay exercise intentionally changed its evidence/stage conditions.
+    restored={**legacy,"required_roles":["reviewer"]}
+    call("PUT",legacy_path,ADMIN,restored)
+    assert call("GET",base+"/gates")["gates"][legacy_key]["config"]==restored
+    assert call("GET",preflight,reviewer_h)["assessment"]=="NO_KNOWN_BLOCKER"
     # A previously clear snapshot cannot authorize a later POST.
     gate_path = base + "/gates/LOCAL_RELEASE_REVIEW"
     call("PUT", gate_path, body={"enabled": True, "required_roles": ["manager"], "applies_to": "DONE"})

@@ -359,13 +359,13 @@ export const currentWorkFunction = computed(() => {
 export const isAdmin = computed(() => appState.me?.role === 'admin');
 export const isManager = computed(() => isAdmin.value || ['owner', 'manager'].includes(currentProjectRole.value));
 export const isReviewer = computed(() => isManager.value || currentProjectRole.value === 'reviewer');
-export const canCreateWorkItems = computed(() => isManager.value || currentWorkFunction.value === 'product');
+export const canCreateWorkItems = computed(() => isManager.value);
 
 export const roleDisplayLabel = computed(() => {
   if (isAdmin.value) return '系统管理员';
   if (['owner', 'manager'].includes(currentProjectRole.value)) return '项目管理员';
   if (currentProjectRole.value === 'reviewer') return '项目审核人员';
-  if (currentWorkFunction.value) return `${workFunctionLabel(currentWorkFunction.value)}人员`;
+  if (currentWorkFunction.value) return `项目成员 · ${workFunctionLabel(currentWorkFunction.value)}（职责）`;
   return '项目成员';
 });
 

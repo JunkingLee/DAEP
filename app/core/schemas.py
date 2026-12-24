@@ -124,6 +124,8 @@ class WorkflowTemplateUpdateIn(WorkflowTemplateCreateIn):
 class GateConfigIn(BaseModel):
     enabled:bool=True
     required_roles:list[str]=Field(default_factory=list,max_length=10)
+    repair_legacy_roles:bool=False
+    expected_legacy_config:Optional[dict]=None
     required_evidence:bool=False
     required_all_tasks_done:bool=False
     applies_to:str=Field(default='DONE',min_length=1,max_length=80)

@@ -70,7 +70,7 @@ def register_project_member_routes(
             member_row=c.execute('SELECT tenant_id FROM members WHERE id=?',(mid,)).fetchone()
             if not member_row: raise HTTPException(404,'Member not found')
             if project['tenant_id'] != member_row['tenant_id']: raise HTTPException(400,'Member belongs to a different tenant')  # recipient tenant is validated against the project tenant before membership mutation
-            current=c.execute('SELECT role FROM project_members WHERE project_id=? AND member_id=?',(pid,mid)).fetchone()
+            current=c.execute('SELECT role,work_function FROM project_members WHERE project_id=? AND member_id=?',(pid,mid)).fetchone()
             if current and current['role']!=role:
                 raise HTTPException(409, 'Use the dedicated role-change operation for an existing member')
             if not current and role == 'manager' and actor_role and actor_role['role'] == 'manager' and reason is None:
@@ -78,23 +78,29 @@ def register_project_member_routes(
             if current:
                 c.execute('UPDATE project_members SET work_function=? WHERE project_id=? AND member_id=?',
                           (work_function,pid,mid))
+                event(c,'project.member.work_function_set',a['id'],None,
+                      {'project_id':pid,'member_id':mid,'previous_work_function':current['work_function'],
+                       'work_function':work_function,'project_role':current['role']},tenant_override=project['tenant_id'])
             else:
                 c.execute('INSERT INTO project_members(project_id,member_id,role,work_function,joined_at) VALUES(?,?,?,?,?)',
                           (pid,mid,role,work_function,now()))
-            event(c, 'project.member.role_set', a['id'], None,
-                  {'project_id': pid, 'member_id': mid, 'previous_role': current['role'] if current else None,
-                   'role': role, 'reason': reason}, tenant_override=project['tenant_id'])
+                event(c, 'project.member.role_set', a['id'], None,
+                      {'project_id': pid, 'member_id': mid, 'previous_role': None,
+                       'role': role, 'reason': reason}, tenant_override=project['tenant_id'])
             return {'project_id':pid,'member_id':mid,'role':role,'work_function':work_function}
     @app.patch('/api/v1/projects/{pid}/members/{member_id}/function')
     def update_project_member_function(pid:str,member_id:str,b:ProjectMemberFunctionIn,authorization:str=Header(None)):
         a=actor(authorization)
         with conn() as c:
             require_project_access(c,pid,a,write=True)
+            project = lock_project_role_changes(c, pid)
+            require_project_access(c,pid,a,write=True)
             target=c.execute('SELECT role,work_function FROM project_members WHERE project_id=? AND member_id=?',(pid,member_id)).fetchone()
             if not target: raise HTTPException(404,'Target is not a project member')
-            project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
             c.execute('UPDATE project_members SET work_function=? WHERE project_id=? AND member_id=?',(b.work_function,pid,member_id))
-            event(c,'project.member.work_function_set',a['id'],None,{'project_id':pid,'member_id':member_id,'work_function':b.work_function},tenant_override=project['tenant_id'])
+            event(c,'project.member.work_function_set',a['id'],None,
+                  {'project_id':pid,'member_id':member_id,'previous_work_function':target['work_function'],
+                   'work_function':b.work_function,'project_role':target['role']},tenant_override=project['tenant_id'])
             return {'project_id':pid,'member_id':member_id,'project_role':target['role'],'work_function':b.work_function}
     
     @app.delete('/api/v1/projects/{pid}/members/{member_id}')

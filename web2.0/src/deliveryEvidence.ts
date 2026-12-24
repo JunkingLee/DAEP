@@ -65,7 +65,7 @@ export const reasonText:Record<string,string> = {
   TECHNICAL_ACCEPTANCE_REQUIRED:'技术验收未满足', ARTIFACT_QUALITY_UNKNOWN:'制品质量尚未核实',
   ARTIFACT_QUALITY_FAILED:'制品质量未通过', REQUIRED_ARTIFACT_TYPES:'缺少规定类型的制品',
   DONE_QUALITY_GATE:'完成阶段的质量门禁未通过', OPEN_TASK_RISK:'任务仍有未关闭风险',
-  PROJECT_GATE_ROLE:'项目门禁要求其他角色', PROJECT_GATE:'项目交付门禁未满足',
+  PROJECT_GATE_ROLE:'项目门禁要求其他角色', GATE_CONFIGURATION_REQUIRED:'历史门禁角色配置无效，请项目管理员在治理与门禁中修正为项目角色', PROJECT_GATE:'项目交付门禁未满足',
   OTHER_REQUIREMENT_TASKS_PENDING:'需求下仍有其他任务未完成', ACTIVE_WORK_PACKAGES_UNDELIVERED:'生效工作包尚未交付',
 };
 export const stateText=(value?:string)=>({

@@ -245,12 +245,12 @@ def test_rc32_password_change_returns_rotated_access_token_to_web_client():
 
 
 
-def test_rc32_product_planning_guard_is_scoped_and_does_not_grant_governance():
+def test_project_planning_guard_uses_scope_and_roles_not_duties():
     helper = ACCESS.split("def require_project_planning_access",1)[1].split("def require_task_access",1)[0]
     assert "require_project_access(c, project_id, a, write=False)" in helper
     assert "project['status'] == 'CLOSED'" in helper
     assert "row['role'] not in ('owner', 'manager')" in helper
-    assert "row['work_function'] != 'product'" in helper
+    assert "work_function" not in helper
     assert "Agent cannot create project requirements or tasks" in helper
 
 

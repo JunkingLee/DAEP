@@ -335,7 +335,7 @@ def test_rc26_full_role_delivery_to_project_closure_e2e():
     for name,role,function in (
         ('Product Owner','member','product'),
         ('Developer','member','developer'),
-        ('Tester','member','tester'),
+        ('Tester','reviewer','tester'),
         ('Reviewer','reviewer','other'),
         ('Project Manager','manager','other'),
     ):
@@ -363,7 +363,7 @@ def test_rc26_full_role_delivery_to_project_closure_e2e():
         ]})
     assert configured.status_code==200,configured.text
     gate=client.put(f'/api/v1/projects/{pid}/gates/TEST_EVIDENCE',headers=manager_h,json={
-        'enabled':True,'required_roles':['tester'],'required_evidence':True,
+        'enabled':True,'required_roles':['reviewer'],'required_evidence':True,
         'required_all_tasks_done':False,'applies_to':'REVIEW'})
     assert gate.status_code==200,gate.text
 

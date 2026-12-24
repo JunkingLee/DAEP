@@ -59,7 +59,7 @@ def build_access_policy_services(*, require_agent_task_grant) -> AccessPolicies:
             raise HTTPException(403, 'Project manager role required')
 
     def require_project_planning_access(c, project_id, a):
-        """Allow project product owners to create requirements and tasks, not govern projects."""
+        """Project planning uses project roles, never descriptive work functions."""
         require_project_access(c, project_id, a, write=False)
         project = c.execute('SELECT status FROM projects WHERE id=?', (project_id,)).fetchone()
         if project and project['status'] == 'CLOSED':
@@ -69,11 +69,11 @@ def build_access_policy_services(*, require_agent_task_grant) -> AccessPolicies:
         if a.get('actor_type') == 'AGENT':
             raise HTTPException(403, 'Agent cannot create project requirements or tasks')
         row = c.execute(
-            'SELECT role,work_function FROM project_members WHERE project_id=? AND member_id=?',
+            'SELECT role FROM project_members WHERE project_id=? AND member_id=?',
             (project_id, a['id']),
         ).fetchone()
-        if not row or (row['role'] not in ('owner', 'manager') and row['work_function'] != 'product'):
-            raise HTTPException(403, 'Project manager or product work function required')
+        if not row or row['role'] not in ('owner', 'manager'):
+            raise HTTPException(403, 'Project owner or manager required')
 
     def require_task_access(c, tid, a, assigned_only=False):
         project_id = task_project(c, tid)

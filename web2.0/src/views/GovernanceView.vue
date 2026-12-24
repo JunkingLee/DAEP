@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import {
+  ApiError,
   evidenceTypeLabel,
   formatSlaDuration,
   formatTime,
@@ -26,6 +27,51 @@ import {
 } from '../store/appStore';
 
 const customGateKey = ref('');
+const gateRoles = ['owner','manager','reviewer','member'];
+type GateEntry = {config:Record<string,unknown>;system_locked?:boolean};
+const gateEdit = ref<{key:string;pid:string;session:number;selection:number;source:string;roles:string[]}|null>(null);
+const savingGate = ref(false);
+function invalidGateRoles(entry:GateEntry) {
+  const roles=entry.config?.required_roles;
+  return roles!==undefined && (!Array.isArray(roles) || roles.some(r=>typeof r!=='string' || !gateRoles.includes(r)));
+}
+function beginGateRepair(key:string,entry:GateEntry){
+  if(!isManager.value||isProjectClosed.value||entry.system_locked||savingGate.value||!currentProject.value||!invalidGateRoles(entry))return;
+  gateEdit.value={key,pid:currentProject.value.id,session:appState.authSessionSeq,selection:appState.projectSelectionSeq,
+    source:JSON.stringify(entry.config),roles:[]};
+}
+watch([()=>appState.projectSelectionSeq,()=>appState.authSessionSeq,isManager,isProjectClosed],()=>{gateEdit.value=null;});
+async function repairGate(){
+  const edit=gateEdit.value;
+  if(!edit||!edit.roles.length||savingGate.value)return;
+  const current=()=>gateEdit.value===edit&&currentProject.value?.id===edit.pid&&appState.authSessionSeq===edit.session&&
+    appState.projectSelectionSeq===edit.selection&&isManager.value&&!isProjectClosed.value;
+  if(!current()||edit.roles.some(r=>!gateRoles.includes(r)))return;
+  const roles=[...edit.roles];
+  savingGate.value=true;
+  try{
+    const fresh=await api<{gates:Record<string,GateEntry>}>(`/api/v1/projects/${edit.pid}/gates`);
+    if(!current())return;
+    const entry=fresh.gates[edit.key];
+    if(!entry||entry.system_locked||JSON.stringify(entry.config)!==edit.source||!invalidGateRoles(entry)){
+      gateEdit.value=null;await loadGovernanceData();showToast('门禁配置已变化，请重新核对后修正','error');return;
+    }
+    await api(`/api/v1/projects/${edit.pid}/gates/${encodeURIComponent(edit.key)}`,{method:'PUT',
+      body:JSON.stringify({...entry.config,required_roles:roles,repair_legacy_roles:true,expected_legacy_config:entry.config})});
+    if(current()){gateEdit.value=null;await loadGovernanceData();showToast('门禁角色已修正，其他规则保留','success');}
+  }catch(err){
+    if(current()){
+      if(err instanceof ApiError && err.status===409){
+        gateEdit.value=null;
+        try{await loadGovernanceData(edit.pid,edit.selection);}
+        catch{/* User still needs to re-open the currently verified configuration. */}
+        if(currentProject.value?.id===edit.pid&&appState.authSessionSeq===edit.session&&appState.projectSelectionSeq===edit.selection)
+          showToast('门禁配置已变化，未覆盖原设置。请重新核对后修正。','error');
+      }else showToast('保存门禁角色失败，请刷新核对配置','error');
+    }
+  }
+  finally{savingGate.value=false;}
+}
 const workflowSectionTab = ref<'current' | 'templates'>('current');
 const currentDisplayMode = ref<'cards' | 'canvas'>('cards');
 const selectedPreviewKey = ref('');
@@ -146,12 +192,13 @@ async function setQualityRange(days: 7 | 30 | 90) {
 }
 
 async function addCustomGate() {
-  if (!currentProject.value || isProjectClosed.value) return;
+  if (!currentProject.value || isProjectClosed.value || !isManager.value) return;
   const key = customGateKey.value.trim().toUpperCase();
   if (!key) {
     showToast('请输入门禁 Key（例如 SECURITY_REVIEW）', 'error');
     return;
   }
+  if(appState.gates[key]){showToast('门禁已存在，请在原配置中修正，不能覆盖','error');return;}
   try {
     await api(`/api/v1/projects/${currentProject.value.id}/gates/${encodeURIComponent(key)}`, {
       method: 'PUT',
@@ -538,11 +585,12 @@ async function exportAuditCsv() {
       <!-- Gates (4 cols) -->
       <section class="xl:col-span-4 bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-3">
         <h2 class="text-[16px] font-semibold text-light-on-surface">门禁配置 (Gates)</h2>
+        <p class="text-xs text-light-on-surface-variant">门禁按项目角色判断，不使用人员工作职责。</p>
         <div class="flex flex-col gap-2">
           <div
             v-for="[key, val] in customAndLockedGates"
             :key="key"
-            class="p-3 rounded border border-light-outline-variant flex items-center justify-between gap-2"
+            class="p-3 rounded border border-light-outline-variant flex flex-wrap items-center justify-between gap-2"
             :class="val.system_locked ? 'bg-light-surface-container-low' : 'bg-light-surface-container-lowest'"
           >
             <div class="min-w-0">
@@ -552,6 +600,19 @@ async function exportAuditCsv() {
               </div>
             </div>
             <StatusTag :label="val.config?.enabled ? '已启用' : '已关闭'" :tone="val.config?.enabled ? 'success' : 'neutral'" />
+            <div v-if="invalidGateRoles(val)" class="basis-full min-w-0 space-y-2">
+              <p role="alert" class="text-xs text-light-error break-all">历史角色值无效：{{ JSON.stringify(val.config.required_roles) }}。{{val.config.enabled?'适用时将阻止执行，必须修正配置。':'再次启用前必须修正。'}}</p>
+              <button v-if="isManager && !isProjectClosed && !val.system_locked" type="button" class="text-sm text-light-primary" :disabled="savingGate" @click="beginGateRepair(key,val)">修正门禁角色</button>
+              <form v-if="gateEdit?.key===key" class="space-y-2" @submit.prevent="repairGate">
+                <p class="text-xs">明确选择替代项目角色。现有其他门禁规则保持不变，不自动迁移旧值。</p>
+                <label v-for="role in gateRoles" :key="role" class="flex items-center gap-2 text-sm">
+                  <input v-model="gateEdit.roles" type="checkbox" :value="role" :disabled="savingGate" />
+                  {{projectRoleLabel(role)}} ({{role}})
+                </label>
+                <button type="submit" :disabled="savingGate || !gateEdit.roles.length" class="button-primary text-sm">保存门禁角色</button>
+                <button type="button" :disabled="savingGate" class="ml-2 text-sm" @click="gateEdit=null">取消</button>
+              </form>
+            </div>
           </div>
         </div>
         <div v-if="isManager && !isProjectClosed" class="pt-2 border-t border-light-outline-variant flex gap-2">

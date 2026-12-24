@@ -1,7 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import {
   actor,
-  agentProjectBindings,
   agents,
   assignments,
   collaborationGrants,
@@ -14,7 +13,6 @@ import {
   members,
   now,
   projectAgents,
-  projectMembers,
   recordEvent,
   requireMemberActor,
   requireProjectAccess,
@@ -398,27 +396,6 @@ collaborationRouter.get('/api/v1/projects/:pid/agents', (req: Request, res: Resp
     });
   }
 
-  // Also surface bound rc9 agents in the project
-  for (const b of agentProjectBindings) {
-    if (b.project_id !== pid || b.status !== 'ACTIVE') continue;
-    const ag = agents.get(b.agent_id);
-    if (!ag || ag.status !== 'ACTIVE') continue;
-    if (!items.some((x) => x.agent_id === ag.id)) {
-      items.push({
-        id: ag.id,
-        agent_id: ag.id,
-        project_id: pid,
-        member_id: ag.owner_member_id,
-        member_name: members.get(ag.owner_member_id)?.name || ag.owner_member_id,
-        agent_name: ag.name,
-        capabilities: [b.work_function],
-        protocols: ['mcp'],
-        status: ag.last_seen_at && ag.last_seen_at >= cutoff ? 'AVAILABLE' : 'OFFLINE',
-        live: Boolean(ag.last_seen_at && ag.last_seen_at >= cutoff),
-        last_seen: ag.last_seen_at || ag.updated_at,
-      });
-    }
-  }
   res.json({ project_id: pid, items });
 });
 
@@ -426,31 +403,28 @@ collaborationRouter.get('/api/v1/projects/:pid/agent-matches', (req: Request, re
   const a = actor(req);
   const pid = String(req.params.pid);
   requireProjectAccess(pid, a);
-  const reqCaps = String(req.query.capabilities || '')
-    .split(',')
-    .map((x) => x.trim().toLowerCase())
-    .filter(Boolean);
-  const pmList = projectMembers.filter((pm) => pm.project_id === pid);
-  const items = agentProjectBindings
-    .filter((b) => b.project_id === pid && b.status === 'ACTIVE')
-    .map((b) => {
-      const ag = agents.get(b.agent_id);
-      if (!ag) return null;
-      const matched = reqCaps.filter((c) => c === b.work_function.toLowerCase());
-      const score = reqCaps.length ? Math.round((matched.length / reqCaps.length) * 100) : 100;
-      const pm = pmList.find((x) => x.member_id === ag.owner_member_id);
-      return {
-        agent_id: ag.id,
-        agent_name: ag.name,
-        member_id: ag.owner_member_id,
-        member_name: members.get(ag.owner_member_id)?.name || ag.owner_member_id,
-        work_function: pm?.work_function || b.work_function,
-        score,
-        matched_capabilities: matched,
-      };
-    })
-    .filter(Boolean);
-  res.json({ project_id: pid, items });
+  // Match explicitly registered capabilities, never a human or binding identity label.
+  const requested = [...new Set(String(req.query.required_capabilities || req.query.capabilities || '').split(',')
+    .map(x => x.trim().toLowerCase()).filter(Boolean))];
+  const protocol = String(req.query.protocol || 'mcp').trim().toLowerCase();
+  const cutoff = new Date(Date.now() - 120000).toISOString();
+  const items = [...projectAgents.values()].filter(row => row.project_id === pid).map(row => {
+    const caps = row.capabilities.map(c => c.toLowerCase());
+    const protocols = row.protocols.map(p => p.toLowerCase());
+    const matched = requested.filter(c => caps.includes(c));
+    const missing = requested.filter(c => !caps.includes(c));
+    const live = row.status !== 'OFFLINE' && row.last_seen >= cutoff;
+    const available = live && row.status === 'AVAILABLE';
+    const protocolMatch = protocols.includes(protocol);
+    return {id:row.id, member_id:row.member_id, member_name:members.get(row.member_id)?.name || row.member_id,
+      agent_name:row.agent_name, capabilities:caps, protocols, presence_status:live?row.status:'OFFLINE',last_seen:row.last_seen,
+      matched_capabilities:matched, missing_capabilities:missing, match_count:matched.length, required_count:requested.length,
+      protocol_match:protocolMatch, eligible:available && protocolMatch && !missing.length,
+      availability_reason:available?'AVAILABLE':live && row.status==='BUSY'?'BUSY':'OFFLINE_OR_STALE',
+      match_score:requested.length?Math.round(100*matched.length/requested.length):protocolMatch?100:0};
+  }).sort((a,b)=>Number(b.eligible)-Number(a.eligible)||b.match_count-a.match_count);
+  res.json({project_id:pid,required_capabilities:requested,protocol,items,count:items.length,
+    eligible_count:items.filter(x=>x.eligible).length,recommendation_only:true,runtime_controlled:false});
 });
 
 collaborationRouter.post('/api/v1/tasks/:tid/delegations', (req: Request, res: Response) => {

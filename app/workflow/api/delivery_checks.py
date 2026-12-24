@@ -170,7 +170,9 @@ def check_evidence(c, quality, pid, tid, run, member, *, technical_candidate=Non
             if exc.status_code not in (403, 409):
                 raise
             code = "PROJECT_GATE_ROLE" if exc.status_code == 403 else "PROJECT_GATE"
-            if isinstance(exc.detail, dict) and exc.detail.get("pending_task_ids"):
+            if isinstance(exc.detail, dict) and exc.detail.get("code") == "INVALID_GATE_REQUIRED_ROLES":
+                code = "GATE_CONFIGURATION_REQUIRED"
+            elif isinstance(exc.detail, dict) and exc.detail.get("pending_task_ids"):
                 code = "OTHER_REQUIREMENT_TASKS_PENDING"
             related = ({"kind": "REQUIREMENT_TASK", "task_id": exc.detail["pending_task_ids"][0]}
                        if code == "OTHER_REQUIREMENT_TASKS_PENDING" else None)

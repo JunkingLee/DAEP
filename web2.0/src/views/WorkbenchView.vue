@@ -4,7 +4,7 @@ import { openEvidence } from '../deliveryEvidence';
 import StartupStatus from '../components/StartupStatus.vue';
 import { readArtifactDecision, artifactHash, artifactPath, type ArtifactDecision, checkDecision, qaHash, qaLabel, qaPath, type QaDecision, type QaPage } from '../qaHandoff';
 import { ApiError, formatTime, taskStatusMeta } from '../api';
-import { api, appState, canCreateWorkItems, currentWorkFunction, currentProjectRole, isReviewer, isProjectClosed, navigateTo, selectProject, showToast } from '../store/appStore';
+import { api, appState, canCreateWorkItems, currentProjectRole, isReviewer, isProjectClosed, navigateTo, selectProject, showToast } from '../store/appStore';
 import { resultLabel, type Workbench } from '../workspace';
 
 const today = new Intl.DateTimeFormat('zh-CN', { month:'long', day:'numeric', weekday:'long' }).format(new Date());
@@ -51,7 +51,7 @@ const qaVisible=computed(()=> (tab.value==='inbox' && filter.value==='all' ? qaR
    .filter(q=>!queryText.value || [q.requirement_id,q.title].some(v=>v.toLowerCase().includes(queryText.value))));
 
 // Local navigation memory only. Never reconstruct a previous queue from another user's URL.
-const queueOwner=computed(()=>JSON.stringify([appState.authSessionSeq,appState.me?.id,appState.me?.role,appState.selectedProjectId,currentProjectRole.value,currentWorkFunction.value]));
+const queueOwner=computed(()=>JSON.stringify([appState.authSessionSeq,appState.me?.id,appState.me?.role,appState.selectedProjectId,currentProjectRole.value]));
 const origin=ref<{owner:string;target:string;hash:string;tab:typeof tab.value;filter:string;query:string;chosen:string;focus:string}|null>(null);
 const focusQueue=ref('');
 watch(queueOwner,()=>{origin.value=null;focusQueue.value='';},{flush:'sync'});
@@ -184,20 +184,6 @@ watch([()=>appState.projectSelectionSeq,()=>appState.authSessionSeq],()=>{
  tab.value='inbox';filter.value='all';chosen.value='';feed.value=undefined;sequence++;
 },{flush:'sync'});
 const queryText = computed(() => appState.searchQuery.trim().toLowerCase());
-const productQueue = computed(() => {
-  if (currentWorkFunction.value !== 'product') return [];
-  const progress = new Map<string,{done:number,total:number}>();
-  for (const task of appState.tasks) {
-    const stats = progress.get(task.requirement_id) || {done:0,total:0};
-    stats.total++;
-    if (task.status === 'DONE') stats.done++;
-    progress.set(task.requirement_id,stats);
-  }
-  return appState.requirements.filter(req => req.status !== 'ACCEPTED').map(req => {
-    const stats = progress.get(req.id);
-    return {req, stats, ready: Boolean(stats && stats.done === stats.total)};
-  }).sort((a,b) => Number(b.ready) - Number(a.ready));
-});
 const reasons = {blocked:'需处理',review:'待审核',unassigned:'待分派',mine:'我负责'};
 const counts = computed(() => feed.value?.counts || {all:0,mine:0,blocked:0,review:0,unassigned:0});
 const filters = computed(() => [
@@ -407,22 +393,6 @@ const issuedExecutionGrants = computed(() => filterActiveGrants(appState.myIssue
           </div>
           <button class="rail-link" @click="navigateTo('agents')"><span class="material-symbols-outlined" aria-hidden="true">smart_toy</span>我的本地 Agent <b v-if="appState.startup.agents === 'ready'">{{appState.myAgents.length}}</b><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
           <StartupStatus section="agents" label="个人 Agent 与授权" />
-        </section>
-        <section v-if="currentWorkFunction === 'product' && appState.startup.projectWork === 'ready'" class="sheet">
-          <header class="sheet-head">
-            <h2>需求交付与验收队列</h2>
-            <button v-if="!isProjectClosed && appState.requirements.length" class="text-light-primary text-sm" @click="appState.modals.createRequirement=true">新建需求</button>
-          </header>
-          <p v-if="!productQueue.length" class="quiet">没有待验收的需求</p>
-          <div class="max-h-72 overflow-y-auto">
-            <button v-for="{req,stats,ready} in productQueue" :key="req.id" class="delivery"
-              @click="appState.activeRequirementId=req.id">
-              <span class="row-copy"><strong>{{req.title}}</strong>
-                <small>{{stats ? '已完成 ' + stats.done + ' / ' + stats.total + ' 项任务' : '尚未拆分任务'}}</small>
-              </span>
-              <small>{{ready ? '查看验收报告' : '查看进展'}}</small>
-            </button>
-          </div>
         </section>
         <section class="sheet shortcuts">
           <button class="rail-link" @click="navigateTo('work')"><span class="material-symbols-outlined" aria-hidden="true">view_kanban</span>项目看板<span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { formatTime } from '../api';
 import RequirementIntakePanel from './RequirementIntakePanel.vue';
-import { api, appState, showToast } from '../store/appStore';
+import { api, appState, isReviewer, isProjectClosed, showToast } from '../store/appStore';
 import type { RequirementItem } from '../types';
 
 interface Analysis {
@@ -23,7 +23,7 @@ const comment=ref('');
 const decision=ref<'APPROVE'|'REJECT'|'CHANGES_REQUESTED'>('APPROVE');
 const projectId=computed(()=>appState.selectedProjectId);
 const filtered=computed(()=>filter.value?items.value.filter(x=>x.status===filter.value):items.value);
-const canReview=computed(()=>['owner','manager','reviewer'].includes(appState.projects.find(p=>p.id===projectId.value)?.project_role||'')||appState.projects.find(p=>p.id===projectId.value)?.work_function==='product'||appState.me?.role==='admin');
+const canReview=computed(()=>isReviewer.value&&!isProjectClosed.value);
 async function load(){
   if(!projectId.value)return;loading.value=true;
   try{const r=await api<{items:Analysis[]}>(`/api/v1/projects/${projectId.value}/requirement-analyses?limit=100`);items.value=r.items||[];if(selected.value)selected.value=items.value.find(x=>x.id===selected.value?.id)||null;}
@@ -31,7 +31,7 @@ async function load(){
   finally{loading.value=false;}
 }
 async function review(){
-  if(!selected.value||busy.value)return;busy.value=true;
+  if(!selected.value||busy.value||!canReview.value)return;busy.value=true;
   try{
     const result=await api<{status:string;requirement_id:string|null;decision:string}>(`/api/v1/projects/${projectId.value}/requirement-analyses/${selected.value.id}/review`,{method:'POST',body:JSON.stringify({decision:decision.value,comment:comment.value})});
     if(result.requirement_id)showToast(`审核通过，已自动创建正式需求 ${result.requirement_id}`,'success');

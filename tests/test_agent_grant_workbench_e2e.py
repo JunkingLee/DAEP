@@ -110,8 +110,12 @@ def test_cross_function_execution_grant_is_visible_in_both_workbench_views(daep_
             expect(owner.get_by_text("我签发的授权")).to_be_visible()
             expect(owner.get_by_text("我尚未签发生效中的任务执行授权。")).to_be_visible()
 
-            expect(owner.get_by_role("heading", name="需求交付与验收队列")).to_be_visible()
-            expect(owner.get_by_role("button", name="新建需求", exact=True)).to_be_visible()
+            # Same project member role: the product label grants neither planning nor requirement QA.
+            expect(owner.get_by_role("heading", name="需求交付与验收队列")).to_have_count(0)
+            expect(owner.get_by_role("button", name="新建需求", exact=True)).to_have_count(0)
+            expect(owner.get_by_role("button", name="新建任务", exact=True)).to_have_count(0)
+            expect(owner.get_by_label("独立 QA 验收队列")).to_have_count(0)
+            expect(owner.get_by_role("button", name="原始需求录入与评审", exact=True)).to_be_visible()
             expect(owner.locator(".agenda-row")).to_have_count(0)
             open_workbench(issuer, setup["issuerToken"])
             expect(issuer.get_by_role("heading", name="需求交付与验收队列")).to_have_count(0)

@@ -315,7 +315,7 @@ def test_rc32_workflow_gate_review_role_matrix_is_enforced_end_to_end():
 
     manager_id,manager_h=member('RC32 Manager','manager')
     developer_id,developer_h=member('RC32 Developer','member','developer')
-    tester_id,tester_h=member('RC32 Tester','member','tester')
+    tester_id,tester_h=member('RC32 Tester','reviewer','tester')
     product_id,product_h=member('RC32 Product','member','product')
     reviewer_id,reviewer_h=member('RC32 Reviewer','reviewer')
 
@@ -331,7 +331,7 @@ def test_rc32_workflow_gate_review_role_matrix_is_enforced_end_to_end():
     }
     assert client.put(f'/api/v1/projects/{pid}/workflow',headers=manager_h,json=workflow).status_code==200
 
-    gate={'enabled':True,'required_roles':['tester'],'required_evidence':True,
+    gate={'enabled':True,'required_roles':['reviewer'],'required_evidence':True,
           'required_all_tasks_done':False,'applies_to':'REVIEW'}
     assert client.put(f'/api/v1/projects/{pid}/gates/TEST_EVIDENCE',headers=manager_h,json=gate).status_code==200
 

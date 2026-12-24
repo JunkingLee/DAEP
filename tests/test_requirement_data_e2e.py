@@ -582,7 +582,16 @@ def test_stdio_mcp_host_connects_to_live_daep_for_feedback_and_evidence(daep_ser
                     grant = call("POST", f"/api/v1/tasks/{tid}/agent-grants", person["token"], {
                         "agent_id": aid, "requested_scope": ["task.read", "task.artifact.submit"],
                     })
+                    # A descriptive duty change neither grants unauthorized access
+                    # nor invalidates the real, accepted Task Grant in this stdio session.
+                    absent = await host.call_tool("get_task_detail", {"task_id": tid})
+                    assert absent.isError and "403" in str(absent)
                     assert (await invoke("accept_agent_task_grant", grant_id=grant["id"]))["status"] == "ACCEPTED"
+                    call("PATCH", base + f"/members/{person['id']}/function", admin, {"work_function": "product"})
+                    another = call("POST", "/api/v1/tasks", admin, {
+                        "requirement_id": accepted["requirement_id"], "title": "Unassigned restricted work"})
+                    denied_other = await host.call_tool("get_task_detail", {"task_id": another["id"]})
+                    assert denied_other.isError and "403" in str(denied_other)
                     unassigned = (await invoke("get_task_detail", task_id=tid))["technical_acceptance"]
                     assert unassigned["state"] == "UNSCOPED_REQUIRED"
                     assert unassigned["criteria"][0]["text"] == "Every Monday starts a new report"
@@ -593,6 +602,7 @@ def test_stdio_mcp_host_connects_to_live_daep_for_feedback_and_evidence(daep_ser
                     })
                     assert (await invoke("get_task_detail", task_id=tid))["technical_acceptance"]["scope_sha256"] == scope["scope_sha256"]
                     evidence = {"test_summary": {"total": 3, "passed": 3, "failed": 0}, "coverage_percent": 91}
+                    call("PATCH", base + f"/members/{person['id']}/function", admin, {"work_function": "tester"})
                     sent = await invoke("submit_agent_task_artifact", task_id=tid, artifact_type="test_report",
                                         uri="https://example.invalid/weekly-report", metadata=evidence,
                                         technical_acceptance={"scope_sha256": scope["scope_sha256"], "run_id": scope["run_id"], "checks": [
@@ -1151,3 +1161,159 @@ def test_published_delivery_two_rounds_keep_exact_qa_and_run_receipts(daep_serve
         finally:
             browser.close()
             request.dispose()
+
+
+def test_member_work_function_is_identity_only_in_browser(daep_server):
+    """The same member's changing label must not grant planning/review rights or erase actual assignments."""
+    suffix = uuid4().hex[:8]
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            setup = browser.new_page()
+            api = daep_server + "/api/v1"
+            def call(method, route, token=None, body=None):
+                response = setup.request.fetch(api + route, method=method, data=body,
+                    headers={"Authorization": "Bearer " + token} if token else {})
+                assert response.ok, response.text()
+                return response.json()
+            admin = call("POST", "/auth/login", body={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})["access_token"]
+            pid = call("POST", "/projects", admin, {"name": "角色与职责 " + suffix})["id"]
+            base = "/projects/" + pid
+            secret = "identity-only-" + suffix
+            def person(prefix, role, function):
+                user = call("POST", "/members", admin, {"name": prefix + suffix, "username": prefix + suffix, "password": secret})
+                call("POST", base + "/members", admin, {"member_id": user["id"], "role": role, "work_function": function})
+                return user
+            member = person("funcmember", "member", "product")
+            auditor = person("funcreviewer", "reviewer", "developer")
+            rid = call("POST", "/requirements", admin, {"project_id": pid, "title": "正式需求 " + suffix})["id"]
+            title = "明确分派的任务 " + suffix
+            tid = call("POST", "/tasks", admin, {"requirement_id": rid, "title": title, "assignee_member_ids": [member["id"]]})["id"]
+            analysis_title = "本人提出的分析 " + suffix
+            call("POST", base + "/requirement-analyses", member["token"], {"title": analysis_title, "description": "真实普通成员提交分析"})
+            def login(user):
+                page = browser.new_page()
+                page.goto(daep_server)
+                page.locator("#login-username").fill(user["username"])
+                page.locator("#login-password").fill(secret)
+                page.get_by_role("button", name="登录并进入平台").click()
+                page.get_by_label("切换当前项目").select_option(pid)
+                return page
+            for function in ("product", "tester", "developer"):
+                call("PATCH", base + "/members/" + member["id"] + "/function", admin, {"work_function": function})
+                page = login(member)
+                expect(page.locator('.agenda-row[data-reason="mine"]').filter(has_text=title)).to_have_count(1)
+                expect(page.get_by_role("button", name="新建任务", exact=True)).to_have_count(0)
+                expect(page.get_by_label("独立 QA 验收队列")).to_have_count(0)
+                page.get_by_role("button", name="原始需求录入与评审", exact=True).click()
+                expect(page.get_by_text("录入原始需求", exact=True)).to_be_visible()
+                page.get_by_role("button").filter(has=page.get_by_text(analysis_title, exact=True)).click()
+                expect(page.get_by_text("人工审核决策", exact=True)).to_have_count(0)
+                page.close()
+                task = call("GET", "/tasks/" + tid, admin)
+                assert task["status"] == "READY" and {a["id"] for a in task["assignees"]} == {member["id"]}
+            page = login(auditor)
+            expect(page.get_by_role("button", name="新建任务", exact=True)).to_have_count(0)
+            page.get_by_role("button", name="原始需求录入与评审", exact=True).click()
+            page.get_by_role("button").filter(has=page.get_by_text(analysis_title, exact=True)).click()
+            expect(page.get_by_text("人工审核决策", exact=True)).to_be_visible()
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("stale_snapshot", [False, True], ids=["persisted-legacy", "already-repaired"])
+def test_legacy_gate_repair_chooses_explicit_roles_and_preserves_conditions(daep_server, stale_snapshot):
+    """Real browser+PG repair; separately inject stale GET to prove actual backend 409."""
+    import json
+    from app.core.database.connection import conn
+    from app.core.database.context import _admin_ctx
+    suffix = uuid4().hex[:8]
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            page = browser.new_page()
+            api = daep_server + "/api/v1"
+            login = page.request.post(api + "/auth/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+            assert login.ok, login.text()
+            token = login.json()["access_token"]
+            headers = {"Authorization": "Bearer " + token}
+            created = page.request.post(api + "/projects", headers=headers, data={"name": "门禁修复 " + suffix})
+            assert created.ok, created.text()
+            pid = created.json()["id"]
+            gate_list = api + f"/projects/{pid}/gates"
+            gate_key = "LEGACY_REPAIR_UI"
+            gate = {"enabled": True, "required_roles": ["reviewer"], "applies_to": "DONE",
+                    "required_evidence": False, "required_all_tasks_done": True}
+            seed = page.request.put(gate_list + "/" + gate_key, headers=headers, data=gate)
+            assert seed.ok, seed.text()
+            old_gate = {**gate, "required_roles": ["product", "unknown"]}
+            if not stale_snapshot:
+                # This is an isolated test project, with one exact gate already created through API.
+                # Persist only the obsolete roles to simulate history from the old version.
+                reset = _admin_ctx.set(True)
+                try:
+                    with conn() as c:
+                        row = c.execute("SELECT config FROM project_gates WHERE project_id=? AND gate_key=?",
+                                        (pid, gate_key)).fetchone()
+                        assert row and json.loads(row["config"]) == gate
+                        updated = c.execute("UPDATE project_gates SET config=? WHERE project_id=? AND gate_key=?",
+                                            (json.dumps(old_gate), pid, gate_key))
+                        assert updated.rowcount == 1
+                finally:
+                    _admin_ctx.reset(reset)
+                persisted = page.request.get(gate_list, headers=headers)
+                assert persisted.ok
+                assert persisted.json()["gates"][gate_key]["config"] == old_gate
+            page.goto(daep_server)
+            page.locator("#login-username").fill(ADMIN_USERNAME)
+            page.locator("#login-password").fill(ADMIN_PASSWORD)
+            page.get_by_role("button", name="登录并进入平台").click()
+            fixture = {"legacy": True}
+            def old_get(route):
+                response = route.fetch()
+                assert response.ok
+                body = response.json()
+                if fixture["legacy"]:
+                    body["gates"][gate_key]["config"]["required_roles"] = ["product", "unknown"]
+                route.fulfill(response=response, json=body)
+            def concurrent_repair_response(route):
+                # Fetch the actual backend response, then expose the current real config on recheck.
+                response = route.fetch()
+                fixture["legacy"] = False
+                route.fulfill(response=response)
+            if stale_snapshot:
+                page.route(gate_list, old_get)
+                page.route(gate_list + "/" + gate_key, concurrent_repair_response)
+            page.get_by_label("切换当前项目").select_option(pid)
+            page.get_by_role("button", name="项目", exact=True).click()
+            page.get_by_role("button", name="治理与门禁", exact=True).click()
+            # The Workbench may already have loaded valid gates; entering governance rereads them.
+            repair = page.get_by_role("button", name="修正门禁角色", exact=True)
+            expect(repair).to_be_visible()
+            expect(page.get_by_role("alert").filter(has_text="历史角色值无效")).to_contain_text("product")
+            repair.click()
+            save = page.get_by_role("button", name="保存门禁角色")
+            expect(save).to_be_disabled()
+            page.get_by_role("checkbox", name=re.compile(r"\(manager\)$")).check()
+            with page.expect_response(lambda r: r.url == gate_list + "/" + gate_key and r.request.method == "PUT") as result:
+                save.click()
+            assert result.value.request.post_data_json == {**gate, "required_roles": ["manager"], "repair_legacy_roles": True,
+                "expected_legacy_config": old_gate}
+            if stale_snapshot:
+                assert result.value.status == 409, result.value.text()
+                assert result.value.json()["detail"]["code"] == "LEGACY_GATE_REPAIR_REQUIRED"
+                expect(page.get_by_text("门禁配置已变化，未覆盖原设置。请重新核对后修正。", exact=True)).to_be_visible()
+                expected = gate
+            else:
+                assert result.value.ok, result.value.text()
+                expected = {**gate, "required_roles": ["manager"]}
+                assert result.value.json()["config"] == expected
+                expect(page.get_by_text("门禁角色已修正，其他规则保留", exact=True)).to_be_visible()
+            expect(repair).to_have_count(0)
+            browser_token = page.evaluate("localStorage.getItem('daep.web.access_token')")
+            reread = page.request.get(gate_list, headers={"Authorization": "Bearer " + browser_token})
+            assert reread.ok, reread.text()
+            assert reread.json()["gates"][gate_key]["config"] == expected
+            assert not reread.json()["gates"][gate_key]["configuration_requires_review"]
+        finally:
+            browser.close()

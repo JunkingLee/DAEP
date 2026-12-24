@@ -1297,6 +1297,7 @@ function lastDeliveryRejection(error:ApiError):string {
         ['Project is closed','当时项目已关闭'],
       ]);
       cause=exact.get(message)||cause;
+      if(obj?.code==='INVALID_GATE_REQUIRED_ROLES')cause='当时历史门禁角色配置无效，请项目管理员修正';
       if(typeof obj?.gate_key==='string' && Array.isArray(obj.pending_task_ids) && obj.pending_task_ids.length
           && message===`Gate ${obj.gate_key} requires all other requirement tasks to be DONE before this task closes`)
         cause='当时同一需求下仍有其他任务未完成';

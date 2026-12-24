@@ -195,36 +195,37 @@ def test_agent_assignment_active_uniqueness_and_state_machine():
 
 
 
-def test_product_work_function_can_create_requirements_and_tasks_but_developer_cannot():
+def test_project_planning_role_is_independent_of_work_function():
     pid, developer_id, developer_token, _ = setup_project_task()
-    product = client.post('/api/v1/members', headers=ADMIN, json={'name':'Product Planner'})
-    assert product.status_code == 200, product.text
-    product_id = product.json()['id']
-    added = client.post(f'/api/v1/projects/{pid}/members', headers=ADMIN, json={
-        'member_id': product_id, 'role':'member', 'work_function':'product'})
-    assert added.status_code == 200, added.text
-    product_headers = {'Authorization':'Bearer '+product.json()['token']}
-    developer_headers = {'Authorization':'Bearer '+developer_token}
-
-    requirement = client.post('/api/v1/requirements', headers=product_headers, json={
-        'project_id':pid, 'title':'Product-owned requirement',
-        'description':'Product role may define scope and acceptance criteria',
-        'acceptance_criteria':['A user-visible outcome is documented']})
-    assert requirement.status_code == 200, requirement.text
-
-    task = client.post('/api/v1/tasks', headers=product_headers, json={
-        'requirement_id':requirement.json()['id'], 'title':'Product-planned task',
-        'description':'Create an implementation task from an approved requirement',
-        'assignee_member_ids':[developer_id]})
-    assert task.status_code == 200, task.text
-
-    denied_requirement = client.post('/api/v1/requirements', headers=developer_headers, json={
-        'project_id':pid, 'title':'Developer cannot create project requirement'})
-    assert denied_requirement.status_code == 403, denied_requirement.text
-
-    denied_task = client.post('/api/v1/tasks', headers=developer_headers, json={
-        'requirement_id':requirement.json()['id'], 'title':'Developer cannot create unassigned task'})
-    assert denied_task.status_code == 403, denied_task.text
+    participants=[]
+    for name,role,function in (('Product member','member','product'),
+                               ('Product manager','manager','product'),
+                               ('Tester manager','manager','tester'),
+                               ('Product reviewer','reviewer','product')):
+        created=client.post('/api/v1/members',headers=ADMIN,json={'name':name})
+        assert created.status_code==200,created.text
+        body=created.json()
+        added=client.post(f'/api/v1/projects/{pid}/members',headers=ADMIN,json={
+            'member_id':body['id'],'role':role,'work_function':function})
+        assert added.status_code==200,added.text
+        participants.append((body['id'],{'Authorization':'Bearer '+body['token']},role))
+    participants.append((developer_id,{'Authorization':'Bearer '+developer_token},'member'))
+    requirement=client.post('/api/v1/requirements',headers=ADMIN,json={'project_id':pid,'title':'Existing requirement'})
+    assert requirement.status_code==200,requirement.text
+    def check():
+        for mid,headers,role in participants:
+            expected=200 if role=='manager' else 403
+            planned=client.post('/api/v1/requirements',headers=headers,json={'project_id':pid,'title':'Role planned requirement'})
+            assert planned.status_code==expected,planned.text
+            task=client.post('/api/v1/tasks',headers=headers,json={
+                'requirement_id':requirement.json()['id'],'title':'Role planned task',
+                'assignee_member_ids':[developer_id]})
+            assert task.status_code==expected,task.text
+    check()
+    for mid,_,_ in participants:
+        changed=client.patch(f'/api/v1/projects/{pid}/members/{mid}/function',headers=ADMIN,json={'work_function':'architect'})
+        assert changed.status_code==200,changed.text
+    check()
 
 
 def test_rc41_member_credentials_never_revive_after_disable_enable_or_disabled_rotation():

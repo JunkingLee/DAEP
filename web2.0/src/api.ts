@@ -14,6 +14,9 @@ export function formatApiDetail(detail: unknown, fallback: string): string {
       .join('; ');
   }
   if (detail && typeof detail === 'object') {
+    const gateCode = (detail as { code?: unknown }).code;
+    if (gateCode === 'INVALID_GATE_REQUIRED_ROLES') return '门禁角色配置无效。请项目管理员在治理与门禁中选择真实项目角色后再办理。';
+    if (gateCode === 'LEGACY_GATE_REPAIR_REQUIRED') return '请明确修正旧门禁角色，并保留其他门禁条件。';
     if ('message' in detail) return String((detail as { message: unknown }).message);
     return JSON.stringify(detail);
   }

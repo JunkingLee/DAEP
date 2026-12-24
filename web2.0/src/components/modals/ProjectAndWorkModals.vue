@@ -4,6 +4,7 @@ import ModalShell from '../ModalShell.vue';
 import {
   api,
   appState,
+  canCreateWorkItems,
   isProjectClosed,
   loadProjects,
   refreshCurrentProject,
@@ -56,7 +57,7 @@ watch(
   }
 );
 async function submitRequirement() {
-  if (!appState.selectedProjectId || !reqForm.title.trim() || isProjectClosed.value) return;
+  if (!canCreateWorkItems.value || !appState.selectedProjectId || !reqForm.title.trim() || isProjectClosed.value) return;
   busy.value = true;
   try {
     const criteria = reqForm.criteriaText
@@ -121,7 +122,7 @@ function toggleArrayItem(arr: string[], id: string) {
   else arr.push(id);
 }
 async function submitTask() {
-  if (!taskForm.requirement_id || !taskForm.title.trim() || isProjectClosed.value) return;
+  if (!canCreateWorkItems.value || !taskForm.requirement_id || !taskForm.title.trim() || isProjectClosed.value) return;
   busy.value = true;
   try {
     await api('/api/v1/tasks', {
@@ -261,7 +262,7 @@ async function submitWorkPackage() {
 
   <!-- 2. Create Requirement -->
   <ModalShell
-    :open="appState.modals.createRequirement"
+    :open="appState.modals.createRequirement && canCreateWorkItems && !isProjectClosed"
     title="新建项目需求 (Requirement)"
     subtitle="定义业务目标及结构化验收标准条目"
     max-width-class="max-w-xl"
@@ -309,7 +310,7 @@ async function submitWorkPackage() {
 
   <!-- 3. Create Task -->
   <ModalShell
-    :open="appState.modals.createTask"
+    :open="appState.modals.createTask && canCreateWorkItems && !isProjectClosed"
     title="新建执行任务 (Task)"
     subtitle="关联所属需求、指定负责人并设置前置依赖任务"
     max-width-class="max-w-2xl"

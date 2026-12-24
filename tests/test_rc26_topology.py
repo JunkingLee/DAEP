@@ -83,10 +83,16 @@ def test_task_timeline_distinguishes_agent_actor_identity():
     assert "actor_type" in DETAIL or "actor_name" in DETAIL or "agent_id" in DETAIL
 
 
-def test_product_workbench_exposes_supported_requirement_and_task_creation():
-    assert "currentWorkFunction" in WORKBENCH
+def test_workbench_exposes_role_scoped_creation_and_actual_review_queue():
+    assert "currentWorkFunction" not in WORKBENCH
+    assert "export const canCreateWorkItems = computed(() => isManager.value);" in STORE
+    assert "canCreateWorkItems && !isProjectClosed" in WORKBENCH
     assert "appState.modals.createRequirement" in WORKBENCH
     assert "appState.modals.createTask" in WORKBENCH
-    assert "appState.activeRequirementId" in WORKBENCH
-    assert "product" in WORKBENCH
-    assert "需求交付与验收队列" in WORKBENCH
+    assert "原始需求录入与评审" in WORKBENCH
+    assert "appState.activeRequirementId=selectedQa.requirement_id" in WORKBENCH
+    assert "isReviewer && selectedQa.state==='PENDING'" in WORKBENCH
+    assert "独立 QA 验收队列" in WORKBENCH
+    assert "需求交付与验收队列" not in WORKBENCH
+    assert "productQueue" not in WORKBENCH
+    assert "const canReview=computed(()=>isReviewer.value&&!isProjectClosed.value);" in REQUIREMENTS

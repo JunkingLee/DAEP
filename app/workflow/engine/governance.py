@@ -83,17 +83,35 @@ def project_gate_config(c,pid,gate_key):
     row=c.execute('SELECT config FROM project_gates WHERE project_id=? AND gate_key=?',(pid,gate_key)).fetchone()
     return json.loads(row['config']) if row else None
 
+PROJECT_GATE_ROLES = frozenset(("owner", "manager", "reviewer", "member"))
+
+
+def project_gate_roles_valid(cfg):
+    roles = cfg.get("required_roles", [])
+    return isinstance(roles, list) and all(isinstance(role, str) and role in PROJECT_GATE_ROLES for role in roles)
+
+
+def validated_project_gate_roles(cfg, gate_key, *, configuring=False):
+    """Never convert former duty gates to new role grants, including for admins."""
+    if not project_gate_roles_valid(cfg):
+        message = ("Gate required roles must be project roles only" if configuring
+                   else "Gate requires configuration review: use project roles only")
+        raise HTTPException(422 if configuring else 409, detail={
+            "code": "INVALID_GATE_REQUIRED_ROLES", "message": message, "gate_key": gate_key,
+        })
+    return cfg.get("required_roles", [])
+
+
 def enforce_project_gate(c,pid,gate_key,actor_member_id,task_id=None,target_stage='DONE'):
     cfg=project_gate_config(c,pid,gate_key)
     if not cfg or not cfg.get('enabled',True) or cfg.get('applies_to','DONE')!=target_stage: return
-    if cfg.get('required_roles'):
+    roles = validated_project_gate_roles(cfg, gate_key)
+    if roles:
         platform=c.execute('SELECT role,tenant_id FROM members WHERE id=?',(actor_member_id,)).fetchone()
         if not platform or not (platform['role']=='admin' and platform['tenant_id']=='tenant-default'):
             member_role=project_role(c,pid,{'id':actor_member_id})
-            function_row=c.execute('SELECT work_function FROM project_members WHERE project_id=? AND member_id=?',(pid,actor_member_id)).fetchone()
-            work_function=function_row['work_function'] if function_row else None
-            if member_role not in cfg['required_roles'] and work_function not in cfg['required_roles']:
-                raise HTTPException(403,f'Gate {gate_key} requires one of: {", ".join(cfg["required_roles"])}')
+            if member_role not in roles:
+                raise HTTPException(403,f'Gate {gate_key} requires one of: {", ".join(roles)}')
     if task_id and cfg.get('required_evidence'):
         if c.execute('SELECT 1 FROM artifacts WHERE task_id=? LIMIT 1',(task_id,)).fetchone() is None:
             raise HTTPException(409,detail={'message':f'Gate {gate_key} requires delivery evidence','gate_key':gate_key,'task_id':task_id})

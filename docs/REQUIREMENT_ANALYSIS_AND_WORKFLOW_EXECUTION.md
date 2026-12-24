@@ -3,7 +3,7 @@
 ## 业务职责
 
 - Agent 根据原始需求形成结构化分析结果，并使用 Agent 身份向项目提交分析记录。
-- Human Reviewer / Owner / Manager 或产品职能成员负责最终审核；Agent 不能批准、驳回或创建正式需求。
+- 人类平台管理员或项目 Reviewer / Owner / Manager 负责最终审核；工作职责仅描述身份，普通 Member 即使为产品也不可审核。Agent 不能批准、驳回或创建正式需求。
 - Human 审核通过时，System 在同一数据库事务内创建正式 Requirement，并写入分析版本、审核记录和来源关联。
 - Agent 不会在审核通过后再次被调用；正式需求直接使用已审核的分析快照。
 

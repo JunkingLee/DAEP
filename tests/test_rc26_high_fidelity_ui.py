@@ -21,7 +21,13 @@ def test_web2_shell_has_required_information_architecture():
 def test_web2_has_role_workbenches_and_governance_controls():
     assert "activePage: 'workbench'" in STORE
     assert "canCreateWorkItems" in WORKBENCH
-    assert "currentWorkFunction" in WORKBENCH
+    # Work-function remains descriptive member metadata, not a workbench routing or permission input.
+    assert "currentWorkFunction" not in WORKBENCH
+    assert "export const canCreateWorkItems = computed(() => isManager.value);" in STORE
+    assert "work_function" in MEMBERS
+    assert "独立 QA 验收队列" in WORKBENCH
+    assert "activeExecutionGrants" in WORKBENCH and "issuedExecutionGrants" in WORKBENCH
+    assert 'data-testid="open-handoff-task"' in WORKBENCH
     assert "if (page === 'governance') return isReviewer.value" in STORE
     assert "canAccessPage('governance')" in APP
     assert "loadGovernanceData" in GOVERNANCE

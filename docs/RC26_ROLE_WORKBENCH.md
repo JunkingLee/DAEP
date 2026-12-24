@@ -24,7 +24,7 @@ The workbench is presentation-layer aggregation over existing project APIs; it d
 
 ## Access
 
-The workbench is available from the left navigation after authentication and project selection. It follows the selected project's role/work-function context, so one user can see different workbench views when switching projects.
+The workbench is available from the left navigation after authentication and project selection. The historical RC26 view followed role/work-function context. On develop/1.2.0 the selected project's actual role, assigned Tasks and explicit grants determine work queues and actions; work function is a descriptive label.
 
 
 ## Tester execution flow

@@ -72,7 +72,7 @@ def register_requirement_analysis_routes(app, conn, actor, require_project_acces
                     (current.get("agent_id"),project_id,tenant_id)).fetchone()
                 if not binding: raise HTTPException(403,"Active Agent project binding required")
             else:
-                role = c.execute("SELECT role,work_function FROM project_members WHERE project_id=? AND member_id=?",
+                role = c.execute("SELECT role FROM project_members WHERE project_id=? AND member_id=?",
                                  (project_id,current["id"])).fetchone()
                 if not role and not (current.get("role") == "admin" and current.get("tenant_id") == "tenant-default"):
                     raise HTTPException(403,"Project membership required")
@@ -249,12 +249,12 @@ def register_requirement_analysis_routes(app, conn, actor, require_project_acces
         stamp=now()
         with conn() as c:
             tenant_id=project(c,project_id,current)
-            role=c.execute("SELECT role,work_function FROM project_members WHERE project_id=? AND member_id=?",
+            role=c.execute("SELECT role FROM project_members WHERE project_id=? AND member_id=?",
                            (project_id,current["id"])).fetchone()
             if not (current.get("role")=="admin" and current.get("tenant_id")=="tenant-default") and (
-                not role or (role["role"] not in ("owner","manager","reviewer") and role["work_function"]!="product")
+                not role or role["role"] not in ("owner","manager","reviewer")
             ):
-                raise HTTPException(403,"Project reviewer, manager, owner, or product role required")
+                raise HTTPException(403,"Project reviewer, manager or owner role required")
             row=c.execute("""SELECT * FROM requirement_analyses
                 WHERE tenant_id=? AND project_id=? AND id=? FOR UPDATE""",(tenant_id,project_id,analysis_id)).fetchone()
             if not row: raise HTTPException(404,"Requirement analysis not found")

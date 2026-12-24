@@ -132,6 +132,7 @@ onMounted(loadMembers);
     </header>
 
     <div class="p-5 space-y-4">
+      <p class="text-[12px] text-light-on-surface-variant">工作职责仅用于人员身份说明，不改变项目角色、任务分派或审核权限。</p>
       <div v-if="error" role="alert" class="rounded border border-light-error/30 bg-light-error-container text-light-on-error-container px-3 py-2 text-[12px]">
         {{ error }}
       </div>

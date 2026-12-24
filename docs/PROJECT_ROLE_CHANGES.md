@@ -1,6 +1,6 @@
 # DAEP 1.1：项目成员角色与审批
 
-适用于采用此变更的 DAEP 1.1 构建。RC9 的规则见 [RC9 权限矩阵](RC9_AUTHORIZATION_MATRIX.md)。项目角色、账号角色、工作职能和 Workflow 审批是不同的授权维度；例如 QA 的 tester 职能不等于 Reviewer。
+适用于采用此变更的 DAEP 1.1 构建。RC9 的规则见 [RC9 权限矩阵](RC9_AUTHORIZATION_MATRIX.md)。项目角色、账号角色、Workflow 审批和任务/Agent 明确授权分别限定实际权限。工作职能仅身份说明，不参与权限、审批和任务筛选；例如 QA 的 tester 职能不等于 Reviewer。
 
 ## 权限矩阵
 

@@ -2,7 +2,7 @@
 import json
 from fastapi import HTTPException
 from app.core.technical_acceptance import lock_technical_requirement, require_confirmed_technical_delivery
-from app.workflow.engine.governance import project_workflow_config
+from app.workflow.engine.governance import project_workflow_config, validated_project_gate_roles
 
 def build_workflow_transition_services(*, begin_serialized_write, _lock_agent_policy_task, task_project, active_workflow_run_stages, project_workflow_config, enforce_workflow_exit, enforce_workflow_transition, enforce_workflow_stage, enforce_project_gate, project_gate_config, _close_task_agent_grants, event, now, _agent_ctx):
     """Bind application runtime dependencies without importing app.main."""
@@ -23,7 +23,7 @@ def build_workflow_transition_services(*, begin_serialized_write, _lock_agent_po
                 gate=project_gate_config(c,pid,gate_key)
                 if not gate or not gate.get('enabled',True) or gate.get('applies_to','DONE')!='REVIEW':
                     continue
-                if gate.get('required_roles'):
+                if validated_project_gate_roles(gate, gate_key):
                     raise HTTPException(403,'Agent cannot satisfy human role gates')
                 enforce_project_gate(c,pid,gate_key,a['id'],tid,'REVIEW')
             return
