@@ -870,7 +870,10 @@ export async function loadProjectBoundAgents(pid = appState.selectedProjectId) {
   }
   const seq = appState.projectSelectionSeq;
   const res = await projectApi<{ items: Array<Pick<AgentItem, 'id' | 'name' | 'description' | 'status' | 'owner_member_id' | 'tenant_id' | 'created_at' | 'updated_at' | 'last_seen_at'>> }>(`/api/v1/projects/${pid}/bound-agent-identities`);
-  if (seq === appState.projectSelectionSeq && appState.selectedProjectId === pid) appState.projectBoundAgents = res.items || [];
+  const items=expectArray(res.items);
+  if(items.some(item=>!item || typeof item.id!=='string' || !item.id || !['ACTIVE','DISABLED'].includes(item.status)))
+    throw new ApiError(502,'服务器返回了无效的项目 Agent 列表，请重试');
+  if (seq === appState.projectSelectionSeq && appState.selectedProjectId === pid) appState.projectBoundAgents = items;
 }
 
 export async function loadMyAgents() {

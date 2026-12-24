@@ -368,7 +368,7 @@ def test_operator_personal_agent_list_and_count_only_show_the_current_owner(daep
             card = page.get_by_role("article").filter(has=page.get_by_role("heading", name=name, exact=True))
             expect(card.get_by_role("button", name="重新生成 Token", exact=True)).to_be_visible()
             expect(card.get_by_role("button", name="申请接入项目", exact=True)).to_be_visible()
-            expect(card.get_by_role("button", name="配置执行授权", exact=True)).to_be_visible()
+            expect(card.get_by_role("button", name="执行授权", exact=True)).to_be_visible()
             expect(page.get_by_role("heading", name=other_name, exact=True)).to_have_count(0)
             expect(page.get_by_text(foreign["id"], exact=True)).to_have_count(0)
         finally:

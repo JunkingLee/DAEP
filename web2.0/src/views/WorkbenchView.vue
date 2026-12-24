@@ -247,12 +247,6 @@ function openResult(id: string, resultId: string) {
   appState.taskFocus = 'results';
   appState.activeTaskId = id;
 }
-function filterActiveGrants(grants: typeof appState.myTaskGrants) {
-  return grants.filter((g) => ['AUTHORIZED', 'ACCEPTED'].includes(g.status));
-}
-
-const activeExecutionGrants = computed(() => filterActiveGrants(appState.myTaskGrants));
-const issuedExecutionGrants = computed(() => filterActiveGrants(appState.myIssuedTaskGrants));
 
 </script>
 
@@ -265,8 +259,8 @@ const issuedExecutionGrants = computed(() => filterActiveGrants(appState.myIssue
       <p v-else-if="!appState.selectedProjectId">创建第一个项目，开始团队协作。</p>
       <p v-else-if="error">暂时无法更新项目动态</p>
       <p v-else-if="!feed">正在整理待办…</p>
-      <p v-else-if="qaRows.some(q=>q.state==='PENDING')">有需求等待独立 QA 验收，见「轮到我」。</p>
-      <p v-else-if="artRows.length">有制品版本等待审核，见「轮到我」。</p>
+      <p v-else-if="qaRows.some(q=>q.state==='PENDING')">有需求等待独立 QA 验收，见「待办」。</p>
+      <p v-else-if="artRows.length">有制品版本等待审核，见「待办」。</p>
       <p v-else-if="counts.all"><strong>{{counts.all}}</strong> 项待办 · {{ waiting ? waiting + ' 项需优先处理' : counts.mine + ' 项由我负责' }}</p>
       <p v-else-if="isReviewer && !qaDenied && qaBusy" role="status">任务队列已读取，正在核对独立 QA 待办…</p>
       <p v-else-if="isReviewer && !qaDenied && qaError" role="status">当前任务队列为空；独立 QA 待办尚未核实。</p>
@@ -283,9 +277,9 @@ const issuedExecutionGrants = computed(() => filterActiveGrants(appState.myIssue
     <StartupStatus section="projects" label="项目列表" />
     <StartupStatus v-if="appState.selectedProjectId" section="projectWork" label="项目成员、需求和任务" />
     <nav v-if="appState.selectedProjectId" aria-label="交接队列" class="handoff-tabs">
-      <button :aria-pressed="tab==='inbox'" @click="changeTab('inbox')">轮到我</button>
-      <button :aria-pressed="tab==='waiting'" @click="changeTab('waiting')">等回应</button>
-      <button :aria-pressed="tab==='blocked'" @click="changeTab('blocked')">项目阻塞</button>
+      <button :aria-pressed="tab==='inbox'" @click="changeTab('inbox')">待办</button>
+      <button :aria-pressed="tab==='waiting'" @click="changeTab('waiting')">跟进</button>
+      <button :aria-pressed="tab==='blocked'" @click="changeTab('blocked')">阻塞</button>
     </nav>
     <div v-if="appState.selectedProjectId || appState.startup.projects === 'ready'" class="agenda-grid">
       <section class="sheet queue" :aria-busy="pending">
@@ -348,7 +342,7 @@ const issuedExecutionGrants = computed(() => filterActiveGrants(appState.myIssue
         <p v-else-if="directBusy" role="status" class="quiet">正在核实原事项…</p>
         <button v-if="link || linkError" type="button" class="text-light-primary text-sm underline" @click="backToQueue">{{origin?'返回原队列':'返回我的队列'}}</button>
         <section class="sheet handoff-detail">
-          <header class="sheet-head"><h2>当前事项</h2><small>{{tab==='waiting'?'已发出的委派':tab==='blocked'?'我可见的阻塞':'当前身份待办'}}</small></header>
+          <header class="sheet-head"><h2>当前事项</h2></header>
           <div v-if="selectedArt && !linkError && !directError" class="handoff-body">
             <h3>{{selectedArt.task_title}} · v{{selectedArt.version_number}}</h3>
             <p>制品版本：{{selectedArt.artifact_version_id}} · {{selectedArt.run_id?'Run '+selectedArt.run_id:'未记录 Run 关联'}}</p>
@@ -402,94 +396,6 @@ const issuedExecutionGrants = computed(() => filterActiveGrants(appState.myIssue
         </section>
       </aside>
     </div>
-    <details v-if="appState.startup.agents === 'ready'" class="grants">
-      <summary>执行授权 · 收到 {{activeExecutionGrants.length}} 项，已签发 {{issuedExecutionGrants.length}} 项</summary>
-        <!-- Execution Grant: three identities are intentionally separated -->
-        <section class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-5 flex flex-col gap-5">
-          <header class="flex items-center justify-between gap-2">
-            <div>
-              <h2 class="text-[18px] font-semibold text-light-on-surface">Execution Grant 授权关系</h2>
-              <p class="text-[12px] text-light-on-surface-variant">Agent 所有人、任务负责人、Agent 三个身份分别承担管理、签发与执行职责</p>
-            </div>
-            <button
-              v-if="!isProjectClosed"
-              type="button"
-              class="px-3 py-1.5 rounded border border-light-outline-variant text-[12px] font-medium text-light-on-surface hover:bg-light-surface-container-low whitespace-nowrap shrink-0"
-              @click="appState.modals.executionGrant = true"
-            >
-              签发授权
-            </button>
-          </header>
-
-          <div class="p-3 rounded border border-light-outline-variant bg-light-surface-container-low text-[12px] text-light-on-surface-variant">
-            <span class="font-medium text-light-on-surface">关系模型：</span>
-            Agent Owner 管理 Agent 身份与安全撤销；
-            Task Assignee / Grant Issuer 为自己负责的任务签发执行权限；
-            Agent 接受后，以自身 Agent Token 执行 Scope 内动作。
-          </div>
-
-          <div>
-            <div class="flex items-center justify-between mb-2">
-              <h3 class="text-[13px] font-semibold text-light-on-surface">我的 Agent 获得的授权</h3>
-              <span class="text-[11px] text-light-on-surface-variant">Owner 视角 · {{ activeExecutionGrants.length }} 条</span>
-            </div>
-            <div v-if="!activeExecutionGrants.length" class="text-[13px] text-light-on-surface-variant py-2">
-              我的 Agent 暂无生效中的任务执行授权。
-            </div>
-            <div v-else class="flex flex-col gap-2.5">
-              <div
-                v-for="g in activeExecutionGrants"
-                :key="g.id"
-                class="p-3 rounded border border-light-outline-variant flex items-center justify-between gap-3"
-              >
-                <div class="min-w-0">
-                  <div class="text-[13px] font-medium text-light-on-surface truncate">
-                    {{ g.agent_name || g.agent_id }} → {{ g.task_title || g.task_id }}
-                  </div>
-                  <div class="text-[12px] text-light-on-surface-variant font-mono truncate">
-                    Scope：{{ g.scope.join(', ') || '未声明' }}
-                  </div>
-                </div>
-                <StatusTag
-                  :label="g.status === 'ACCEPTED' ? '已生效' : '待接受'"
-                  :tone="g.status === 'ACCEPTED' ? 'success' : 'warning'"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div class="pt-4 border-t border-light-outline-variant">
-            <div class="flex items-center justify-between mb-2">
-              <h3 class="text-[13px] font-semibold text-light-on-surface">我签发的授权</h3>
-              <span class="text-[11px] text-light-on-surface-variant">Issuer 视角 · {{ issuedExecutionGrants.length }} 条</span>
-            </div>
-            <div v-if="!issuedExecutionGrants.length" class="text-[13px] text-light-on-surface-variant py-2">
-              我尚未签发生效中的任务执行授权。
-            </div>
-            <div v-else class="flex flex-col gap-2.5">
-              <div
-                v-for="g in issuedExecutionGrants"
-                :key="g.id"
-                class="p-3 rounded border border-light-outline-variant flex items-center justify-between gap-3"
-              >
-                <div class="min-w-0">
-                  <div class="text-[13px] font-medium text-light-on-surface truncate">
-                    {{ g.agent_name || g.agent_id }} → {{ g.task_title || g.task_id }}
-                  </div>
-                  <div class="text-[12px] text-light-on-surface-variant truncate">
-                    Agent Owner：{{ g.owner_name || g.owner_member_id }}
-                    · Scope：{{ g.scope.join(', ') || '未声明' }}
-                  </div>
-                </div>
-                <StatusTag
-                  :label="g.status === 'ACCEPTED' ? '已生效' : '待接受'"
-                  :tone="g.status === 'ACCEPTED' ? 'success' : 'warning'"
-                />
-              </div>
-            </div>
-          </div>
-        </section>
-    </details>
   </div>
 </template>
 

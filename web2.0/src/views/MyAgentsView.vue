@@ -2,12 +2,14 @@
 import { computed } from 'vue';
 import { formatTime, workFunctionLabel } from '../api';
 import StatusTag from '../components/StatusTag.vue';
+import { clearAgentGrantFocus,requestAgentGrantFocus } from '../executionGrantFocus';
 import { api, appState, loadMyAgents, showToast } from '../store/appStore';
 
 const filteredMyAgents = computed(() => {
   const q = appState.searchQuery.trim().toLowerCase();
-  if (!q) return appState.myAgents;
-  return appState.myAgents.filter(
+  const owned=appState.myAgents.filter(ag=>ag.owner_member_id===appState.me?.id);
+  if (!q) return owned;
+  return owned.filter(
     (ag) =>
       ag.name.toLowerCase().includes(q) ||
       ag.id.toLowerCase().includes(q) ||
@@ -157,7 +159,7 @@ async function rotateToken(agentId: string) {
           <button
             type="button"
             class="px-3 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] font-medium text-light-on-surface hover:bg-light-surface-container-low whitespace-nowrap"
-            @click="appState.modals.agentDetailId = ag.id"
+            @click="clearAgentGrantFocus();appState.modals.agentDetailId = ag.id"
           >
             管理与历史
           </button>
@@ -178,12 +180,9 @@ async function rotateToken(agentId: string) {
           <button
             type="button"
             class="px-3 py-1.5 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container text-[12px] font-medium whitespace-nowrap"
-            @click="
-              appState.modals.executionGrantAgentId = ag.id;
-              appState.modals.executionGrant = true;
-            "
+            @click="requestAgentGrantFocus(ag.id,appState.authSessionSeq);appState.modals.agentDetailId = ag.id"
           >
-            配置执行授权
+            执行授权
           </button>
         </div>
       </article>

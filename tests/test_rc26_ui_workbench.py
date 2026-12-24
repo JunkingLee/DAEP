@@ -26,10 +26,12 @@ def test_workbench_shows_personal_agent_and_collaboration_context():
 
 
 def test_workbench_separates_agent_owner_and_grant_issuer_views():
-    assert "我的 Agent 获得的授权" in WORKBENCH
-    assert "我签发的授权" in WORKBENCH
-    assert "myIssuedTaskGrants" in WORKBENCH
-    assert "g.scope.join" in WORKBENCH
+    assert 'class="grants"' not in WORKBENCH
+    assert "myIssuedTaskGrants" not in WORKBENCH
+    records = (ROOT / "web2.0/src/components/ExecutionGrantRecords.vue").read_text(encoding="utf-8")
+    assert "/api/v1/agent-grants/me" in records
+    assert "/api/v1/agent-grants/me/issued" in records
+    assert "g.scope.join" in records
     assert "allowed_actions" not in WORKBENCH
 
 

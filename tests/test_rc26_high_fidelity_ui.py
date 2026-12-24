@@ -26,7 +26,15 @@ def test_web2_has_role_workbenches_and_governance_controls():
     assert "export const canCreateWorkItems = computed(() => isManager.value);" in STORE
     assert "work_function" in MEMBERS
     assert "独立 QA 验收队列" in WORKBENCH
-    assert "activeExecutionGrants" in WORKBENCH and "issuedExecutionGrants" in WORKBENCH
+    # Execution grants are now read in their actual Agent or Task context, not duplicated on Workbench.
+    assert "activeExecutionGrants" not in WORKBENCH and "issuedExecutionGrants" not in WORKBENCH
+    records = (ROOT / "web2.0" / "src" / "components" / "ExecutionGrantRecords.vue").read_text(encoding="utf-8")
+    agent_details = (ROOT / "web2.0" / "src" / "components" / "modals" / "AgentAndGrantModals.vue").read_text(encoding="utf-8")
+    task_details = (ROOT / "web2.0" / "src" / "components" / "modals" / "TaskDetailModal.vue").read_text(encoding="utf-8")
+    assert '<ExecutionGrantRecords mode="agent"' in agent_details
+    assert '<ExecutionGrantRecords v-if="grantRecordsOpen" mode="task"' in task_details
+    assert "/api/v1/agent-grants/me" in records and "/api/v1/agent-grants/me/issued" in records
+    assert "g.authorized_by_member_id===owner()" in records
     assert 'data-testid="open-handoff-task"' in WORKBENCH
     assert "if (page === 'governance') return isReviewer.value" in STORE
     assert "canAccessPage('governance')" in APP

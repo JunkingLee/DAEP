@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, watch, nextTick } from 'vue';
 import { formatTime } from '../../api';
 import { executionGrantMessage, isTerminalTaskStatus, terminalGrantNotice } from '../../taskUx';
 import ModalShell from '../ModalShell.vue';
 import StatusTag from '../StatusTag.vue';
+import ExecutionGrantRecords from '../ExecutionGrantRecords.vue';
+import { clearAgentGrantFocus,consumeAgentGrantFocus } from '../../executionGrantFocus';
 import {
   api,
   appState,
@@ -83,23 +85,37 @@ async function copyText(text: string, label: string) {
 const detailAgent = ref<AgentItem | null>(null);
 const detailEdit = reactive({ name: '', description: '', status: 'ACTIVE' as 'ACTIVE' | 'DISABLED' });
 
+let detailRequest=0;
+const grantFocus=ref<HTMLElement|null>(null);
 async function loadAgentDetail(aid: string) {
+  const request=++detailRequest,session=appState.authSessionSeq,owner=appState.me?.id;
+  const live=()=>request===detailRequest&&session===appState.authSessionSeq&&owner===appState.me?.id&&aid===appState.modals.agentDetailId;
+  if(!owner || !appState.myAgents.some(ag=>ag.id===aid&&ag.owner_member_id===owner))return;
   try {
     const res = await api<AgentItem>(`/api/v1/agents/${aid}`);
+    if(!live() || res.id!==aid || res.owner_member_id!==owner)return;
     detailAgent.value = res;
     detailEdit.name = res.name;
     detailEdit.description = res.description;
     detailEdit.status = res.status;
+    if(consumeAgentGrantFocus(aid,session)){
+      await nextTick();
+      if(live()){
+        grantFocus.value?.scrollIntoView({block:'start'});
+        grantFocus.value?.focus({preventScroll:true});
+      }
+    }
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '加载 Agent 详情失败', 'error');
+    if(live())showToast(err instanceof Error ? err.message : '加载 Agent 详情失败', 'error');
   }
 }
 watch(
-  () => appState.modals.agentDetailId,
-  (aid) => {
-    if (aid) loadAgentDetail(aid);
-    else detailAgent.value = null;
-  }
+  () => [appState.modals.agentDetailId,appState.authSessionSeq,appState.me?.id] as const,
+  ([aid]) => {
+    ++detailRequest;detailAgent.value=null;
+    if (aid) void loadAgentDetail(aid);
+    else clearAgentGrantFocus();
+  },{flush:'sync'}
 );
 async function saveAgentProfile() {
   const aid = appState.modals.agentDetailId;
@@ -193,6 +209,11 @@ const grantableTasks = computed(() =>
     t.assignees[0].id === appState.me?.id
   )
 );
+const grantContext=ref<{pid:string;session:number;selection:number;actor:string;tid:string|null;preferred:string}|null>(null);
+let grantRequest=0;
+const grantAgentsReady=ref(false);
+const grantAgentError=ref('');
+const currentGrantContext=()=>{const ctx=grantContext.value;return !!ctx&&appState.modals.executionGrant&&ctx.pid===appState.selectedProjectId&&ctx.session===appState.authSessionSeq&&ctx.selection===appState.projectSelectionSeq&&ctx.actor===appState.me?.id&&ctx.tid===appState.activeTaskId};
 const focusedGrantTask = computed(() => appState.tasks.find((task) => task.id === appState.activeTaskId));
 const focusedGrantHint = computed(() => {
   if (!appState.activeTaskId || grantableTasks.value.some((task) => task.id === appState.activeTaskId)) return '';
@@ -207,23 +228,21 @@ const allExecActions = [
   { key: 'task.artifact.submit', label: '提交交付物与测试报告' },
 ];
 watch(
-  () => appState.modals.executionGrant,
-  async (open) => {
-    if (open) {
-      const requestedTask = appState.activeTaskId;
-      execForm.task_id = requestedTask
-        ? (grantableTasks.value.some((task) => task.id === requestedTask) ? requestedTask : '')
-        : grantableTasks.value[0]?.id || '';
-      await loadProjectBoundAgents().catch((err) => showToast(err instanceof Error ? err.message : '加载项目 Agent 失败', 'error'));
-      const preferredId = appState.modals.executionGrantAgentId;
-      const validPreferred = appState.projectBoundAgents.some((a) => a.id === preferredId);
-      execForm.agent_id = validPreferred ? preferredId : appState.projectBoundAgents[0]?.id || '';
-      execForm.allowed_actions = ['task.read', 'task.progress.report', 'task.blocked.report', 'task.artifact.submit'];
-      execForm.duration_mode = '7';
-    } else {
-      appState.modals.executionGrantAgentId = '';
-    }
-  }
+  () => [appState.modals.executionGrant,appState.authSessionSeq,appState.projectSelectionSeq,appState.activeTaskId,appState.me?.id] as const,
+  async ([open],previous) => {
+    const request=++grantRequest;grantAgentsReady.value=false;grantAgentError.value='';
+    if(!open){grantContext.value=null;appState.modals.executionGrantAgentId='';return;}
+    if(previous?.[0]){appState.modals.executionGrant=false;return;}
+    const requestedTask=appState.activeTaskId;
+    grantContext.value={pid:appState.selectedProjectId,session:appState.authSessionSeq,selection:appState.projectSelectionSeq,actor:appState.me?.id||'',tid:requestedTask,preferred:appState.modals.executionGrantAgentId};
+    execForm.task_id=requestedTask ? (grantableTasks.value.some(task=>task.id===requestedTask)?requestedTask:'') : grantableTasks.value[0]?.id||'';
+    execForm.agent_id='';execForm.allowed_actions=['task.read','task.progress.report','task.blocked.report','task.artifact.submit'];execForm.duration_mode='7';
+    try {await loadProjectBoundAgents();} catch{if(request===grantRequest&&currentGrantContext())grantAgentError.value='无法读取本项目 Agent，请关闭后重新打开授权。';return;}
+    if(request!==grantRequest||!currentGrantContext())return;
+    grantAgentsReady.value=true;
+    const preferred=grantContext.value?.preferred;
+    execForm.agent_id=preferred ? (appState.projectBoundAgents.some(a=>a.id===preferred&&a.status==='ACTIVE')?preferred:'') : appState.projectBoundAgents.find(a=>a.status==='ACTIVE')?.id||'';
+  },{flush:'sync'}
 );
 function toggleAction(key: string) {
   const idx = execForm.allowed_actions.indexOf(key);
@@ -231,7 +250,10 @@ function toggleAction(key: string) {
   else execForm.allowed_actions.push(key);
 }
 async function submitExecutionGrant() {
-  if (!grantableTasks.value.some((t) => t.id === execForm.task_id) || !execForm.agent_id || isProjectClosed.value) return;
+  if (busy.value || !grantAgentsReady.value || !currentGrantContext() || (grantContext.value?.tid && grantContext.value.tid!==execForm.task_id)
+    || !grantableTasks.value.some(t=>t.id===execForm.task_id) || !appState.projectBoundAgents.some(ag=>ag.id===execForm.agent_id&&ag.status==='ACTIVE') || (grantContext.value?.preferred && grantContext.value.preferred!==execForm.agent_id)
+    || !execForm.allowed_actions.length || isProjectClosed.value) return;
+  const request=grantRequest;
   busy.value = true;
   try {
     await api(`/api/v1/tasks/${execForm.task_id}/agent-grants`, {
@@ -243,11 +265,13 @@ async function submitExecutionGrant() {
         expires_in_days: execForm.duration_mode === 'permanent' ? undefined : Number(execForm.duration_mode),
       }),
     });
-    appState.modals.executionGrant = false;
-    await loadMyAgents();
-    showToast('Agent 任务执行授权已签发', 'success');
+    if(request===grantRequest&&currentGrantContext()){
+      appState.modals.executionGrant = false;
+      showToast('Agent 任务执行授权已签发', 'success');
+      await loadMyAgents().catch(()=>{});
+    }
   } catch (err) {
-    showToast(executionGrantMessage(err), 'error');
+    if(request===grantRequest&&currentGrantContext())showToast(executionGrantMessage(err), 'error');
   } finally {
     busy.value = false;
   }
@@ -402,6 +426,9 @@ async function revokeCollabGrant(gid: string) {
         </button>
       </div>
 
+      <div ref="grantFocus" tabindex="-1" data-testid="agent-execution-grant-focus">
+        <ExecutionGrantRecords mode="agent" :agent-id="detailAgent.id"/>
+      </div>
       <section class="space-y-2">
         <h3 class="text-[14px] font-semibold">已绑定项目 ({{ detailAgent.projects.length }})</h3>
         <div v-if="!detailAgent.projects.length" class="text-[12px] text-light-on-surface-variant">尚未绑定至任何项目。</div>
@@ -463,7 +490,7 @@ async function revokeCollabGrant(gid: string) {
     title="签发 Agent 任务执行授权 (Execution Grant)"
     subtitle="任务负责人可为当前项目已激活绑定的 Agent 签发任务级权限；Agent 所有权与任务授权职责分离"
     max-width-class="max-w-xl"
-    @close="appState.modals.executionGrant = false"
+    @close="!busy && (appState.modals.executionGrant = false)"
   >
     <form class="space-y-4" @submit.prevent="submitExecutionGrant">
       <div
@@ -476,7 +503,7 @@ async function revokeCollabGrant(gid: string) {
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
           <label class="block text-[12px] font-medium mb-1">目标任务 *</label>
-          <select v-model="execForm.task_id" required class="w-full h-9 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px]">
+          <select v-model="execForm.task_id" :disabled="!!grantContext?.tid" required class="w-full h-9 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px]">
             <option value="" disabled>选择待执行任务…</option>
             <option v-for="t in grantableTasks" :key="t.id" :value="t.id">
               {{ t.title }} ({{ t.status }})
@@ -489,14 +516,17 @@ async function revokeCollabGrant(gid: string) {
         </div>
         <div>
           <label class="block text-[12px] font-medium mb-1">授权 Agent（已绑定本项目）*</label>
-          <select v-model="execForm.agent_id" required class="w-full h-9 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px]">
+          <select v-model="execForm.agent_id" :disabled="!grantAgentsReady || !!grantContext?.preferred || busy" required class="w-full h-9 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[13px]">
             <option value="" disabled>选择已绑定本项目的 Agent…</option>
-            <option v-for="ag in appState.projectBoundAgents" :key="ag.id" :value="ag.id">
+            <option v-for="ag in appState.projectBoundAgents.filter(a=>a.status==='ACTIVE')" :key="ag.id" :value="ag.id">
               {{ ag.name }}
             </option>
           </select>
-          <p v-if="!appState.projectBoundAgents.length" class="text-[11px] text-light-error mt-1">
-            你名下暂无绑定到当前项目的可用 Agent，请先前往「我的 Agent」完成项目绑定。
+          <p v-if="grantAgentError" role="alert" class="text-xs text-light-error">{{grantAgentError}}</p>
+          <p v-else-if="!grantAgentsReady" role="status" class="text-xs">正在核对本项目 Agent…</p>
+          <p v-else-if="grantContext?.preferred && !execForm.agent_id" class="text-xs text-light-error">指定 Agent 当前不可用，未替换成其他 Agent。</p>
+          <p v-else-if="!appState.projectBoundAgents.some(a=>a.status==='ACTIVE')" class="text-[11px] text-light-error mt-1">
+            当前项目暂无已激活绑定的 Agent，请先完成项目接入。
           </p>
         </div>
       </div>
@@ -544,10 +574,10 @@ async function revokeCollabGrant(gid: string) {
       </div>
 
       <div class="flex justify-end gap-2 pt-2">
-        <button type="button" class="h-9 px-4 rounded border border-light-outline-variant text-[13px]" @click="appState.modals.executionGrant = false">
+        <button type="button" class="h-9 px-4 rounded border border-light-outline-variant text-[13px]" :disabled="busy" @click="appState.modals.executionGrant = false">
           取消
         </button>
-        <button type="submit" :disabled="busy || isProjectClosed || !grantableTasks.length || !execForm.task_id || !execForm.agent_id" class="h-9 px-4 rounded bg-light-primary text-light-on-primary text-[13px] font-medium disabled:opacity-50">
+        <button type="submit" :disabled="busy || !grantAgentsReady || !currentGrantContext() || isProjectClosed || !grantableTasks.length || !execForm.task_id || !execForm.agent_id || !execForm.allowed_actions.length" class="h-9 px-4 rounded bg-light-primary text-light-on-primary text-[13px] font-medium disabled:opacity-50">
           签发授权
         </button>
       </div>

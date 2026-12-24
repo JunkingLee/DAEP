@@ -16,6 +16,7 @@ import { openEvidence } from '../../deliveryEvidence';
 import { artifactPath, readArtifactDecision, type ArtifactDecision } from '../../qaHandoff';
 import ModalShell from '../ModalShell.vue';
 import StatusTag from '../StatusTag.vue';
+import ExecutionGrantRecords from '../ExecutionGrantRecords.vue';
 import type { ManualArtifactRework } from '../../types';
 import {
   api,
@@ -431,6 +432,8 @@ const panelPending = ref(false);
 const panelError = ref('');
 const panelRestriction = ref('');
 const taskIsTerminal = computed(() => isTerminalTaskStatus(task.value?.status));
+const grantRecordsOpen=ref(false);
+watch(()=>[appState.activeTaskId,appState.projectSelectionSeq,appState.authSessionSeq],()=>{grantRecordsOpen.value=false;});
 const isSoleTaskAssignee = computed(() => Boolean(appState.me?.id
   && Array.isArray(task.value?.assignees)
   && task.value.assignees.length === 1
@@ -1191,7 +1194,7 @@ function toggleDep(depId: string) {
             v-if="isSoleTaskAssignee && !taskIsTerminal"
             type="button"
             class="h-8 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] font-medium hover:bg-light-surface-container-low"
-            @click="appState.modals.executionGrant = true"
+            @click="appState.modals.executionGrantAgentId='';appState.modals.executionGrant = true"
           >
             授权 Agent 执行
           </button>
@@ -1287,6 +1290,15 @@ function toggleDep(depId: string) {
         <span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>
       </button>
 
+      <section v-if="activeTab==='overview' && task.id===appState.activeTaskId && appState.tasks.some(t=>t.id===task?.id)">
+        <button v-if="(isSoleTaskAssignee && !taskIsTerminal && !isProjectClosed) || appState.myIssuedTaskGrants.some(g=>g.task_id===task?.id && g.project_id===appState.selectedProjectId && g.authorized_by_member_id===appState.me?.id)"
+          type="button" :aria-expanded="grantRecordsOpen" class="text-sm text-light-primary underline"
+          @click="grantRecordsOpen=!grantRecordsOpen">{{grantRecordsOpen?'收起执行授权记录':'查看执行授权记录'}}</button>
+        <button v-else type="button" :aria-expanded="grantRecordsOpen" class="text-xs text-light-on-surface-variant underline"
+          @click="grantRecordsOpen=!grantRecordsOpen">{{grantRecordsOpen?'收起个人签发记录':'核对我的签发记录'}}</button>
+        <ExecutionGrantRecords v-if="grantRecordsOpen" mode="task" :task-id="String(task.id)" :project-id="appState.selectedProjectId"
+          :live-task="isSoleTaskAssignee && !taskIsTerminal && !isProjectClosed"/>
+      </section>
       <!-- Tab 1: Overview & Progress & Review & Dependencies -->
       <div v-if="activeTab === 'overview'" class="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div class="space-y-4">

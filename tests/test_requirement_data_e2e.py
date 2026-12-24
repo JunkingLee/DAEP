@@ -1102,7 +1102,7 @@ def test_published_delivery_two_rounds_keep_exact_qa_and_run_receipts(daep_serve
                 return out["event_id"]
 
             e1 = decide(False, run1, a1, s1)
-            page.get_by_role("button", name="等回应", exact=True).click()
+            page.get_by_role("button", name="跟进", exact=True).click()
             page.get_by_label("独立 QA 验收队列").get_by_role("button").filter(has_text=title).click()
             old_link = page.get_by_role("link", name="本次验收回执链接").get_attribute("href")
             keys = parse_qs(old_link.split("?", 1)[1])
@@ -1126,7 +1126,7 @@ def test_published_delivery_two_rounds_keep_exact_qa_and_run_receipts(daep_serve
             assert reopened["parent_run_id"] == run1 and reopened["id"] == run2 != run1 and a2 != a1 and s1 != s2
             page.reload()
             page.get_by_label("切换当前项目").select_option(pid)
-            page.get_by_role("button", name="轮到我", exact=True).click()
+            page.get_by_role("button", name="待办", exact=True).click()
             e2 = decide(True, run2, a2, s2)
             assert e2 != e1 and api("GET", qpath, qa["token"])["decision"]["event_id"] == e2
 
