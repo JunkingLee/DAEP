@@ -106,6 +106,7 @@ export interface TaskItem {
 export type WorkflowNodeType = 'MANUAL' | 'AGENT' | 'SCRIPT' | 'CONDITION' | 'SUBWORKFLOW' | 'SYSTEM';
 
 export interface WorkflowStage {
+  run_status?: 'ACTIVE' | 'COMPLETED' | 'CANCELLED' | null;
   agent_id?: string;
   key: string;
   name: string;

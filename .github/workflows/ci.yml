@@ -88,6 +88,9 @@ jobs:
       - name: Verify QA handoff UI contract
         working-directory: web2.0
         run: node --experimental-vm-modules tests/qa-handoff.contract.mjs
+      - name: Verify Workflow canvas contract
+        working-directory: web2.0
+        run: node --experimental-vm-modules tests/workflow-canvas.contract.mjs
 
   migrations:
     runs-on: ubuntu-latest

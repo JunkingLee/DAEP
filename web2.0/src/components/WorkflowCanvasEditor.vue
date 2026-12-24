@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 import { formatSlaDuration, workflowNodeTypeMeta } from '../api';
 import type { WorkflowNodeType, WorkflowStage } from '../types';
 
@@ -8,6 +8,8 @@ const props = withDefaults(
     stages: WorkflowStage[];
     selectedKey: string;
     readonly?: boolean;
+    memberNames?: Record<string, string>;
+    agentNames?: Record<string, string>;
   }>(),
   {
     readonly: false,
@@ -16,6 +18,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   select: [key: string];
+  'select-gate': [key: string];
   'move-node': [key: string, pos: { x: number; y: number }];
   'connect-next': [fromKey: string, toKey: string];
   'connect-reject': [fromKey: string, toKey: string];
@@ -32,6 +35,26 @@ const GRID_SNAP = 12;
 
 const viewportRef = ref<HTMLElement | null>(null);
 const zoom = ref<0.85 | 1 | 1.15>(1);
+function changeZoom(event: Event) {
+  const next=Number((event.target as HTMLSelectElement | null)?.value);
+  if(next===0.85 || next===1 || next===1.15) zoom.value=next;
+}
+function nodeActor(st: WorkflowStage) {
+  const cfg = st.node_config;
+  const memberIds = cfg?.actor_member_ids || [];
+  const members = memberIds.map(id => props.memberNames?.[id] || id).join('、');
+  switch (cfg?.node_type || st.node_type) {
+    case 'AGENT': return [st.agent_id ? (props.agentNames?.[st.agent_id] || st.agent_id) : '未指定 Agent', cfg?.agent_profile_key || '未配置 Profile'].join(' · ');
+    case 'MANUAL': return members || '未指定执行成员';
+    case 'SCRIPT': return cfg?.script_registry_key || '未配置脚本';
+    case 'SUBWORKFLOW': return cfg?.subworkflow_template_id || '未配置子流程';
+    case 'CONDITION': return cfg?.condition_rules?.length ? `${cfg.condition_rules.length} 条条件` : '未配置条件';
+    case 'SYSTEM': return '系统步骤';
+    default: return '未配置执行方式';
+  }
+}
+
+const paletteOpen = ref(false);
 const hoveredEdgeId = ref<string | null>(null);
 
 const PALETTE_ITEMS: Array<{ type: WorkflowNodeType; label: string; icon: string; desc: string }> = [
@@ -47,8 +70,8 @@ function getNodePos(stage: WorkflowStage, fallbackIdx: number): { x: number; y: 
   if (stage.position && Number.isFinite(stage.position.x) && Number.isFinite(stage.position.y)) {
     return stage.position;
   }
-  const col = fallbackIdx % 5;
-  const row = Math.floor(fallbackIdx / 5);
+  const col = fallbackIdx % 3;
+  const row = Math.floor(fallbackIdx / 3);
   return {
     x: 48 + col * 252,
     y: 56 + row * 184,
@@ -71,7 +94,7 @@ const posMap = computed(() => {
 });
 
 const canvasBounds = computed(() => {
-  let maxX = 1280;
+  let maxX = 900;
   let maxY = 440;
   for (const item of positionedStages.value) {
     maxX = Math.max(maxX, item.pos.x + NODE_W + 140);
@@ -83,6 +106,8 @@ const canvasBounds = computed(() => {
 interface EdgeGeometry {
   id: string;
   kind: 'next' | 'reject';
+  ordinary: boolean;
+  gate: boolean;
   fromKey: string;
   toKey: string;
   path: string;
@@ -96,7 +121,13 @@ const edges = computed<EdgeGeometry[]>(() => {
     const from = posMap.value.get(st.key);
     if (!from) continue;
 
-    for (const targetKey of st.next_keys || []) {
+    const gate = st.node_config?.gate;
+    const approved = gate?.enabled ? gate.approved_next_key : '';
+    const rejected = gate?.enabled ? gate.rejected_next_key : '';
+    const normal = new Set(st.next_keys || []);
+    const nextTargets = new Set(normal);
+    if (approved) nextTargets.add(approved);
+    for (const targetKey of nextTargets) {
       const to = posMap.value.get(targetKey);
       if (!to) continue;
       const sx = from.x + NODE_W;
@@ -108,12 +139,28 @@ const edges = computed<EdgeGeometry[]>(() => {
       const c1y = sy;
       const c2x = tx - dx;
       const c2y = ty;
-      const path = `M ${sx} ${sy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${tx} ${ty}`;
-      const midX = 0.125 * sx + 0.375 * c1x + 0.375 * c2x + 0.125 * tx;
-      const midY = 0.125 * sy + 0.375 * c1y + 0.375 * c2y + 0.125 * ty;
+      let path = `M ${sx} ${sy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${tx} ${ty}`;
+      let midX = 0.125 * sx + 0.375 * c1x + 0.375 * c2x + 0.125 * tx;
+      let midY = 0.125 * sy + 0.375 * c1y + 0.375 * c2y + 0.125 * ty;
+      // Preserve port direction; take the clear gutter between rows, or above
+      // a row for backward/non-adjacent edges. Geometry never changes topology.
+      if (Math.abs(ty-sy) >= NODE_H+28 || (Math.abs(ty-sy)<24 && (tx<=sx || tx-sx>80))) {
+        const crossRow = Math.abs(ty-sy)>=NODE_H+28;
+        const laneY = crossRow ? (sy+ty)/2 : Math.max(8,Math.min(from.y,to.y)-24);
+        const right = sx+18;
+        const left = Math.max(8,tx-18);
+        const sign = laneY>=sy?1:-1, endSign = ty>=laneY?1:-1;
+        path = `M ${sx} ${sy} Q ${right} ${sy} ${right} ${sy+sign*10}
+          L ${right} ${laneY-sign*8} Q ${right} ${laneY} ${right+(left>=right?8:-8)} ${laneY}
+          L ${left+(left>=right?-8:8)} ${laneY} Q ${left} ${laneY} ${left} ${laneY+endSign*8}
+          L ${left} ${ty-endSign*10} Q ${left} ${ty} ${tx} ${ty}`;
+        midX=(right+left)/2;midY=laneY;
+      }
       list.push({
         id: `next:${st.key}->${targetKey}`,
         kind: 'next',
+        ordinary: normal.has(targetKey),
+        gate: approved === targetKey,
         fromKey: st.key,
         toKey: targetKey,
         path,
@@ -122,8 +169,9 @@ const edges = computed<EdgeGeometry[]>(() => {
       });
     }
 
-    if (st.reject_target_key) {
-      const to = posMap.value.get(st.reject_target_key);
+    const rejectTargets = new Set([st.reject_target_key, rejected].filter((key): key is string => !!key));
+    for (const targetKey of rejectTargets) {
+      const to = posMap.value.get(targetKey);
       if (to) {
         const sx = from.x + NODE_W / 2;
         const sy = from.y + NODE_H;
@@ -132,14 +180,16 @@ const edges = computed<EdgeGeometry[]>(() => {
         const drop = Math.max(58, Math.min(115, Math.abs(sx - tx) * 0.16 + 48));
         const c1y = sy + drop;
         const c2y = ty + drop;
-        const path = `M ${sx} ${sy} C ${sx} ${c1y}, ${tx} ${c2y}, ${tx} ${ty}`;
+        const path = targetKey === st.key ? `M ${sx-12} ${sy} C ${sx-65} ${c1y}, ${sx+65} ${c2y}, ${tx+12} ${ty}` : `M ${sx} ${sy} C ${sx} ${c1y}, ${tx} ${c2y}, ${tx} ${ty}`;
         const midX = (sx + tx) / 2;
         const midY = 0.125 * sy + 0.375 * c1y + 0.375 * c2y + 0.125 * ty;
         list.push({
-          id: `reject:${st.key}->${st.reject_target_key}`,
+          id: `reject:${st.key}->${targetKey}`,
           kind: 'reject',
+          ordinary: st.reject_target_key === targetKey,
+          gate: rejected === targetKey,
           fromKey: st.key,
-          toKey: st.reject_target_key,
+          toKey: targetKey,
           path,
           midX,
           midY,
@@ -162,6 +212,8 @@ const dragNode = ref<{
 const wireDraft = ref<{
   kind: 'next' | 'reject';
   fromKey: string;
+  startClientX: number;
+  startClientY: number;
   sx: number;
   sy: number;
   tx: number;
@@ -216,12 +268,13 @@ function onHandlePointerDown(e: PointerEvent, kind: 'next' | 'reject', st: Workf
   const sx = kind === 'next' ? pos.x + NODE_W : pos.x + NODE_W / 2;
   const sy = kind === 'next' ? pos.y + NODE_H / 2 : pos.y + NODE_H;
   const cur = clientToCanvas(e.clientX, e.clientY);
-  wireDraft.value = { kind, fromKey: st.key, sx, sy, tx: cur.x, ty: cur.y };
+  wireDraft.value = { kind, fromKey: st.key, startClientX: e.clientX, startClientY: e.clientY, sx, sy, tx: cur.x, ty: cur.y };
   window.addEventListener('pointermove', onWindowPointerMove);
   window.addEventListener('pointerup', onWindowPointerUp);
 }
 
 function onWindowPointerMove(e: PointerEvent) {
+  if (props.readonly) { cancelGesture(); return; }
   if (dragNode.value) {
     const dx = (e.clientX - dragNode.value.startClientX) / zoom.value;
     const dy = (e.clientY - dragNode.value.startClientY) / zoom.value;
@@ -251,27 +304,29 @@ function findNodeKeyAtClientPoint(clientX: number, clientY: number): string | nu
   return null;
 }
 
-function onWindowPointerUp(e: PointerEvent) {
+function cancelGesture() {
   window.removeEventListener('pointermove', onWindowPointerMove);
   window.removeEventListener('pointerup', onWindowPointerUp);
-  if (wireDraft.value) {
+  wireDraft.value = null;
+  dragNode.value = null;
+}
+watch(() => props.readonly, value => { if (value) { cancelGesture(); paletteOpen.value=false; } }, { flush: 'sync' });
+function onWindowPointerUp(e: PointerEvent) {
+  if (props.readonly) { cancelGesture(); return; }
+  if (wireDraft.value && Math.hypot(e.clientX - wireDraft.value.startClientX, e.clientY - wireDraft.value.startClientY) > 6) {
     const targetKey = findNodeKeyAtClientPoint(e.clientX, e.clientY);
-    if (targetKey && targetKey !== wireDraft.value.fromKey) {
+    if (targetKey && (targetKey !== wireDraft.value.fromKey || (wireDraft.value.kind === 'reject' && props.stages.some(st => st.key === targetKey && (st.node_config?.node_type || st.node_type) === 'AGENT')))) {
       if (wireDraft.value.kind === 'next') {
         emit('connect-next', wireDraft.value.fromKey, targetKey);
       } else if (targetKey !== 'DONE') {
         emit('connect-reject', wireDraft.value.fromKey, targetKey);
       }
     }
-    wireDraft.value = null;
   }
-  dragNode.value = null;
+  cancelGesture();
 }
 
-onUnmounted(() => {
-  window.removeEventListener('pointermove', onWindowPointerMove);
-  window.removeEventListener('pointerup', onWindowPointerUp);
-});
+onUnmounted(cancelGesture);
 
 // HTML5 Drag & Drop from Node Palette onto Canvas
 function onPaletteDragStart(e: DragEvent, nodeType: WorkflowNodeType) {
@@ -298,12 +353,25 @@ function quickAddFromPalette(nodeType: WorkflowNodeType) {
 }
 
 function removeEdge(edge: EdgeGeometry) {
-  if (props.readonly) return;
+  if (props.readonly || !edge.ordinary) return;
   if (edge.kind === 'next') {
     emit('disconnect-next', edge.fromKey, edge.toKey);
   } else {
     emit('disconnect-reject', edge.fromKey);
   }
+}
+function edgeLabel(edge: EdgeGeometry) {
+  const labels = [];
+  if (edge.ordinary) {
+    const from = props.stages.find(st => st.key === edge.fromKey);
+    labels.push(edge.kind === 'next' ? '普通推进' : (from?.node_config?.node_type || from?.node_type) === 'AGENT' ? '退回目标（含制品审核）' : '普通退回');
+  }
+  if (edge.gate) labels.push(edge.kind === 'next' ? '门禁通过' : '门禁驳回');
+  return labels.join(' / ');
+}
+function selectEdge(edge: EdgeGeometry) {
+  if (edge.gate && !props.readonly) emit('select-gate',edge.fromKey);
+  else emit('select',edge.fromKey);
 }
 </script>
 
@@ -311,39 +379,23 @@ function removeEdge(edge: EdgeGeometry) {
   <div class="border border-light-outline-variant rounded-lg overflow-hidden bg-light-surface-container-lowest flex flex-col">
     <!-- Top Palette & Canvas Toolbar -->
     <div class="px-3.5 py-2.5 border-b border-light-outline-variant bg-light-surface-container-low/60 flex flex-wrap items-center justify-between gap-2.5">
-      <div v-if="!readonly" class="flex flex-wrap items-center gap-1.5">
-        <span class="text-[11px] font-medium text-light-on-surface-variant mr-1">拖拽或点击添加节点：</span>
-        <button
-          v-for="item in PALETTE_ITEMS"
-          :key="item.type"
-          type="button"
-          draggable="true"
-          :title="`${item.desc}（拖入画布或点击添加）`"
-          class="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[11px] font-medium text-light-on-surface hover:border-light-primary cursor-grab active:cursor-grabbing"
-          @dragstart="onPaletteDragStart($event, item.type)"
-          @click="quickAddFromPalette(item.type)"
-        >
-          <span class="material-symbols-outlined text-[14px] text-light-primary" aria-hidden="true">{{ item.icon }}</span>
-          <span>{{ item.label }}</span>
-        </button>
+      <div v-if="!readonly" class="flex items-center gap-2">
+        <button type="button" class="h-8 px-3 rounded bg-light-primary text-light-on-primary text-sm font-medium"
+          :aria-expanded="paletteOpen" @click="paletteOpen = !paletteOpen">＋ 添加节点</button>
+        <span class="text-xs text-light-on-surface-variant">{{ stages.length }} 个节点</span>
       </div>
       <div v-else class="text-[12px] text-light-on-surface-variant">
         只读拓扑画布 · 点击任意节点可查看详情
       </div>
 
       <div class="flex flex-wrap items-center gap-2 shrink-0">
-        <div class="inline-flex items-center rounded border border-light-outline-variant bg-light-surface-container-lowest overflow-hidden text-[11px] font-mono tabular-nums">
-          <button
-            v-for="z in ([0.85, 1, 1.15] as const)"
-            :key="z"
-            type="button"
-            class="px-2 py-1 transition-colors"
-            :class="zoom === z ? 'bg-light-primary text-light-on-primary font-semibold' : 'text-light-on-surface-variant hover:text-light-on-surface'"
-            @click="zoom = z"
-          >
-            {{ Math.round(z * 100) }}%
-          </button>
-        </div>
+        <label class="inline-flex items-center gap-1 text-xs text-light-on-surface-variant">
+          缩放
+          <select :value="zoom" @change="changeZoom" aria-label="画布缩放"
+            class="h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-xs tabular-nums">
+            <option v-for="z in ([0.85, 1, 1.15] as const)" :key="z" :value="z">{{ Math.round(z * 100) }}%</option>
+          </select>
+        </label>
 
         <button
           v-if="!readonly"
@@ -357,7 +409,7 @@ function removeEdge(edge: EdgeGeometry) {
         <button
           v-if="!readonly"
           type="button"
-          title="按画布从左到右位置同步任务看板列顺序"
+          title="按画布从上到下、同一行从左到右同步任务看板列顺序"
           class="h-7 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[11px] font-medium text-light-on-surface hover:bg-light-surface-container-low inline-flex items-center gap-1"
           @click="emit('sync-order')"
         >
@@ -367,10 +419,24 @@ function removeEdge(edge: EdgeGeometry) {
       </div>
     </div>
 
+    <div v-if="!readonly && paletteOpen" role="group" aria-label="可添加节点"
+      class="px-3 py-2 border-b border-light-outline-variant bg-light-surface-container-lowest flex flex-wrap items-center gap-2"
+      @keydown.esc.stop.prevent="paletteOpen = false">
+      <span class="text-xs text-light-on-surface-variant">点击添加或拖入画布：</span>
+      <button v-for="item in PALETTE_ITEMS" :key="item.type" type="button" draggable="true"
+        :title="`${item.desc}（拖入画布或点击添加）`"
+        class="inline-flex items-center gap-1 px-2 py-1 rounded border border-light-outline-variant text-xs font-medium hover:border-light-primary cursor-grab"
+        @dragstart="onPaletteDragStart($event, item.type)"
+        @click="quickAddFromPalette(item.type); paletteOpen = false">
+        <span class="material-symbols-outlined text-sm text-light-primary" aria-hidden="true">{{ item.icon }}</span>
+        {{ item.label }}
+      </button>
+    </div>
+
     <!-- Interactive Dot-Grid Canvas -->
     <div
       ref="viewportRef"
-      class="relative h-[430px] overflow-auto select-none"
+      class="relative min-h-[430px] h-[60vh] overflow-auto select-none"
       style="background-color: #f8f9fa; background-image: radial-gradient(#cbd5e1 1px, transparent 1px); background-size: 20px 20px;"
       @dragover.prevent
       @drop.prevent="onCanvasDrop"
@@ -410,48 +476,42 @@ function removeEdge(edge: EdgeGeometry) {
                 :d="edge.path"
                 fill="none"
                 :stroke="edge.kind === 'reject' ? '#d93025' : '#1a73e8'"
-                :stroke-width="hoveredEdgeId === edge.id ? 2.5 : 1.75"
+                :stroke-width="hoveredEdgeId === edge.id || selectedKey === edge.fromKey ? 3.25 : 2.15"
                 :stroke-dasharray="edge.kind === 'reject' ? '5 4' : undefined"
                 :marker-end="edge.kind === 'reject' ? 'url(#wf-arrow-reject)' : 'url(#wf-arrow-next)'"
                 opacity="0.88"
               />
-              <!-- Invisible wider hit target for hover/click delete -->
+              <!-- Both semantics remain intact even if the paths visually coincide. -->
               <path
-                v-if="!readonly"
                 :d="edge.path"
                 fill="none"
                 stroke="transparent"
-                stroke-width="14"
+                stroke-width="16"
                 class="pointer-events-auto cursor-pointer"
                 @mouseenter="hoveredEdgeId = edge.id"
                 @mouseleave="hoveredEdgeId = null"
-                @click.stop="removeEdge(edge)"
+                @click.stop="selectEdge(edge)"
               />
-              <g
-                v-if="!readonly && (hoveredEdgeId === edge.id || edge.fromKey === selectedKey)"
+              <g role="button" tabindex="0" :aria-label="`${edge.fromKey} 到 ${edge.toKey}：${edgeLabel(edge)}`"
+                :data-edge-kind="edge.gate ? (edge.ordinary ? 'ordinary-and-gate' : 'gate') : 'ordinary'"
+                class="pointer-events-auto cursor-pointer" @click.stop="selectEdge(edge)"
+                @keydown.enter.prevent="selectEdge(edge)" @keydown.space.prevent="selectEdge(edge)">
+                <title>{{ edgeLabel(edge) }}</title>
+                <circle :cx="edge.midX" :cy="edge.midY" r="8" fill="transparent"/>
+                <text v-if="edge.gate || edge.kind === 'reject'" :x="edge.midX" :y="edge.midY - 7" text-anchor="middle" font-size="11" font-weight="600"
+                  paint-order="stroke" stroke="#f8f9fa" stroke-width="5" stroke-linejoin="round"
+                  :fill="edge.kind === 'reject' ? '#b42318' : '#174ea6'">{{ edgeLabel(edge) }}</text>
+              </g>
+              <g v-if="!readonly && edge.ordinary && (hoveredEdgeId === edge.id || edge.fromKey === selectedKey)"
+                role="button" tabindex="0" :aria-label="`断开普通${edge.kind === 'next' ? '推进' : '退回'}连线：${edge.fromKey} 到 ${edge.toKey}`"
                 class="pointer-events-auto cursor-pointer"
-                @mouseenter="hoveredEdgeId = edge.id"
-                @mouseleave="hoveredEdgeId = null"
-                @click.stop="removeEdge(edge)"
-              >
-                <circle
-                  :cx="edge.midX"
-                  :cy="edge.midY"
-                  r="9"
-                  fill="#ffffff"
-                  :stroke="edge.kind === 'reject' ? '#d93025' : '#1a73e8'"
-                  stroke-width="1.25"
-                />
-                <text
-                  :x="edge.midX"
-                  :y="edge.midY + 3.5"
-                  text-anchor="middle"
-                  font-size="11"
-                  font-weight="600"
-                  :fill="edge.kind === 'reject' ? '#d93025' : '#1a73e8'"
-                >
-                  ×
-                </text>
+                @mouseenter="hoveredEdgeId = edge.id" @mouseleave="hoveredEdgeId = null"
+                @keydown.enter.prevent="removeEdge(edge)" @keydown.space.prevent="removeEdge(edge)"
+                @click.stop="removeEdge(edge)">
+                <circle :cx="edge.midX" :cy="edge.midY + 9" r="10" fill="#fff"
+                  :stroke="edge.kind === 'reject' ? '#b42318' : '#174ea6'" stroke-width="1.5"/>
+                <text :x="edge.midX" :y="edge.midY + 13" text-anchor="middle" font-size="13" font-weight="700"
+                  :fill="edge.kind === 'reject' ? '#b42318' : '#174ea6'">×</text>
               </g>
             </g>
 
@@ -470,10 +530,10 @@ function removeEdge(edge: EdgeGeometry) {
           <div
             v-for="{ stage: st, pos } in positionedStages"
             :key="st.key"
-            class="absolute rounded-lg border bg-light-surface-container-lowest p-3 flex flex-col justify-between transition-shadow"
+            class="absolute rounded-lg border bg-light-surface-container-lowest px-3 py-2 flex flex-col justify-between transition-shadow"
             :class="[
               selectedKey === st.key
-                ? 'border-light-primary ring-2 ring-light-primary/20 z-20'
+                ? 'border-light-primary ring-2 ring-light-primary z-20 shadow-md'
                 : 'border-light-outline-variant hover:border-light-outline z-10',
               readonly ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing',
             ]"
@@ -483,6 +543,8 @@ function removeEdge(edge: EdgeGeometry) {
               width: `${NODE_W}px`,
               height: `${NODE_H}px`,
             }"
+            role="button" tabindex="0" :aria-label="`节点 ${st.name}`" :aria-pressed="selectedKey === st.key"
+            @keydown.enter.self.prevent="emit('select',st.key)" @keydown.space.self.prevent="emit('select',st.key)"
             @pointerdown="onNodePointerDown($event, st, pos)"
           >
             <!-- Left Input Anchor Indicator -->
@@ -502,17 +564,19 @@ function removeEdge(edge: EdgeGeometry) {
                 <span class="font-mono tabular-nums text-light-outline shrink-0">#{{ st.order }}</span>
               </div>
               <div class="text-[13px] font-semibold text-light-on-surface truncate">{{ st.name }}</div>
+              <div class="text-[11px] text-light-on-surface-variant truncate" :title="nodeActor(st)">{{ nodeActor(st) }}</div>
               <div class="font-mono text-[10px] text-light-on-surface-variant truncate">
                 {{ st.key }}
-                <span v-if="st.approval_member_id"> · 审:指定成员</span>
-                <span v-else-if="st.approval_role !== 'none'"> · 审:{{ st.approval_role }}</span>
+                <span v-if="st.node_config?.gate?.enabled"> · 门禁审核</span>
+                <span v-else-if="st.approval_member_id"> · 传统审核:{{ props.memberNames?.[st.approval_member_id] || st.approval_member_id }}</span>
+                <span v-else-if="st.approval_role && st.approval_role !== 'none'"> · 传统审核:{{ st.approval_role }}</span>
               </div>
             </div>
 
             <div class="pt-1.5 border-t border-light-outline-variant/60 flex items-center justify-between text-[10px] font-mono tabular-nums text-light-on-surface-variant">
               <span>SLA {{ formatSlaDuration(st.sla_seconds) }}</span>
               <span v-if="st.reject_target_key" class="text-light-error">↩ {{ st.reject_target_key }}</span>
-              <span v-else>{{ st.next_keys.length ? `→ ${st.next_keys.length} 出口` : '终点' }}</span>
+              <span v-else>{{ st.next_keys.length ? `→ ${st.next_keys.length} 普通出口` : '无普通出口' }}</span>
             </div>
 
             <!-- Right Forward Output Handle (Drag to connect next_keys) -->
@@ -550,7 +614,8 @@ function removeEdge(edge: EdgeGeometry) {
           <span class="w-2.5 h-2.5 rounded-full bg-light-error inline-block" />
           底部红点拖向目标节点 = 退回环路 (reject_target_key)
         </span>
-        <span v-if="!readonly">点击连线上的 × 可断开连接 · 拖拽卡片自由调整位置</span>
+        <span>门禁通过 / 门禁驳回：发布版门禁分支；普通连线不等于门禁。</span>
+        <span v-if="!readonly">点击连线定位配置；× 仅删除普通连线 · 拖拽卡片调整位置</span>
       </div>
     </div>
   </div>

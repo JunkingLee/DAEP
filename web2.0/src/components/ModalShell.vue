@@ -5,6 +5,7 @@ const props = withDefaults(
   defineProps<{
     open: boolean;
     drawer?: boolean;
+    wide?: boolean;
     title: string;
     subtitle?: string;
     maxWidthClass?: string;
@@ -61,7 +62,7 @@ watch(dialog, (node, _, cleanup) => {
     ref="dialog"
     tabindex="-1"
     class="fixed inset-0 z-50 flex items-center justify-center bg-light-on-surface/45 p-4"
-    :class="{'task-drawer': drawer}"
+    :class="{'task-drawer': drawer, 'workflow-wide': wide}"
     :aria-label="title"
     role="dialog"
     aria-modal="true"
@@ -69,7 +70,7 @@ watch(dialog, (node, _, cleanup) => {
   >
     <div
       class="w-full bg-light-surface-container-lowest border border-light-outline-variant rounded-lg flex flex-col max-h-[90vh] overflow-hidden"
-      :class="maxWidthClass"
+      :class="[maxWidthClass,wide?'wide-shell':'']"
     >
       <header class="px-6 py-4 border-b border-light-outline-variant flex items-center justify-between gap-4 shrink-0 bg-light-surface-container-lowest">
         <div class="min-w-0">
@@ -85,9 +86,14 @@ watch(dialog, (node, _, cleanup) => {
           <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
         </button>
       </header>
-      <div class="p-6 overflow-y-auto flex-1">
+      <div class="p-6 overflow-y-auto flex-1" :class="{'wide-body':wide}">
         <slot />
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.workflow-wide{padding:8px}.wide-shell{max-height:calc(100dvh - 16px);width:100%;max-width:none}.wide-shell>header{padding:10px 16px}.wide-body{padding:12px 16px;min-height:0}
+@media(max-width:900px){.workflow-wide{padding:0}.wide-shell{max-height:100dvh;border-radius:0}.wide-body{padding:8px}}
+</style>

@@ -23,7 +23,7 @@ import {
   refreshCurrentProject,
   showToast,
 } from '../../store/appStore';
-import type { MemberCandidate, WorkflowNodeType, WorkflowStage, WorkflowNodeConfig, WorkflowVersion } from '../../types';
+import type { MemberCandidate, WorkflowNodeType, WorkflowStage, WorkflowNodeConfig, WorkflowVersion, WorkflowConfig } from '../../types';
 
 const busy = ref(false);
 
@@ -81,34 +81,110 @@ const EVIDENCE_OPTIONS = ['design_doc', 'git_commit', 'test_report', 'pull_reque
 
 const wfEnabled = ref(true);
 const wfViewMode = ref<'canvas' | 'list'>('canvas');
+const inspectorTab = ref<'basic'|'flow'|'advanced'>('basic');
+const legacyApprovalOpen=ref(false);
+const workflowBusy=ref(false);
+const editorScope=ref<{project:string;actor:string;session:number;generation:number}|null>(null);
+let editorGeneration=0,versionReadSeq=0;
+const versionState=ref<'loading'|'ready'|'error'>('loading');
+function sameEditor(scope=editorScope.value){
+  return !!scope && editorScope.value===scope && appState.modals.workflowDesigner &&
+    appState.selectedProjectId===scope.project && appState.me?.id===scope.actor &&
+    appState.authSessionSeq===scope.session && isManager.value;
+}
+const designerReadonly=computed(()=>!sameEditor()||isProjectClosed.value||workflowBusy.value);
+function clearDesigner(){
+  editorGeneration++;versionReadSeq++;editorScope.value=null;workflowBusy.value=false;
+  versions.value=[];versionId.value='';wfStages.value=[];openedWorkflow.value='';
+  selectedStageKey.value='';workflowError.value=null;
+}
+watch([()=>appState.selectedProjectId,()=>appState.authSessionSeq,()=>appState.me?.id,isManager],()=>{
+  if(editorScope.value&&!sameEditor()){
+    clearDesigner();appState.modals.workflowDesigner=false;
+  }
+},{flush:'sync'});
+function appendOrdinary(stage:WorkflowStage,event:Event){
+  const select=event.target as HTMLSelectElement;const key=select.value;select.value='';
+  if(!designerReadonly.value&&key&&key!==stage.key&&wfStages.value.some(s=>s.key===key)&&!stage.next_keys.includes(key))toggleStageNextKey(stage,key);
+}
+const memberNames=computed(()=>Object.fromEntries(appState.projectMembers.map(m=>[m.id,m.name])));
+const agentNames=computed(()=>Object.fromEntries(appState.projectBoundAgents.map(a=>[a.id,a.name+' · '+(memberNames.value[a.owner_member_id]||a.owner_member_id)])));
+function inspectGate(key:string){selectedStageKey.value=key;void openFlowSection('gate');}
+async function openFlowSection(section:'completion'|'outlets'|'gate'){
+  const scope=editorScope.value,key=selectedStage.value?.key;
+  inspectorTab.value='flow';await nextTick();
+  if(!sameEditor(scope)||selectedStage.value?.key!==key||inspectorTab.value!=='flow')return;
+  const target=inspector.value?.querySelector<HTMLElement>('[data-flow-section="'+section+'"]');
+  target?.focus({preventScroll:true});
+  target?.scrollIntoView({block:'nearest',inline:'nearest'});
+}
+function selectStage(key:string){selectedStageKey.value=key;inspectorTab.value='basic';legacyApprovalOpen.value=false;}
+function stageName(key:string){return wfStages.value.find(s=>s.key===key)?.name||key;}
+function completionLabel(stage:WorkflowStage){
+  const kind=stage.node_config?.node_type||stage.node_type;
+  return kind==='MANUAL'?'指定成员完成人工执行':kind==='AGENT'?'执行成功且正式产物人工审核通过':kind==='SYSTEM'?'明确执行系统节点': '当前发布版不支持该节点';
+}
+function outletLabel(stage:WorkflowStage){
+  const gate=stage.node_config?.gate;
+  if(gate?.enabled)return '审批通过：'+(gate.approved_next_key?stageName(gate.approved_next_key):'待配置');
+  return stage.next_keys.length?stage.next_keys.map(stageName).join('、'):'无普通出口（发布版终点；传统流程可能按序补齐）';
+}
+function publishIssue(stage:WorkflowStage):{message:string;tab:'basic'|'flow'|'advanced'}|null{
+  const cfg=normalizedStageNodeConfig(stage),kind=cfg.node_type;
+  if(!stage.name.trim())return {message:'请填写节点名称',tab:'basic'};
+  if(!['MANUAL','AGENT','SYSTEM'].includes(kind))return {message:'当前发布版仅支持人工、Agent 与系统节点',tab:'basic'};
+  if(stage.run_status && stage.run_status!=='ACTIVE')return {message:'发布版 Run 只能在执行终点后结束；请检查传统生命周期状态',tab:'advanced'};
+  const isMember=(id:string)=>appState.projectMembers.some(m=>m.id===id);
+  const exists=(key:string)=>!!key&&wfStages.value.some(s=>s.key===key);
+  if(kind==='MANUAL'&&(!cfg.actor_member_ids?.length||!cfg.actor_member_ids.every(isMember)))return {message:'请选择当前项目中的人工执行人（可多人）',tab:'basic'};
+  if(kind==='AGENT'){
+    if(!stage.agent_id||!appState.projectBoundAgents.some(a=>a.id===stage.agent_id))return {message:'请选择已获准接入项目的 Agent',tab:'basic'};
+    if(!cfg.agent_profile_key||!/^[a-z][a-z0-9_.-]{0,63}$/.test(cfg.agent_profile_key))return {message:'请配置合法的 Agent Profile Key',tab:'basic'};
+    if(!exists(stage.reject_target_key||''))return {message:'请选择 Agent 产物审核驳回后的返工目标',tab:'flow'};
+  }
+  if(cfg.gate?.enabled && (!cfg.gate.key||!cfg.gate.approver_member_ids.length||!cfg.gate.approver_member_ids.every(isMember)||!exists(cfg.gate.approved_next_key)||!exists(cfg.gate.rejected_next_key)))
+    return {message:'请补齐执行后审批人以及通过与驳回目标',tab:'flow'};
+  if(stage.next_keys.some(key=>!exists(key)))return {message:'流转目标不存在',tab:'flow'};
+  if(stage.approval_member_id==='')return {message:'请选择指定审批人',tab:'flow'};
+  return null;
+}
+function checkPublication(notify=true){
+  if(!wfStages.value.length){showToast('请先添加节点','error');return false;}
+  for(const stage of wfStages.value){
+    const issue=publishIssue(stage);
+    if(issue){void showWorkflowError('节点「'+stage.name+'」：'+issue.message,stage.key,stage.approval_member_id==='',issue.tab);return false;}
+  }
+  workflowError.value=null;if(notify)showToast('已检查发布所需的基本配置，仍以服务端校验为准','success');return true;
+}
 const wfTemplateId = ref<string | null>(null);
 const wfTemplateName = ref<string | null>(null);
 const wfStages = ref<WorkflowStage[]>([]);
 const versions = ref<WorkflowVersion[]>([]);
 const versionId = ref('');
 
-async function loadVersions() {
-  const project = appState.selectedProjectId;
-  versions.value = [];
-  versionId.value = '';
-  if (!project) return;
-  try {
-    const result = await api<{items: WorkflowVersion[]}>(`/api/v1/projects/${project}/workflow-versions`);
-    if (project === appState.selectedProjectId) versions.value = result.items;
-  } catch (error) {
-    showToast(error instanceof Error ? error.message : '版本列表加载失败', 'error');
+async function loadVersions(scope=editorScope.value) {
+  if(!scope||!sameEditor(scope))return;
+  const read=++versionReadSeq;
+  versionState.value='loading';
+  try{
+    const result=await api<{items:WorkflowVersion[]}>(`/api/v1/projects/${scope.project}/workflow-versions`);
+    if(sameEditor(scope)&&read===versionReadSeq){versions.value=result.items;versionState.value='ready';}
+  }catch{
+    if(sameEditor(scope)&&read===versionReadSeq)versionState.value='error';
   }
 }
 
 function editVersion() {
+  if(workflowBusy.value||!sameEditor())return;
   const version = versions.value.find(item => item.id === versionId.value);
   if (!version) return;
+  if(hasWorkflowDraft.value&&!window.confirm('当前草稿尚未保存，确认载入已发布版本并替换草稿？')){versionId.value='';return;}
   const stages: WorkflowStage[] = JSON.parse(JSON.stringify(version.stages));
   wfStages.value = ensureCanvasPositions(stages.map(stage => ({
     ...stage, node_type: stage.node_config?.node_type,
     approval_member_id: stage.approval_member_id?.trim() || null,
   })));
-  selectedStageKey.value = stages[0]?.key || '';
+  selectStage(stages[0]?.key || '');
 }
 
 function toggleGate(stage: WorkflowStage, enabled: boolean) {
@@ -120,8 +196,9 @@ function toggleGate(stage: WorkflowStage, enabled: boolean) {
 }
 
 async function publishVersion() {
-  if (busy.value || !appState.selectedProjectId || isProjectClosed.value) return;
-  busy.value = true;
+  const scope=editorScope.value;
+  if(!scope||designerReadonly.value||!checkPublication(false))return;
+  workflowBusy.value=true;
   try {
     const stages = wfStages.value.map((stage, index) => ({
       key: stage.key, name: stage.name, order: index + 1,
@@ -129,18 +206,22 @@ async function publishVersion() {
       reject_target_key: stage.node_type === 'AGENT' ? stage.reject_target_key : undefined,
       next_keys: stage.next_keys, node_config: normalizedStageNodeConfig(stage),
       approval_role: stage.approval_role, approval_member_id: stage.approval_member_id || null,
-      sla_seconds: stage.sla_seconds,
+      sla_seconds: stage.sla_seconds, run_status:stage.run_status,
     }));
-    const version = await api<WorkflowVersion>(`/api/v1/projects/${appState.selectedProjectId}/workflow-versions`, {
+    const version = await api<WorkflowVersion>(`/api/v1/projects/${scope.project}/workflow-versions`, {
       method: 'POST', body: JSON.stringify({stages}),
     });
-    await loadVersions();
-    versionId.value = version.id;
+    if(!sameEditor(scope))return;
+    versions.value=[version,...versions.value.filter(v=>v.id!==version.id)];versionId.value=version.id;
     showToast(`工作流 v${version.version_number} 已发布，创建任务时可选用`, 'success');
+    await loadVersions(scope);
   } catch (error) {
-    showToast(error instanceof Error ? error.message : '版本发布失败', 'error');
+    if(!sameEditor(scope))return;
+    const message=error instanceof Error?error.message:'版本发布失败';
+    const key=wfStages.value.find(st=>message.startsWith(st.key+':'))?.key;
+    void showWorkflowError(message,key,false,key&&/target|gate|transition/.test(message)?'flow':'basic');
   } finally {
-    busy.value = false;
+    if(sameEditor(scope))workflowBusy.value=false;
   }
 }
 const selectedStageKey = ref<string>('');
@@ -184,7 +265,7 @@ function defaultNodeConfig(nodeType: WorkflowNodeType, stageKey = ''): WorkflowN
 
 function normalizedStageNodeConfig(stage: WorkflowStage): WorkflowNodeConfig {
   const base = defaultNodeConfig(stage.node_type || stage.node_config?.node_type || 'MANUAL', stage.key);
-  const cfg = stage.node_config ? { ...base, ...stage.node_config } : base;
+  const cfg = stage.node_config ? { ...base, ...JSON.parse(JSON.stringify(stage.node_config)) } : base;
   cfg.node_type = stage.node_type || cfg.node_type;
   cfg.actor_member_ids = cfg.node_type === 'MANUAL' ? [...(cfg.actor_member_ids || [])] : [];
   if (cfg.node_type !== 'AGENT') cfg.agent_profile_key = null;
@@ -208,15 +289,9 @@ function ensureCanvasPositions(stages: WorkflowStage[]): WorkflowStage[] {
     if (s.position && Number.isFinite(s.position.x) && Number.isFinite(s.position.y)) {
       return s;
     }
-    const col = idx % 5;
-    const row = Math.floor(idx / 5);
-    return {
-      ...s,
-      position: {
-        x: 48 + col * 248,
-        y: 56 + row * 184 + (col % 2 === 1 ? 28 : 0),
-      },
-    };
+    const col = idx % 3;
+    const row = Math.floor(idx / 3);
+    return { ...s, position: { x: 48 + col * 252, y: 56 + row * 184 } };
   });
 }
 
@@ -232,13 +307,14 @@ function roleCount(role: string) {
   return appState.projectMembers.filter(member => member.project_role === role).length;
 }
 function closeWorkflowDesigner() {
-  if (busy.value || (hasWorkflowDraft.value && !window.confirm('工作流还有未保存的修改，确定放弃吗？'))) return;
+  if (workflowBusy.value || (hasWorkflowDraft.value && !window.confirm('工作流还有未保存的修改，确定放弃吗？'))) return;
   appState.modals.workflowDesigner = false;
 }
-async function showWorkflowError(message: string, stageKey?: string, approval = false) {
+async function showWorkflowError(message: string, stageKey?: string, approval = false, tab:'basic'|'flow'|'advanced'=approval?'flow':'basic') {
   workflowError.value = { message, stageKey, approval };
   if (stageKey && wfStages.value.some(stage => stage.key === stageKey)) {
     selectedStageKey.value = stageKey;
+    inspectorTab.value=tab;legacyApprovalOpen.value=approval;
     await nextTick();
     inspector.value?.scrollIntoView?.({ block: 'nearest' });
   }
@@ -248,13 +324,18 @@ async function showWorkflowError(message: string, stageKey?: string, approval = 
 watch(
   () => appState.modals.workflowDesigner,
   (open) => {
+    if(!open){clearDesigner();return;}
     if (open) {
+      if(!appState.selectedProjectId||!appState.me||!isManager.value||!appState.workflow){
+        appState.modals.workflowDesigner=false;showToast('项目工作流尚未核实，请刷新项目后再打开编排器','error');return;
+      }
+      editorScope.value={project:appState.selectedProjectId,actor:appState.me.id,session:appState.authSessionSeq,generation:++editorGeneration};
       void loadVersions();
-      wfEnabled.value = Boolean(appState.workflow?.enabled ?? true);
-      wfViewMode.value = 'canvas';
+      wfEnabled.value = Boolean(appState.workflow.enabled);
+      wfViewMode.value = 'canvas';inspectorTab.value='basic';legacyApprovalOpen.value=false;
       wfTemplateId.value = appState.workflow?.template_id ?? null;
       wfTemplateName.value = appState.workflow?.template_name ?? null;
-      const cloned = [...(appState.workflow?.stages || [])]
+      const cloned = (JSON.parse(JSON.stringify(appState.workflow.stages)) as WorkflowStage[])
         .sort((a, b) => a.order - b.order)
         .map((s) => ({
           ...s,
@@ -274,15 +355,16 @@ watch(
       workflowError.value = null;
       openedWorkflow.value = workflowSnapshot.value;
     }
-  }
+  },{flush:'sync'}
 );
 
 function loadPresetIntoDraft() {
   const tpl = appState.workflowTemplates.find((t) => t.id === presetPickId.value);
-  if (!tpl) return;
+  if (!tpl||designerReadonly.value) return;
+  if(hasWorkflowDraft.value&&!window.confirm('当前草稿尚未保存，确认载入模板并替换草稿？'))return;
   wfTemplateId.value = tpl.id;
   wfTemplateName.value = tpl.name;
-  const cloned = tpl.stages.map((s) => ({
+  const cloned = (JSON.parse(JSON.stringify(tpl.stages)) as WorkflowStage[]).map((s) => ({
     ...s,
     node_type: s.node_type || s.node_config?.node_type || 'MANUAL',
     node_config: normalizedStageNodeConfig({ ...s, node_type: s.node_type || s.node_config?.node_type || 'MANUAL' }),
@@ -328,7 +410,7 @@ function addStage() {
   } else {
     wfStages.value.push(stage);
   }
-  selectedStageKey.value = key;
+  selectStage(key);
   newStage.key = '';
   newStage.name = '';
 }
@@ -376,7 +458,7 @@ function onDropNewNode(nodeType: WorkflowNodeType, pos: { x: number; y: number }
   } else {
     wfStages.value.push(stage);
   }
-  selectedStageKey.value = key;
+  selectStage(key);
   showToast(`已在画布新增节点 ${key}，可拖线连接并修改属性`, 'success');
 }
 
@@ -396,7 +478,7 @@ function onConnectNext(fromKey: string, toKey: string) {
 
 function onConnectReject(fromKey: string, toKey: string) {
   const st = wfStages.value.find((s) => s.key === fromKey);
-  if (!st || fromKey === toKey || toKey === 'DONE') return;
+  if (!st || (fromKey === toKey && st.node_type!=='AGENT') || toKey === 'DONE') return;
   st.reject_target_key = toKey;
   showToast(`已设置退回环路：${fromKey} ↩ ${toKey}`, 'success');
 }
@@ -415,22 +497,19 @@ function onDisconnectReject(fromKey: string) {
 
 function onAutoLayoutCanvas() {
   wfStages.value.forEach((st, idx) => {
-    const col = idx % 5;
-    const row = Math.floor(idx / 5);
-    st.position = {
-      x: 48 + col * 248,
-      y: 56 + row * 184 + (col % 2 === 1 ? 28 : 0),
-    };
+    const col = idx % 3;
+    const row = Math.floor(idx / 3);
+    st.position = { x: 48 + col * 252, y: 56 + row * 184 };
   });
   showToast('已自动对齐画布节点位置', 'success');
 }
 
 function onSyncOrderFromCanvas() {
-  wfStages.value.sort((a, b) => (a.position?.x ?? 0) - (b.position?.x ?? 0) || (a.position?.y ?? 0) - (b.position?.y ?? 0));
+  wfStages.value.sort((a, b) => (a.position?.y ?? 0) - (b.position?.y ?? 0) || (a.position?.x ?? 0) - (b.position?.x ?? 0));
   wfStages.value.forEach((s, idx) => {
     s.order = idx + 1;
   });
-  showToast('已按画布左右顺序同步阶段与看板列序', 'success');
+  showToast('已按画布从上到下、同一行从左到右同步阶段与看板列序', 'success');
 }
 
 function moveStage(idx: number, delta: -1 | 1) {
@@ -446,6 +525,9 @@ function removeStage(idx: number) {
   for (const st of wfStages.value) {
     st.next_keys = st.next_keys.filter((k) => k !== key);
     if (st.reject_target_key === key) st.reject_target_key = null;
+    const gate=st.node_config?.gate;
+    if(gate?.approved_next_key===key)gate.approved_next_key='';
+    if(gate?.rejected_next_key===key)gate.rejected_next_key='';
   }
   if (selectedStageKey.value === key) {
     selectedStageKey.value = wfStages.value[0]?.key || '';
@@ -488,7 +570,8 @@ function setStageApprovalMode(stage: WorkflowStage, mode: string) {
 }
 
 async function saveWorkflow() {
-  if (!appState.selectedProjectId || isProjectClosed.value) return;
+  const scope=editorScope.value;
+  if(!scope||designerReadonly.value)return;
 
   workflowError.value = null;
   for (const stage of wfStages.value) {
@@ -502,31 +585,31 @@ async function saveWorkflow() {
     }
     stage.node_config = normalizedStageNodeConfig(stage);
     stage.node_config.node_type = stage.key === 'DONE' ? 'SYSTEM' : stage.node_type;
+    const g=stage.node_config.gate;
+    if(g?.enabled && (!g.key||!g.approver_member_ids.length||!g.rejected_next_key)){
+      void showWorkflowError('节点「'+stage.name+'」的执行后门禁配置不完整',stage.key,false,'flow');return;
+    }
     if (stage.node_config.node_type === 'AGENT' && !stage.node_config.agent_profile_key) {
-      selectedStageKey.value = stage.key;
-      showToast(`节点「${stage.name}」需要配置 Agent Profile Key`, 'error');
+      void showWorkflowError(`节点「${stage.name}」需要配置 Agent Profile Key`,stage.key,false,'basic');
       return;
     }
     if (stage.node_config.node_type === 'SCRIPT' && !stage.node_config.script_registry_key) {
-      selectedStageKey.value = stage.key;
-      showToast(`节点「${stage.name}」需要配置 Script Registry Key`, 'error');
+      void showWorkflowError(`节点「${stage.name}」需要配置 Script Registry Key`,stage.key,false,'advanced');
       return;
     }
     if (stage.node_config.node_type === 'CONDITION' && !stage.node_config.condition_rules.length) {
-      selectedStageKey.value = stage.key;
-      showToast(`节点「${stage.name}」至少需要一条条件规则`, 'error');
+      void showWorkflowError(`节点「${stage.name}」至少需要一条条件规则`,stage.key,false,'advanced');
       return;
     }
     if (stage.node_config.node_type === 'SUBWORKFLOW' && !stage.node_config.subworkflow_template_id) {
-      selectedStageKey.value = stage.key;
-      showToast(`节点「${stage.name}」需要配置子流程模板 ID`, 'error');
+      void showWorkflowError(`节点「${stage.name}」需要配置子流程模板 ID`,stage.key,false,'advanced');
       return;
     }
   }
 
-  busy.value = true;
+  workflowBusy.value=true;
   try {
-    await api(`/api/v1/projects/${appState.selectedProjectId}/workflow`, {
+    const receipt=await api<{project_id:string;config:WorkflowConfig}>(`/api/v1/projects/${scope.project}/workflow`, {
       method: 'PUT',
       body: JSON.stringify({
         enabled: wfEnabled.value,
@@ -543,10 +626,23 @@ async function saveWorkflow() {
         })),
       }),
     });
-    appState.modals.workflowDesigner = false;
-    await refreshCurrentProject();
-    showToast('项目工作流节点与流转规则已更新', 'success');
+    if(!sameEditor(scope))return;
+    // The successful PUT returns the actual persisted, normalized config. Commit that
+    // same-project receipt synchronously before closing so immediate reopen cannot
+    // inherit the pre-save cache while the supplemental refresh is in flight.
+    const actual=receipt?.project_id===scope.project && typeof receipt.config?.enabled==='boolean' &&
+      Array.isArray(receipt.config.stages) && receipt.config.stages.length &&
+      receipt.config.stages.every(stage=>stage && typeof stage.key==='string' && typeof stage.name==='string'
+        && Array.isArray(stage.next_keys) && stage.node_config) ? receipt.config : null;
+    appState.workflow=actual;
+    showToast(actual?'项目工作流节点与流转规则已更新':'工作流已保存，但回执配置尚未核实，请刷新后打开编排器', 'success');
+    appState.modals.workflowDesigner=false;
+    try{await refreshCurrentProject();}catch{
+      if(appState.selectedProjectId===scope.project&&appState.authSessionSeq===scope.session)
+        showToast(actual?'工作流已保存并采用正式回执，部分项目数据刷新失败。':'工作流已保存，配置尚未核实，请重新读取项目配置。','error');
+    }
   } catch (err) {
+    if(!sameEditor(scope))return;
     const detail = err instanceof ApiError && err.detail && typeof err.detail === 'object'
       ? err.detail as { message?: string; stage_key?: string; stage?: string }
       : {};
@@ -559,9 +655,9 @@ async function saveWorkflow() {
       : /node configuration/.test(reason) ? '节点配置不完整或无效，请检查属性。'
       : /lifecycle status/.test(reason) ? '节点生命周期状态无效，请重新选择。'
       : '保存工作流失败，请检查配置后重试。';
-    void showWorkflowError(stage ? `节点「${stage.name}」：${guidance}` : guidance, stage?.key, approval);
+    void showWorkflowError(stage ? `节点「${stage.name}」：${guidance}` : guidance, stage?.key, approval,/transition target/.test(reason)?'flow':approval?'flow':/lifecycle status/.test(reason)?'advanced':'basic');
   } finally {
-    busy.value = false;
+    if(sameEditor(scope))workflowBusy.value=false;
   }
 }
 
@@ -893,10 +989,10 @@ async function removeProjectMember(mid: string) {
     :open="appState.modals.workflowDesigner"
     title="项目工作流可视化编排器"
     subtitle="配置执行人和审批路径，发布版本后可在创建任务时选用"
-    max-width-class="max-w-6xl"
+    max-width-class="max-w-none" :wide="true"
     @close="closeWorkflowDesigner"
   >
-    <div class="space-y-4">
+    <div class="wf-designer">
       <div class="flex flex-wrap items-center justify-between gap-3 p-3 rounded border border-light-outline-variant bg-light-surface-container-low/50">
         <div class="flex flex-wrap items-center gap-4">
           <div class="inline-flex items-center gap-1 p-1 rounded bg-light-surface-container-lowest border border-light-outline-variant">
@@ -919,14 +1015,14 @@ async function removeProjectMember(mid: string) {
           </div>
 
           <label class="inline-flex items-center gap-2 text-[13px] font-medium cursor-pointer">
-            <input v-model="wfEnabled" type="checkbox" class="accent-light-primary" />
+            <input :disabled="designerReadonly" v-model="wfEnabled" type="checkbox" class="accent-light-primary" />
             <span>启用项目自定义工作流约束</span>
           </label>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
           <select
-            v-model="presetPickId"
+            v-model="presetPickId" :disabled="designerReadonly"
             class="h-8 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
           >
             <option value="">从流程模板库导入草稿…</option>
@@ -936,7 +1032,7 @@ async function removeProjectMember(mid: string) {
           </select>
           <button
             type="button"
-            :disabled="!presetPickId"
+            :disabled="designerReadonly || !presetPickId"
             class="h-8 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] font-medium hover:bg-light-surface-container-low disabled:opacity-50"
             @click="loadPresetIntoDraft"
           >
@@ -945,15 +1041,15 @@ async function removeProjectMember(mid: string) {
         </div>
       </div>
 
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <div class="wf-workspace">
         <!-- Left: Visual Drag Canvas OR Ordered Sequence List -->
-        <div :class="wfViewMode === 'canvas' ? 'lg:col-span-8' : 'lg:col-span-5 space-y-2.5'">
+        <div class="wf-main min-w-0">
           <WorkflowCanvasEditor
             v-if="wfViewMode === 'canvas'"
             :stages="wfStages"
             :selected-key="selectedStage?.key || ''"
-            :readonly="isProjectClosed"
-            @select="selectedStageKey = $event"
+            :readonly="designerReadonly" :member-names="memberNames" :agent-names="agentNames" @select-gate="inspectGate"
+            @select="selectStage"
             @move-node="onMoveCanvasNode"
             @connect-next="onConnectNext"
             @connect-reject="onConnectReject"
@@ -978,7 +1074,7 @@ async function removeProjectMember(mid: string) {
                     ? 'border-light-primary bg-light-on-primary-container/35'
                     : 'border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-surface-container-low/50'
                 "
-                @click="selectedStageKey = st.key"
+                @click="selectStage(st.key)"
               >
                 <div class="min-w-0">
                   <div class="flex items-center gap-1.5">
@@ -996,7 +1092,7 @@ async function removeProjectMember(mid: string) {
                 <div class="flex items-center gap-1 shrink-0" @click.stop>
                   <button
                     type="button"
-                    :disabled="idx === 0"
+                    :disabled="designerReadonly || idx === 0"
                     title="上移"
                     class="h-7 w-7 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] disabled:opacity-40"
                     @click="moveStage(idx, -1)"
@@ -1005,7 +1101,7 @@ async function removeProjectMember(mid: string) {
                   </button>
                   <button
                     type="button"
-                    :disabled="idx === wfStages.length - 1"
+                    :disabled="designerReadonly || idx === wfStages.length - 1"
                     title="下移"
                     class="h-7 w-7 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] disabled:opacity-40"
                     @click="moveStage(idx, 1)"
@@ -1026,7 +1122,7 @@ async function removeProjectMember(mid: string) {
               </div>
             </div>
 
-            <div class="p-3 rounded border border-light-outline-variant bg-light-surface-container-low/40 space-y-2">
+            <div v-if="!designerReadonly" class="p-3 rounded border border-light-outline-variant bg-light-surface-container-low/40 space-y-2">
               <div class="text-[12px] font-medium text-light-on-surface">新增流程节点</div>
               <div class="grid grid-cols-2 gap-2">
                 <input
@@ -1049,9 +1145,9 @@ async function removeProjectMember(mid: string) {
                 >
                   <option value="MANUAL">人工执行节点</option>
                   <option value="AGENT">Agent 执行节点</option>
-                  <option value="SCRIPT">受控脚本节点</option>
-                  <option value="CONDITION">条件分支节点</option>
-                  <option value="SUBWORKFLOW">子流程节点</option>
+                  <option value="SCRIPT">受控脚本（不可发布）</option>
+                  <option value="CONDITION">条件分支（不可发布）</option>
+                  <option value="SUBWORKFLOW">子流程（不可发布）</option>
                   <option value="SYSTEM">系统节点</option>
                 </select>
                 <button
@@ -1066,12 +1162,8 @@ async function removeProjectMember(mid: string) {
           </template>
         </div>
 
-        <!-- Right: Node Inspector -->
-        <div
-          ref="inspector"
-          :class="wfViewMode === 'canvas' ? 'lg:col-span-4' : 'lg:col-span-7'"
-          class="p-4 rounded-lg border border-light-outline-variant bg-light-surface-container-low/25 space-y-3.5"
-        >
+        <!-- Right: progressive inspector -->
+        <aside ref="inspector" class="wf-inspector" aria-label="节点属性">
           <template v-if="selectedStage">
             <div class="flex items-center justify-between gap-2 pb-2 border-b border-light-outline-variant">
               <div>
@@ -1084,22 +1176,67 @@ async function removeProjectMember(mid: string) {
                   :tone="workflowNodeTypeMeta(selectedStage.node_type).tone"
                   :icon="workflowNodeTypeMeta(selectedStage.node_type).icon"
                 />
-                <button
-                  v-if="!isProjectClosed"
-                  type="button"
-                  class="h-7 px-2 rounded border border-light-error/30 text-[11px] text-light-error hover:bg-light-error-container"
-                  @click="removeSelectedStage"
-                >
-                  删除节点
-                </button>
+
               </div>
             </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+
+            <nav class="wf-tabs" aria-label="属性页签">
+              <button v-for="[key,label] in ([['basic','基础'],['flow','流转与验收'],['advanced','高级']] as const)" :key="key" type="button"
+                :aria-current="inspectorTab===key?'page':undefined" @click="inspectorTab=key">{{label}}</button>
+            </nav>
+            <p v-if="workflowError?.stageKey === selectedStage.key" role="alert" class="wf-error">{{ workflowError.message }}</p>
+            <div class="wf-fields">
+              <fieldset :disabled="designerReadonly" class="space-y-4">
+                <template v-if="inspectorTab==='basic'">
+                  <section class="wf-section"><h4>谁来做</h4><label v-if="selectedStage.node_type === 'MANUAL'" class="block text-xs">
+                人工执行人（可多人）
+                <select aria-label="人工执行人" multiple v-model="selectedStage.node_config!.actor_member_ids" class="w-full mt-1 border rounded p-2">
+                  <option v-for="unknown in (selectedStage.node_config?.actor_member_ids||[]).filter(id=>!memberNames[id])" :key="unknown" :value="unknown">不可用成员（{{unknown}}）</option><option v-for="m in appState.projectMembers" :key="m.id" :value="m.id">{{m.name}}</option>
+                </select>
+              </label>
+              <div v-if="selectedStage.node_type === 'AGENT'">
+                <label class="block text-xs mb-2">项目 Agent
+                  <select aria-label="项目 Agent" v-model="selectedStage.agent_id" class="w-full border rounded p-2">
+                    <option :value="undefined">请选择已接入项目的 Agent</option><option v-if="selectedStage.agent_id && !agentNames[selectedStage.agent_id]" :value="selectedStage.agent_id">当前引用不可用（{{selectedStage.agent_id}}）</option><option v-for="agent in appState.projectBoundAgents" :key="agent.id" :value="agent.id">
+                      {{agent.name}} · {{appState.projectMembers.find(m=>m.id===agent.owner_member_id)?.name || agent.owner_member_id}}
+                    </option>
+                  </select>
+                </label>
+
+                <label class="block text-[12px] font-medium mb-1">Agent Profile Key *</label>
+                <input
+                  aria-label="Agent Profile Key" v-model="selectedStage.node_config!.agent_profile_key"
+                  type="text"
+                  placeholder="例如：delivery-agent"
+                  class="w-full h-8 px-2.5 rounded border border-light-outline-variant text-[12px] font-mono"
+                />
+                <p class="text-[10px] text-light-on-surface-variant mt-1">仅填写服务端 Profile 引用，不证明已注册或已获任务 Grant，不保存 Token 或凭据。</p>
+              </div>
+
+
+                    <p v-if="selectedStage.node_type==='SYSTEM'">系统节点需实际执行，不自动签收任务。</p>
+                    <p v-if="!['MANUAL','AGENT','SYSTEM'].includes(selectedStage.node_type||'')">此节点可保留在传统草稿，当前发布版不支持。</p>
+                  </section>
+                  <div class="wf-summary">
+                    <button type="button" @click="openFlowSection('completion')"><span><small>怎样算完成</small><strong>{{completionLabel(selectedStage)}}</strong><small>{{selectedStage.node_config?.gate?.enabled?'执行完后还需门禁审批':'未配置执行后额外门禁'}}</small></span><span>配置 →</span></button>
+                    <button type="button" @click="openFlowSection('outlets')"><span><small>完成后去哪</small><strong>{{outletLabel(selectedStage)}}</strong></span><span>调整 →</span></button>
+                  </div>
+                  <div>
+              <label class="block text-[12px] font-medium mb-1">节点执行说明（仅当前草稿，不持久）</label>
+              <textarea
+                v-model="selectedStage.description"
+                rows="2"
+                placeholder="草稿备注，不作为实际准出条件…"
+                class="w-full px-2.5 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
+              />
+            </div>
+
+                  <details class="wf-fold" :open="workflowError?.stageKey===selectedStage.key && workflowError?.message.includes('节点名称') || undefined"><summary>节点名称与类型</summary><div class="grid grid-cols-1  gap-3">
               <div>
                 <label class="block text-[12px] font-medium mb-1">节点名称</label>
                 <input
-                  v-model="selectedStage.name"
+                  aria-label="节点名称" v-model="selectedStage.name"
                   type="text"
                   class="w-full h-8 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
                 />
@@ -1107,23 +1244,84 @@ async function removeProjectMember(mid: string) {
               <div>
                 <label class="block text-[12px] font-medium mb-1">节点类型</label>
                 <select
-                  v-model="selectedStage.node_type"
+                  aria-label="节点类型" v-model="selectedStage.node_type"
                   :disabled="isProjectClosed"
                   class="w-full h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
                   @change="syncSelectedNodeType"
                 >
                   <option value="MANUAL">人工执行节点</option>
                   <option value="AGENT">Agent 执行节点</option>
-                  <option value="SCRIPT">受控脚本节点</option>
-                  <option value="CONDITION">条件分支节点</option>
-                  <option value="SUBWORKFLOW">子流程节点</option>
+                  <option value="SCRIPT">受控脚本（不可发布）</option>
+                  <option value="CONDITION">条件分支（不可发布）</option>
+                  <option value="SUBWORKFLOW">子流程（不可发布）</option>
                   <option value="SYSTEM">系统节点</option>
                 </select>
               </div>
             </div>
 
-            <p v-if="workflowError?.stageKey === selectedStage.key" role="alert" class="text-[12px] text-light-error">{{ workflowError.message }}</p>
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            </details>
+                </template>
+                <template v-else-if="inspectorTab==='flow'">
+                  <section class="wf-section" data-flow-section="outlets" tabindex="-1" aria-label="普通流转"><h4>普通流转</h4><p class="wf-hint">普通出口与执行后审批门禁分开保存。发布版启用门禁后，以门禁通过/驳回目标为准；传统流程可能自动补齐空出口。</p><div>
+              <label class="block text-[12px] font-medium mb-1">普通推进目标（next_keys）</label>
+              <div class="space-y-1" aria-label="已连接的普通出口">
+                <p v-if="!selectedStage.next_keys.length" class="wf-hint">暂无普通出口。</p>
+                <div v-for="key in selectedStage.next_keys" :key="key" class="wf-flow-row">
+                  <span>{{stageName(key)}} ({{key}})</span>
+                  <button type="button" :aria-label="'移除普通出口 '+key" @click="toggleStageNextKey(selectedStage,key)">移除</button>
+                </div>
+              </div>
+              <select aria-label="添加普通出口" class="w-full border rounded p-2 mt-2" @change="appendOrdinary(selectedStage,$event)">
+                <option value="">＋ 添加普通出口</option>
+                <option v-for="cand in wfStages.filter(x=>x.key!==selectedStage?.key&&!selectedStage?.next_keys.includes(x.key))" :key="cand.key" :value="cand.key">{{cand.name}} ({{cand.key}})</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="block text-[12px] font-medium mb-1">{{selectedStage.node_type==='AGENT'?'Agent 产物审核驳回后返工':'传统流程退回目标（不参与发布）'}}</label>
+              <select
+                v-model="selectedStage.reject_target_key"
+                class="w-full h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
+              >
+                <option :value="null">无退回节点（单向推进）</option>
+                <option
+                  v-for="cand in wfStages.filter((x) => selectedStage?.node_type === 'AGENT' || (x.key !== selectedStage?.key && x.key !== 'DONE'))"
+                  :key="cand.key"
+                  :value="cand.key"
+                >
+                  退回至 {{ cand.name }} ({{ cand.key }})
+                </option>
+              </select>
+            </div>
+
+            </section>
+                  <section class="wf-section" data-flow-section="completion" tabindex="-1" aria-label="实际完成依据"><h4>实际完成依据</h4><p>{{completionLabel(selectedStage)}}。流程结束不等于任务正式交付或独立 QA 验收。</p>
+                    <p v-if="selectedStage.node_config?.outputs?.length" class="wf-hint">已声明 outputs：{{selectedStage.node_config.outputs.map(o=>o.name+' / '+o.artifact_type+(o.required?'（必需）':'')).join('、')}}（保留原声明，不表示证据已通过）。</p></section>
+                  <section class="wf-section" data-flow-section="gate" tabindex="-1" aria-label="执行后审批"><h4>执行后审批</h4><label class="flex items-center gap-2 text-xs">
+                <input type="checkbox" :checked="selectedStage.node_config?.gate?.enabled"
+                  @change="toggleGate(selectedStage, ($event.target as HTMLInputElement).checked)" />
+                发布版 · 执行后审批门禁
+              </label>
+              <div v-if="selectedStage.node_config?.gate?.enabled" class="space-y-2 text-xs">
+                <label>门禁审批人（可多人）
+                  <select aria-label="门禁审批人" multiple v-model="selectedStage.node_config.gate.approver_member_ids" class="w-full border rounded p-2">
+                    <option v-for="unknown in selectedStage.node_config.gate.approver_member_ids.filter(id=>!memberNames[id])" :key="unknown" :value="unknown">不可用成员（{{unknown}}）</option><option v-for="m in appState.projectMembers" :key="m.id" :value="m.id">{{m.name}}</option>
+                  </select>
+                </label>
+                <label>通过后进入
+                  <select aria-label="门禁通过后进入" v-model="selectedStage.node_config.gate.approved_next_key" class="w-full border rounded p-2">
+                    <option value="">请选择目标</option><option v-for="s in wfStages" :key="s.key" :value="s.key">{{s.name}}</option>
+                  </select>
+                </label>
+                <label>驳回后返工
+                  <select aria-label="门禁驳回后返工" v-model="selectedStage.node_config.gate.rejected_next_key" class="w-full border rounded p-2">
+                    <option value="">请选择目标</option><option v-for="s in wfStages" :key="s.key" :value="s.key">{{s.name}}</option>
+                  </select>
+                </label>
+              </div>
+
+              <p class="wf-hint">审批人必须为当前项目成员；与 Agent 的产物审核独立。</p></section>
+                  <details class="wf-fold" :open="legacyApprovalOpen || undefined" @toggle="legacyApprovalOpen=($event.target as HTMLDetailsElement).open"><summary>兼容旧流程 · 传统阶段审批</summary><p class="wf-hint">旧流程阶段审批使用原配置，不替代发布版执行后门禁。</p><div class="grid grid-cols-1  gap-3">
               <div>
                 <label class="block text-[12px] font-medium mb-1">审批方式</label>
                 <select
@@ -1154,150 +1352,15 @@ async function removeProjectMember(mid: string) {
                   @change="selectedStage.approval_member_id = ($event.target as HTMLSelectElement).value"
                 >
                   <option value="">请选择项目成员</option>
-                  <option v-for="member in appState.projectMembers" :key="member.id" :value="member.id">
+                  <option v-if="selectedStage.approval_member_id && !memberNames[selectedStage.approval_member_id]" :value="selectedStage.approval_member_id">不可用成员（{{selectedStage.approval_member_id}}）</option><option v-for="member in appState.projectMembers" :key="member.id" :value="member.id">
                     {{ member.name }}（{{ member.username }}）
                   </option>
                 </select>
               </div>
-              <div>
-                <label class="block text-[12px] font-medium mb-1">责任职能</label>
-                <select
-                  v-model="selectedStage.owner_function"
-                  class="w-full h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
-                >
-                  <option value="">不限 / 通用</option>
-                  <option value="product">产品 (product)</option>
-                  <option value="architect">架构 (architect)</option>
-                  <option value="developer">开发 (developer)</option>
-                  <option value="tester">测试 (tester)</option>
-                  <option value="reviewer">审核 (reviewer)</option>
-                </select>
-              </div>
-              <div>
-                <label class="block text-[12px] font-medium mb-1">阶段 SLA（小时）</label>
-                <input
-                  :value="stageSlaHours(selectedStage)"
-                  type="number"
-                  min="0"
-                  step="0.5"
-                  placeholder="留空不限"
-                  class="w-full h-8 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] font-mono"
-                  @input="setStageSlaHours(selectedStage, ($event.target as HTMLInputElement).value)"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label class="block text-[12px] font-medium mb-1">节点不通过 / 退回目标 (Loop-back)</label>
-              <select
-                v-model="selectedStage.reject_target_key"
-                class="w-full h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
-              >
-                <option :value="null">无退回节点（单向推进）</option>
-                <option
-                  v-for="cand in wfStages.filter((x) => x.key !== selectedStage?.key && x.key !== 'DONE')"
-                  :key="cand.key"
-                  :value="cand.key"
-                >
-                  退回至 {{ cand.name }} ({{ cand.key }})
-                </option>
-              </select>
-            </div>
-
-            <div>
-              <label class="block text-[12px] font-medium mb-1">允许流转至下一节点 (next_keys)</label>
-              <div class="flex flex-wrap gap-2">
-                <label
-                  v-for="cand in wfStages.filter((x) => x.key !== selectedStage?.key)"
-                  :key="cand.key"
-                  class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    :checked="selectedStage.next_keys.includes(cand.key)"
-                    class="accent-light-primary"
-                    @change="toggleStageNextKey(selectedStage, cand.key)"
-                  />
-                  <span>{{ cand.name }}</span>
-                  <span class="font-mono text-[10px] text-light-on-surface-variant">({{ cand.key }})</span>
-                </label>
-              </div>
-            </div>
-
-            <div>
-              <label class="block text-[12px] font-medium mb-1">要求交付证据 (required_evidence)</label>
-              <div class="flex flex-wrap gap-2">
-                <label
-                  v-for="ev in EVIDENCE_OPTIONS"
-                  :key="ev"
-                  class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    :checked="(selectedStage.required_evidence || []).includes(ev)"
-                    class="accent-light-primary"
-                    @change="toggleStageEvidence(selectedStage, ev)"
-                  />
-                  <span>{{ evidenceTypeLabel(ev) }}</span>
-                </label>
-              </div>
-            </div>
-
-            <div class="p-3 rounded border border-light-outline-variant bg-light-surface-container-lowest space-y-3">
-              <div class="text-[12px] font-semibold text-light-on-surface">执行器与运行策略</div>
-              <label v-if="selectedStage.node_type === 'MANUAL'" class="block text-xs">
-                人工执行人
-                <select multiple v-model="selectedStage.node_config!.actor_member_ids" class="w-full mt-1 border rounded p-2">
-                  <option v-for="m in appState.projectMembers" :key="m.id" :value="m.id">{{m.name}}</option>
-                </select>
-              </label>
-              <label class="flex items-center gap-2 text-xs">
-                <input type="checkbox" :checked="selectedStage.node_config?.gate?.enabled"
-                  @change="toggleGate(selectedStage, ($event.target as HTMLInputElement).checked)" />
-                完成后等待审批
-              </label>
-              <div v-if="selectedStage.node_config?.gate?.enabled" class="space-y-2 text-xs">
-                <label>审批人
-                  <select multiple v-model="selectedStage.node_config.gate.approver_member_ids" class="w-full border rounded p-2">
-                    <option v-for="m in appState.projectMembers" :key="m.id" :value="m.id">{{m.name}}</option>
-                  </select>
-                </label>
-                <label>通过后进入
-                  <select v-model="selectedStage.node_config.gate.approved_next_key" class="w-full border rounded p-2">
-                    <option v-for="s in wfStages" :key="s.key" :value="s.key">{{s.name}}</option>
-                  </select>
-                </label>
-                <label>驳回后返工
-                  <select v-model="selectedStage.node_config.gate.rejected_next_key" class="w-full border rounded p-2">
-                    <option v-for="s in wfStages" :key="s.key" :value="s.key">{{s.name}}</option>
-                  </select>
-                </label>
-              </div>
-
-              <div v-if="selectedStage.node_type === 'AGENT'">
-                <label class="block text-xs mb-2">项目 Agent
-                  <select v-model="selectedStage.agent_id" class="w-full border rounded p-2">
-                    <option v-for="agent in appState.projectBoundAgents" :key="agent.id" :value="agent.id">
-                      {{agent.name}} · {{appState.projectMembers.find(m=>m.id===agent.owner_member_id)?.name || agent.owner_member_id}}
-                    </option>
-                  </select>
-                </label>
-                <label class="block text-xs mb-2">产物驳回后进入
-                  <select v-model="selectedStage.reject_target_key" class="w-full border rounded p-2">
-                    <option v-for="s in wfStages" :key="s.key" :value="s.key">{{s.name}}</option>
-                  </select>
-                </label>
-                <label class="block text-[12px] font-medium mb-1">Agent Profile Key *</label>
-                <input
-                  v-model="selectedStage.node_config!.agent_profile_key"
-                  type="text"
-                  placeholder="例如：delivery-agent"
-                  class="w-full h-8 px-2.5 rounded border border-light-outline-variant text-[12px] font-mono"
-                />
-                <p class="text-[10px] text-light-on-surface-variant mt-1">仅引用服务端已注册 Profile，不保存 Token、Prompt 或凭据。</p>
-              </div>
-
-              <div v-else-if="selectedStage.node_type === 'SCRIPT'">
+              </div></details>
+                </template>
+                <template v-else>
+                  <section class="wf-section"><h4>运行设置</h4><div v-if="selectedStage.node_type === 'SCRIPT'">
                 <label class="block text-[12px] font-medium mb-1">Script Registry Key *</label>
                 <input
                   v-model="selectedStage.node_config!.script_registry_key"
@@ -1351,39 +1414,86 @@ async function removeProjectMember(mid: string) {
                   <input v-model.number="selectedStage.node_config!.retry_delay_seconds" type="number" min="1" max="3600" class="w-full h-8 px-2 rounded border border-light-outline-variant text-[11px] font-mono" />
                 </div>
               </div>
-              <div class="text-[10px] text-light-on-surface-variant">发布版本支持人工、Agent 和系统节点。多条出口由运行时显式选路。</div>
+              </section>
+                  <section class="wf-section"><h4>传统配置与草稿信息</h4>
+                    <label class="block text-xs">传统 Run 状态<select aria-label="传统 Run 状态" v-model="selectedStage.run_status" class="w-full border rounded p-2">
+                      <option :value="undefined">默认</option><option value="ACTIVE">ACTIVE</option><option value="COMPLETED">COMPLETED（不可发布）</option><option value="CANCELLED">CANCELLED（不可发布）</option>
+                    </select></label>
+                    <p class="wf-hint">责任职能、旧证据标签、备注和画布位置仅草稿；当前服务端保存/发布接口不持久化这些字段。</p><div class="grid grid-cols-1 gap-3"><div>
+                <label class="block text-[12px] font-medium mb-1">责任职能（草稿标签，非权限）</label>
+                <select
+                  v-model="selectedStage.owner_function"
+                  class="w-full h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
+                >
+                  <option value="">不限 / 通用</option>
+                  <option value="product">产品 (product)</option>
+                  <option value="architect">架构 (architect)</option>
+                  <option value="developer">开发 (developer)</option>
+                  <option value="tester">测试 (tester)</option>
+                  <option value="reviewer">审核 (reviewer)</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-[12px] font-medium mb-1">阶段 SLA（小时）</label>
+                <input
+                  :value="stageSlaHours(selectedStage)"
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  placeholder="留空不限"
+                  class="w-full h-8 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] font-mono"
+                  @input="setStageSlaHours(selectedStage, ($event.target as HTMLInputElement).value)"
+                />
+              </div>
             </div>
 
             <div>
-              <label class="block text-[12px] font-medium mb-1">节点执行说明</label>
-              <textarea
-                v-model="selectedStage.description"
-                rows="2"
-                placeholder="描述本阶段的准出标准与 Agent/人工职责…"
-                class="w-full px-2.5 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px]"
-              />
+              <label class="block text-[12px] font-medium mb-1">旧证据标签（仅当前草稿，不持久）</label>
+              <div class="flex flex-wrap gap-2">
+                <label
+                  v-for="ev in EVIDENCE_OPTIONS"
+                  :key="ev"
+                  class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="(selectedStage.required_evidence || []).includes(ev)"
+                    class="accent-light-primary"
+                    @change="toggleStageEvidence(selectedStage, ev)"
+                  />
+                  <span>{{ evidenceTypeLabel(ev) }}</span>
+                </label>
+              </div>
             </div>
-          </template>
-        </div>
-      </div>
 
+            </section>
+                </template>
+              </fieldset>
+            </div>
+            <footer class="wf-inspector-foot"><span :class="publishIssue(selectedStage)?'text-light-error':'text-light-primary'">{{publishIssue(selectedStage)?'待完善：'+publishIssue(selectedStage)?.message:'基本发布配置已填写（以服务端校验为准）'}}</span><button v-if="!designerReadonly" type="button" class="text-light-error" @click="removeSelectedStage">删除节点</button></footer>
+          </template><p v-else class="p-4 text-sm">请从画布添加或选择节点。</p>
+        </aside>
+      </div>
       <div
         v-if="isProjectClosed"
         class="p-3 rounded border border-warning/30 bg-warning-container text-on-warning-container text-[12px]"
       >
         当前项目已收口（CLOSED），工作流配置处于只读模式。
       </div>
-      <div class="flex justify-end gap-2 pt-2 border-t border-light-outline-variant">
-        <select v-if="versions.length" v-model="versionId" aria-label="已发布版本" class="mr-auto h-9 border rounded px-2 text-xs" @change="editVersion">
+      <div class="wf-editor-foot">
+        <select v-if="versions.length" :disabled="workflowBusy || versionState==='loading'" v-model="versionId" aria-label="已发布版本" class="mr-auto h-9 border rounded px-2 text-xs" @change="editVersion">
           <option value="" disabled>从已发布版本载入</option>
           <option v-for="v in versions" :key="v.id" :value="v.id">v{{v.version_number}} · {{v.stages.length}} 个节点</option>
         </select>
-        <button v-if="!isProjectClosed" type="button" class="h-9 px-4 rounded border border-light-primary text-light-primary text-[13px]" :disabled="busy || !wfStages.length" @click="publishVersion">发布版本</button>
+        <span v-if="versionState==='loading'" class="wf-hint">正在读取已发布版本…</span><button v-if="versionState==='error'" type="button" :disabled="workflowBusy" class="text-light-error text-xs" @click="loadVersions()">版本列表尚未核实 · 重试</button>
+        <span class="wf-hint">保存应用：修改传统工作流 · 发布：新版本快照，不修改已有 Run。画布位置和草稿备注不持久。</span>
+        <button v-if="!designerReadonly" type="button" class="h-9 px-4 rounded border border-light-outline-variant text-[13px]" @click="checkPublication()">检查配置</button>
+        <button v-if="!isProjectClosed && isManager" type="button" class="h-9 px-4 rounded border border-light-primary text-light-primary text-[13px]" :disabled="workflowBusy || !wfStages.length" @click="publishVersion">发布版本</button>
         <button type="button" class="h-9 px-4 rounded border border-light-outline-variant text-[13px]" @click="closeWorkflowDesigner">
           {{ isProjectClosed ? '关闭' : '取消' }}
         </button>
-        <button v-if="!isProjectClosed" type="button" :disabled="busy" class="h-9 px-4 rounded bg-light-primary text-light-on-primary text-[13px] font-medium" @click="saveWorkflow">
-          {{ busy ? '保存中…' : '保存并应用工作流' }}
+        <button v-if="!isProjectClosed && isManager" type="button" :disabled="workflowBusy" class="h-9 px-4 rounded bg-light-primary text-light-on-primary text-[13px] font-medium" @click="saveWorkflow">
+          {{ workflowBusy ? '保存中…' : '保存并应用工作流' }}
         </button>
       </div>
     </div>
@@ -1730,3 +1840,32 @@ async function removeProjectMember(mid: string) {
     </div>
   </ModalShell>
 </template>
+
+<style scoped>
+.wf-designer{display:flex;flex-direction:column;gap:10px;min-height:0;height:100%}
+.wf-workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(310px,350px);gap:12px;align-items:start;flex:1;min-height:0;overflow:auto}
+.wf-main{min-width:0}
+.wf-inspector{border:1px solid var(--color-light-outline-variant,#ced8e6);border-radius:10px;background:var(--color-light-surface-container-lowest,#fff);min-width:0;overflow:hidden;display:flex;flex-direction:column}
+.wf-inspector>div:first-child{padding:14px 16px}
+.wf-tabs{display:flex;border-bottom:1px solid var(--color-light-outline-variant,#ced8e6);padding:0 12px;gap:3px}
+.wf-tabs button{flex:1;padding:12px 4px;font-size:13px;border-bottom:3px solid transparent;white-space:nowrap}
+.wf-tabs [aria-current=page]{color:var(--color-light-primary,#3158c9);font-weight:600;border-color:var(--color-light-primary,#3158c9)}
+.wf-fields{padding:16px;max-height:calc(100dvh - 324px);overflow:auto;min-height:90px}
+.wf-fields fieldset{min-width:0;border:0;padding:0;margin:0}
+.wf-section{display:grid;gap:10px;font-size:13px}
+.wf-section h4{font-size:13px;font-weight:650}
+.wf-hint{font-size:12px;color:var(--color-light-on-surface-variant,#566780);line-height:1.55}
+.wf-summary{border:1px solid var(--color-light-outline-variant,#ced8e6);border-radius:9px;overflow:hidden;background:var(--color-light-surface-container-low,#f5f7fa)}
+.wf-summary button{display:flex;align-items:center;justify-content:space-between;text-align:left;width:100%;padding:12px;gap:8px;font-size:12px}
+.wf-summary button+button{border-top:1px solid var(--color-light-outline-variant,#ced8e6)}
+.wf-summary button>span:first-child{display:grid;gap:4px}.wf-summary button>span:last-child{color:var(--color-light-primary,#3158c9);flex-shrink:0}
+.wf-summary small{color:var(--color-light-on-surface-variant,#566780);font-size:11px}
+.wf-fold{border:1px solid var(--color-light-outline-variant,#ced8e6);border-radius:8px;padding:10px 12px;font-size:12px}
+.wf-fold summary{font-weight:600;cursor:pointer;margin-bottom:5px}
+.wf-fold[open]>summary{margin-bottom:12px}
+.wf-error{padding:10px 16px;color:var(--color-light-error,#b42318);font-size:12px}
+.wf-inspector-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;border-top:1px solid var(--color-light-outline-variant,#ced8e6);font-size:12px;line-height:1.4}
+.wf-inspector-foot button{flex-shrink:0}
+.wf-editor-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;border-top:1px solid var(--color-light-outline-variant,#ced8e6);padding-top:8px;flex-shrink:0}.wf-flow-row{display:flex;justify-content:space-between;gap:8px;border:1px solid var(--color-light-outline-variant,#ced8e6);padding:7px;border-radius:6px;font-size:12px}.wf-flow-row button{color:var(--color-light-error,#b42318);flex-shrink:0}
+@media(max-width:900px){.wf-designer{height:auto}.wf-workspace{grid-template-columns:minmax(0,1fr);overflow:visible}.wf-fields{max-height:none}.wf-editor-foot{justify-content:flex-start}}
+</style>

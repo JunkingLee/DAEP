@@ -362,13 +362,13 @@ async function exportAuditCsv() {
             </button>
           </div>
           <button
-            v-if="isManager && !isProjectClosed"
+            v-if="isManager"
             type="button"
             class="h-8 px-3 rounded border border-light-primary/40 bg-light-on-primary-container/25 text-[12px] font-medium text-light-primary hover:bg-light-on-primary-container/50 inline-flex items-center gap-1.5"
             @click="appState.modals.workflowDesigner = true"
           >
             <span class="material-symbols-outlined text-[15px]" aria-hidden="true">drag_indicator</span>
-            <span>打开画布拖拽编排器</span>
+            <span>{{isProjectClosed ? '查看工作流配置（只读）' : '打开画布拖拽编排器'}}</span>
           </button>
         </div>
 
