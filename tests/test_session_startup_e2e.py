@@ -374,3 +374,188 @@ def test_same_project_retry_keeps_new_data_when_old_partial_request_arrives(daep
             expect(page.get_by_text(new_title, exact=True)).to_be_visible()
         finally:
             browser.close()
+
+
+def test_self_registration_is_opt_in_and_returns_to_sign_in(daep_server):
+    """Real sign-in page and Chromium, controlled public API responses; no real accounts created."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            config = {"enabled": False}
+            status = [409]
+            captured = []
+            login_requests = []
+            page.on("request", lambda req: login_requests.append(req.method) if req.url.endswith("/auth/login") else None)
+            def register(route):
+                req = route.request
+                assert req.method == "POST" and "authorization" not in req.headers
+                captured.append(req.post_data_json)
+                code = status[0]
+                route.fulfill(status=code, json={"registered": True, "username": "ab"} if code == 201
+                              else {"detail": "SENSITIVE_SERVER_DIAGNOSTIC"})
+            page.route("**/api/v1/auth/register", register)
+            cfg = "**/api/v1/auth/registration-config"
+            page.route(cfg, lambda route: route.fulfill(status=200, json=config))
+            with page.expect_response(lambda r: r.url.endswith("/registration-config")):
+                page.goto(daep_server)
+            entry = page.get_by_role("button", name="注册账号", exact=True)
+            expect(entry).to_have_count(0)
+            expect(page.get_by_role("button", name="登录并进入平台")).to_be_enabled()
+            config["enabled"] = True
+            page.reload()
+            entry.click()
+            expect(page.get_by_label("姓名")).to_be_focused()
+            name = "员" * 120
+            page.get_by_label("姓名").fill("  " + name + "  ")
+            page.get_by_label("新账号", exact=True).fill(" AB ")
+            password = " mixed-test-password "
+            page.get_by_label("新密码", exact=True).fill("short")
+            create = page.get_by_role("button", name="创建账号")
+            create.click()
+            expect(page.get_by_role("alert")).to_contain_text("密码长度")
+            assert not captured
+            page.get_by_label("新密码", exact=True).fill(password)
+            page.get_by_label("姓名").fill(name + "员")
+            create.click()
+            expect(page.get_by_role("alert")).to_contain_text("密码长度")
+            assert not captured
+            page.get_by_label("姓名").fill("  " + name + "  ")
+            page.get_by_label("新账号", exact=True).fill("A")
+            create.click()
+            expect(page.get_by_role("alert")).to_contain_text("密码长度")
+            assert not captured
+            page.get_by_label("新账号", exact=True).fill(" AB ")
+            create.click()
+            expect(page.get_by_role("alert")).to_contain_text("无法使用此账号")
+            expect(page.get_by_text("SENSITIVE_SERVER_DIAGNOSTIC")).to_have_count(0)
+            status[0] = 201
+            create.click()
+            expect(page.get_by_role("status").filter(has_text="注册成功")).to_be_visible()
+            expect(page.get_by_label("账号", exact=True)).to_have_value("ab")
+            expect(page.get_by_label("密码", exact=True)).to_have_value("")
+            assert captured == [{"name": name, "username": "ab", "password": password}] * 2
+            assert stored(page) is None and not login_requests
+            entry.click()
+            page.get_by_label("姓名").fill("内网员工")
+            page.get_by_label("新账号", exact=True).fill("ab")
+            page.get_by_label("新密码", exact=True).fill(password)
+            status[0] = 403
+            create.click()
+            expect(page.get_by_role("status").filter(has_text="未开放注册")).to_be_visible()
+            expect(entry).to_have_count(0)
+            expect(page.get_by_role("button", name="登录并进入平台")).to_be_enabled()
+        finally:
+            browser.close()
+
+
+def test_real_intranet_registration_then_password_login():
+    """Real Chromium -> Uvicorn -> PostgreSQL, no mocked endpoint.
+
+    The loopback peer and explicit source header model an overwriting trusted
+    ingress in this isolated lab. This is not an enterprise-network ACL test.
+    """
+    import socket
+    import subprocess
+    import sys
+    import time
+    import urllib.error
+    import urllib.request
+    from pathlib import Path
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = f"http://127.0.0.1:{port}"
+    env = os.environ.copy()
+    env.update({
+        # Match the existing session fixture credentials; its DB is shared in
+        # CI but this process and browser contexts are independent.
+        "DAEP_ADMIN_TOKEN": "browser-e2e-admin-token-" + "x" * 40,
+        "DAEP_WORKER_TOKEN": "browser-e2e-worker-token-" + "y" * 40,
+        "DAEP_BOOTSTRAP_ADMIN_PASSWORD": ADMIN_PASSWORD,
+        "DAEP_SELF_REGISTRATION_ENABLED": "true",
+        "DAEP_SELF_REGISTRATION_TENANT": "tenant-default",
+        "DAEP_SELF_REGISTRATION_MODE": "proxy",
+        "DAEP_SELF_REGISTRATION_CLIENT_CIDRS": "10.91.46.0/24",
+        "DAEP_SELF_REGISTRATION_TRUSTED_PROXIES": "127.0.0.1",
+    })
+    process = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
+         "--port", str(port), "--log-level", "warning"],
+        cwd=Path(__file__).resolve().parents[1], env=env,
+        stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                raise RuntimeError(f"isolated registration Uvicorn exited: {process.returncode}")
+            try:
+                with urllib.request.urlopen(server + "/readyz", timeout=2) as response:
+                    if response.status == 200:
+                        break
+            except (urllib.error.URLError, TimeoutError, OSError):
+                time.sleep(0.3)
+        else:
+            raise RuntimeError("isolated registration server never became ready")
+
+        user = "browser-reg-" + uuid4().hex[:12]
+        password = "local-browser-fixture-passphrase"
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            try:
+                denied = browser.new_page()
+                with denied.expect_response(lambda r: r.url.endswith("/api/v1/auth/registration-config")) as resp:
+                    denied.goto(server, wait_until="domcontentloaded")
+                assert resp.value.json() == {"enabled": False}
+                expect(denied.get_by_role("button", name="注册账号", exact=True)).to_have_count(0)
+                rejected = denied.request.post(server + "/api/v1/auth/register", data={
+                    "name": "Blocked", "username": user, "password": password})
+                assert rejected.status == 403
+                denied.close()
+
+                # The browser's request header models what a trusted proxy
+                # would overwrite at its dedicated intranet ingress.
+                context = browser.new_context(extra_http_headers={"X-DAEP-Client-IP": "10.91.46.21"})
+                page = context.new_page()
+                with page.expect_response(lambda r: r.url.endswith("/api/v1/auth/registration-config")) as resp:
+                    page.goto(server, wait_until="domcontentloaded")
+                assert resp.value.json() == {"enabled": True}
+                page.get_by_role("button", name="注册账号", exact=True).click()
+                page.get_by_label("姓名", exact=True).fill("真实浏览器注册")
+                page.get_by_label("新账号", exact=True).fill(user.upper())
+                page.get_by_label("新密码", exact=True).fill(password)
+                with page.expect_response(lambda r: r.url.endswith("/api/v1/auth/register")
+                                          and r.request.method == "POST") as done:
+                    page.get_by_role("button", name="创建账号", exact=True).click()
+                assert done.value.status == 201, done.value.text()
+                assert done.value.json() == {"registered": True, "username": user}
+                expect(page.get_by_text("注册成功。请使用新账号和密码登录。", exact=True)).to_be_visible()
+                expect(page.locator("#login-username")).to_be_visible()
+                assert stored(page) is None  # successful registration is not login
+                expect(page.locator("#login-username")).to_have_value(user)
+                page.locator("#login-password").fill(password)
+                with page.expect_response(lambda r: r.url.endswith("/api/v1/auth/login")
+                                          and r.request.method == "POST") as login:
+                    page.get_by_role("button", name="登录并进入平台", exact=True).click()
+                assert login.value.status == 200, login.value.text()
+                expect(page.get_by_role("button", name="工作台", exact=True)).to_be_visible(timeout=20000)
+                token = stored(page)
+                assert token
+                auth = {"Authorization": "Bearer " + token}
+                profile = page.request.get(server + "/api/v1/me", headers=auth)
+                assert profile.status == 200 and profile.json()["role"] == "member"
+                projects = page.request.get(server + "/api/v1/projects", headers=auth)
+                assert projects.status == 200 and projects.json() == []
+                forbidden = page.request.post(server + "/api/v1/members", headers=auth, data={"name": "Forbidden"})
+                assert forbidden.status == 403
+                context.close()
+            finally:
+                browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)

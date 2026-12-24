@@ -5,6 +5,7 @@ from app.api.auth.logout import register_logout_route
 from app.api.auth.oidc import register_oidc_routes
 from app.api.auth.password import register_password_routes
 from app.api.auth.profile import register_profile_routes
+from app.api.auth.registration import register_self_registration_routes
 from app.api.members import register_platform_member_admin_routes
 from app.api.members_create import register_member_creation_route
 from app.core.auth.passwords import hash_password, verify_password
@@ -37,6 +38,7 @@ def register_auth_api(app: FastAPI, services: Services):
     )
 
     register_member_creation_route(app, conn, actor, is_admin, now, hash_password)
+    register_self_registration_routes(app, conn, now, hash_password, event)
 
     register_logout_route(app, conn, actor, require_member_actor, now, event)
 

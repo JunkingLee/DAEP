@@ -113,7 +113,7 @@ def test_rc62_workflow_template_migration_adds_tenant_rls():
     import subprocess
     root=Path(__file__).resolve().parents[1]
     heads=subprocess.check_output(['alembic','heads'],cwd=root,text=True)
-    assert heads.strip() == '0088_110_manual_artifact_rework (head)'
+    assert heads.strip() == '0089_intranet_self_registration (head)'
     intake_migration=(root/'alembic/versions/0087_110_requirement_intakes.py').read_text()
     assert 'down_revision = "0086_110_workflow_versions"' in intake_migration
     assert 'FORCE ROW LEVEL SECURITY' in intake_migration

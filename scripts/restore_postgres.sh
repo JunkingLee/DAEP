@@ -86,6 +86,8 @@ GRANT USAGE ON SCHEMA public TO daep_runtime, daep_privileged_login;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, daep_runtime, daep_privileged_login;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO daep_runtime, daep_privileged_login;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO daep_runtime, daep_privileged_login;
+SELECT 'REVOKE ALL ON public.self_registration_limits FROM daep_runtime'
+WHERE to_regclass('public.self_registration_limits') IS NOT NULL \gexec
 ALTER SCHEMA public OWNER TO daep_schema_owner;
 SQL
 

@@ -13,6 +13,7 @@ with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
         "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public "
         "TO daep_runtime, daep_privileged_login"
     )
+    connection.execute("REVOKE ALL ON public.self_registration_limits FROM daep_runtime")
     connection.execute("REVOKE CREATE ON SCHEMA public FROM daep_runtime, daep_privileged_login")
     connection.execute("GRANT daep_schema_owner TO CURRENT_USER")
     connection.execute("ALTER SCHEMA public OWNER TO daep_schema_owner")

@@ -104,7 +104,12 @@ result=$(run_psql -v ON_ERROR_STOP=1 -Atqc "
           AND acl.grantee=0 AND acl.privilege_type='EXECUTE'
       )
       AND NOT has_schema_privilege('daep_privileged_login','public','CREATE')
-      AND NOT has_schema_privilege('daep_runtime','public','CREATE');
+      AND NOT has_schema_privilege('daep_runtime','public','CREATE')
+      AND NOT has_table_privilege('daep_runtime','public.self_registration_limits','SELECT,INSERT,UPDATE,DELETE')
+      AND has_table_privilege('daep_privileged_login','public.self_registration_limits','SELECT')
+      AND has_table_privilege('daep_privileged_login','public.self_registration_limits','INSERT')
+      AND has_table_privilege('daep_privileged_login','public.self_registration_limits','UPDATE')
+      AND has_table_privilege('daep_privileged_login','public.self_registration_limits','DELETE');
   ")
 [ "$result" = "t" ] || {
   echo "Restored database failed schema, RLS, auth-function, or role validation" >&2
