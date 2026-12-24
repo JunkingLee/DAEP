@@ -1066,7 +1066,10 @@ def test_published_delivery_two_rounds_keep_exact_qa_and_run_receipts(daep_serve
                 expect(graph.locator('[data-node="qa"]')).to_contain_text("当前需求 QA 验收")
                 if forbidden:
                     expect(graph.locator('[data-node="gate"]')).to_contain_text("历史签收已记录（非当前门禁）")
+                    assert graph.locator('[data-node="gate"]').get_attribute("data-tone") is None
                     expect(detail).not_to_contain_text(forbidden)
+                else:
+                    expect(graph.locator('[data-node="gate"]')).to_have_attribute("data-tone", "verified")
                 expect(graph.locator('[data-node="origin"]')).to_contain_text("未关联分析")
                 graph.locator('[data-node="tech"]').click()
                 expect(detail).to_contain_text(tech["id"])

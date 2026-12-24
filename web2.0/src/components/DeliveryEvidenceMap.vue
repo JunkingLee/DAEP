@@ -100,20 +100,46 @@ const lanes=computed(()=>{
  ] as {label:string;nodes:Node[]}[];
 });
 const picked=computed(()=>lanes.value.flatMap(l=>l.nodes).find(n=>n.id===active.value));
+// UI-only: the narrow-screen reader may explicitly jump to the already selected detail.
+const detailPanel=ref<HTMLElement|null>(null);
+function revealSelectedDetail(){
+  detailPanel.value?.focus({preventScroll:true});
+  detailPanel.value?.scrollIntoView({block:'nearest',inline:'nearest'});
+}
 </script>
 <template>
- <ModalShell :open="!!target" title="交付证据地图" subtitle="同一对象的来源、执行与签收 · 只读" max-width-class="max-w-[1400px]" @close="closeEvidence()">
+ <ModalShell :open="!!target" title="交付证据地图" subtitle="同一对象的来源、执行与签收 · 只读" max-width-class="max-w-none" :wide="true" @close="closeEvidence()">
   <section v-if="target" class="evidence-paper" aria-label="三轨交付依据">
-   <header><b>交付依据</b><button class="e-action" @click="closeEvidence()">收起地图，返回原事项</button></header>
-   <p v-if="pending" role="status">正在核对来源…</p>
-   <p v-if="failure" role="alert">{{failure}} <button class="e-action" @click="refresh++">重新核验</button></p>
-   <div class="map-layout"><div class="e-tracks">
-    <div v-for="(lane,i) in lanes" :key="lane.label" class="e-track"><h3>{{lane.label}}</h3>
-     <ol><li v-for="(n,j) in lane.nodes" :key="n.id"><button :data-node="n.id" :data-tone="n.tone" :aria-pressed="active===n.id" @click="active=n.id">
-      <small>0{{i+1}}.{{j+1}} · {{n.label}}</small><strong>{{n.value}}</strong>
-     </button></li></ol>
+   <header class="evidence-head">
+    <div><b>交付依据</b><small>来源、执行、签收独立核对</small></div>
+    <div class="evidence-actions"><span class="evidence-readonly"><span class="material-symbols-outlined" aria-hidden="true">lock</span><span>只读事实</span></span><button type="button" class="e-action" @click="closeEvidence()">收起地图，返回原事项</button></div>
+   </header>
+   <p v-if="pending" class="evidence-notice" role="status">正在核对来源…</p>
+   <p v-if="failure" class="evidence-notice is-error" role="alert">{{failure}} <button type="button" class="e-action" @click="refresh++">重新核验</button></p>
+   <div class="map-layout">
+    <div class="e-canvas">
+     <div class="canvas-caption"><span>证据关系图</span><small>选择节点查看依据；同轨箭头仅表示阅读顺序。<span class="narrow-detail-hint">窄屏详情在图下方。</span></small><button type="button" class="e-action detail-jump" aria-controls="evidence-inspector" @click="revealSelectedDetail">查看所选节点详情</button></div>
+     <div class="e-tracks">
+      <div v-for="(lane,i) in lanes" :key="lane.label" class="e-track">
+       <h3><span class="e-track-number" aria-hidden="true">0{{i+1}}</span>{{lane.label}}</h3>
+       <ol :aria-label="lane.label+'证据轨道'">
+        <li v-for="(n,j) in lane.nodes" :key="n.id">
+         <button type="button" :data-node="n.id" :data-tone="n.tone" :aria-pressed="active===n.id" @click="active=n.id">
+          <small><span class="node-indicator" aria-hidden="true">{{n.tone==='alert'?'!':n.tone==='verified'?'✓':'·'}}</span>{{n.label}}</small>
+          <strong>{{n.value}}</strong>
+         </button>
+        </li>
+       </ol>
+      </div>
+     </div>
+     <div class="canvas-legend" aria-label="证据地图图例"><span><i class="legend-selected"></i>当前选中</span><span><i class="legend-alert"></i>已知阻塞</span><span><i class="legend-verified"></i>已核验签收</span><span><i class="legend-neutral"></i>其他记录 / 未核实</span></div>
     </div>
-   </div><aside aria-label="所选证据节点"><small>节点说明</small><h3>{{picked?.label}}</h3><p>{{picked?.detail}}</p></aside></div>
+    <aside id="evidence-inspector" ref="detailPanel" tabindex="-1" aria-label="所选证据节点" class="e-inspector">
+     <header><small>节点详情</small><h3 aria-live="polite">{{picked?.label}}</h3></header>
+     <div class="e-detail" tabindex="0" aria-label="证据详情内容"><p class="e-picked-value" :data-tone="picked?.tone">{{picked?.value}}</p><p>{{picked?.detail}}</p></div>
+     <p class="e-detail-note">节点反映已读取事实。运行结束、技术审核和需求 QA 是独立环节。</p>
+    </aside>
+   </div>
    <details class="history"><summary>历史返工依据 · 不作为本次签收</summary>
     <p v-if="!history">历史记录未核实</p><p v-else-if="!history.length">当前任务没有已记录的人工返工依据。</p>
     <p v-for="h in history" :key="h.id">旧制品 v{{h.source_version_number}} · {{h.source_version_id}} · {{h.run_id || '未关联 Run'}} · {{h.source_review_reason}}</p>
@@ -122,7 +148,87 @@ const picked=computed(()=>lanes.value.flatMap(l=>l.nodes).find(n=>n.id===active.
  </ModalShell>
 </template>
 <style scoped>
-.evidence-paper{background-color:#faf8ef;background-image:radial-gradient(#ded9c8 1px,transparent 1px);background-size:14px 14px;padding:clamp(10px,2vw,25px);border:1px solid #d3cbb6;border-radius:9px;color:#202d2a;overflow-wrap:anywhere}
-.evidence-paper header,.e-track,.map-layout{display:flex;gap:12px}.evidence-paper header{justify-content:space-between;align-items:center;margin-bottom:14px}.evidence-paper header b{font-size:1.3rem}.e-action{color:#005a55;text-decoration:underline}.map-layout{align-items:stretch}.e-tracks{flex:1;min-width:0}.e-track{align-items:center;border-top:1px dashed #aca58d;padding:13px 0}.e-track h3{font-weight:700;color:#495953;font-size:.84rem}.e-track ol{flex:1;display:flex;gap:16px;min-width:0}.e-track li{position:relative;flex:1;min-width:0;list-style:none}.e-track li+li:before{position:absolute;left:-15px;top:38%;content:'→';color:#6f7864}.e-track button{width:100%;height:100%;text-align:left;border:1px solid #aca58d;background:#fffef8;border-radius:5px;padding:8px;display:flex;flex-direction:column}.e-track small,aside small{font-size:.72rem;color:#526358}.e-track strong{font-size:.95rem}.e-track [data-tone=alert]{border-color:#a24728;color:#882f19;background:#fff1e6}.e-track [data-tone=verified]{color:#17634a}.e-track [aria-pressed=true]{outline:2px solid #35594b;outline-offset:1px}.map-layout aside{width:22%;border-left:1px solid #c5bda8;padding:10px}.map-layout aside h3{font-weight:700}.map-layout aside p,.history{font-size:.82rem}.history{border-top:1px dashed #aca58d;padding-top:8px}.history summary{cursor:pointer}.evidence-paper button:focus-visible{outline:3px solid #027e87}
-@media(max-width:760px){.map-layout{display:block}.map-layout aside{width:100%;border-left:0;border-top:1px solid #c5bda8;padding:6px 0}.e-track{gap:5px;padding:9px 0}.e-track h3{writing-mode:vertical-rl}.e-track ol{gap:9px}.e-track li+li:before{left:-9px;font-size:8px}.e-track button{padding:4px}.e-track small{font-size:10px}.e-track strong{font-size:12px}}
+.evidence-paper {
+ --e-page:var(--color-light-surface,#f6f6f8);
+ --e-card:var(--color-light-surface-container-lowest,#fff);
+ --e-line:var(--color-light-outline-variant,#e5e5ea);
+ --e-ink:var(--color-light-on-surface,#1d1d1f);
+ --e-muted:var(--color-light-on-surface-variant,#585860);
+ --e-blue:var(--color-light-primary,#006bd6);
+ --e-blue-bg:var(--color-light-on-primary-container,#e3efff);
+ --e-red:var(--color-light-error,#dc2626);
+ --e-red-bg:var(--color-light-error-container,#ffe4e6);
+ --e-green:var(--color-success,#157b48);
+ --e-green-bg:var(--color-success-container,#dcfce7);
+ display:flex; flex-direction:column; gap:12px; min-width:0; color:var(--e-ink);
+ overflow-wrap:anywhere; background:var(--e-page); border-radius:10px; padding:12px;
+}
+.evidence-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.evidence-head b{font-size:18px;display:block;font-weight:650}
+.evidence-head small,.canvas-caption small{display:block;color:var(--e-muted);font-size:12px}
+.evidence-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.evidence-readonly{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--e-muted)}
+.evidence-readonly .material-symbols-outlined{font-size:15px}
+.e-action{border:1px solid var(--e-line);border-radius:7px;padding:7px 10px;background:var(--e-card);font-size:12px;font-weight:600;color:var(--e-blue);white-space:normal}
+.e-action:hover{background:var(--e-blue-bg)}
+.evidence-notice{font-size:13px;background:var(--e-card);padding:9px 12px;border:1px solid var(--e-line);border-radius:8px}
+.evidence-notice.is-error{border-color:var(--e-red);color:var(--color-light-on-error-container,#be123c);background:var(--e-red-bg)}
+.map-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,278px);gap:12px;align-items:start;min-width:0}
+.e-canvas,.e-inspector{min-width:0;background:var(--e-card);border:1px solid var(--e-line);border-radius:10px;overflow:hidden}
+.canvas-caption{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--e-line);font-size:13px;font-weight:650;flex-wrap:wrap}
+.canvas-caption small{font-weight:400}.narrow-detail-hint{display:none}
+.e-tracks{padding:18px;display:grid;gap:18px;min-width:0;background-color:color-mix(in srgb,var(--e-card) 60%,var(--e-page));background-image:radial-gradient(var(--color-light-surface-container-highest,#cbd5e1) 1px,transparent 1px);background-size:20px 20px}
+.e-track{min-width:0;display:grid;gap:10px}
+.e-track h3{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:700;color:var(--e-ink)}
+.e-track-number{display:inline-flex;align-items:center;justify-content:center;min-width:24px;min-height:24px;font-size:11px;color:var(--e-blue);background:var(--e-blue-bg);border-radius:5px;font-weight:600}
+.e-track ol{display:flex;gap:18px;min-width:0;margin:0;padding:0;list-style:none}
+.e-track li{position:relative;flex:1;min-width:0;list-style:none}
+.e-track li+li:before{position:absolute;left:-17px;top:50%;transform:translateY(-50%);font-size:15px;font-weight:600;line-height:1;content:'→';color:var(--e-blue)}
+.e-track button{display:flex;flex-direction:column;gap:7px;text-align:left;width:100%;height:100%;min-height:89px;border:1px solid var(--e-line);border-radius:9px;background:var(--e-card);padding:11px;box-shadow:0 1px 3px #0f172a0d}
+.e-track button:hover{border-color:var(--e-blue)}
+.e-track small{font-size:12px;font-weight:600;line-height:1.4;color:var(--e-muted);display:flex;align-items:flex-start;gap:5px}
+.node-indicator{display:inline-flex;flex-shrink:0;width:16px;height:16px;align-items:center;justify-content:center;background:var(--e-page);color:var(--e-muted);border-radius:4px;font-size:12px;font-weight:700}
+.e-track strong{font-size:14px;font-weight:650;line-height:1.4;overflow-wrap:anywhere;color:var(--e-ink)}
+.e-track [data-tone=alert]{border-color:var(--e-red);background:color-mix(in srgb,var(--e-red-bg) 50%,var(--e-card))}
+.e-track [data-tone=alert] .node-indicator{background:var(--e-red-bg);color:var(--e-red)}
+.e-track [data-tone=alert] strong,.e-picked-value[data-tone=alert]{color:var(--color-light-on-error-container,#be123c)}
+.e-track [data-tone=verified] .node-indicator{background:var(--e-green-bg);color:var(--e-green)}
+.e-track [data-tone=verified] strong,.e-picked-value[data-tone=verified]{color:var(--e-green)}
+.e-track [aria-pressed=true]{outline:2px solid var(--e-blue);outline-offset:1px;border-color:var(--e-blue);background:color-mix(in srgb,var(--e-blue-bg) 35%,var(--e-card))}
+.e-track [aria-pressed=true][data-tone=alert]{background:color-mix(in srgb,var(--e-red-bg) 50%,var(--e-card))}
+.canvas-legend{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:10px 14px;border-top:1px solid var(--e-line);font-size:11px;color:var(--e-muted)}
+.canvas-legend span{display:flex;align-items:center;gap:5px}
+.canvas-legend i{display:inline-block;height:10px;width:10px;border-radius:2px;border:1px solid var(--e-line);background:var(--e-card)}
+.canvas-legend .legend-selected{border:2px solid var(--e-blue)}
+.canvas-legend .legend-alert{border-color:var(--e-red);background:var(--e-red-bg)}
+.canvas-legend .legend-verified{border-color:var(--e-green);background:var(--e-green-bg)}
+.e-inspector{display:flex;flex-direction:column}
+.e-inspector:focus-visible,.e-detail:focus-visible{outline:2px solid var(--e-blue);outline-offset:-3px}
+.detail-jump{display:none}
+.e-inspector header{padding:13px 15px;border-bottom:1px solid var(--e-line);flex-shrink:0}
+.e-inspector header small{color:var(--e-muted);font-size:12px}
+.e-inspector h3{font-size:16px;font-weight:650;margin-top:4px}
+.e-detail{padding:14px 15px;font-size:13px;line-height:1.65;display:flex;flex-direction:column;gap:10px;color:var(--e-muted);min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.e-picked-value{font-weight:650;color:var(--e-ink);font-size:15px}
+.e-detail-note{border-top:1px solid var(--e-line);padding:11px 15px;font-size:12px;color:var(--e-muted);flex-shrink:0}
+.history{background:var(--e-card);border:1px solid var(--e-line);border-radius:9px;padding:10px 13px;font-size:12px;line-height:1.65}
+.history summary{cursor:pointer;font-weight:600;color:var(--e-ink)}
+.history p{margin-top:8px;color:var(--e-muted)}
+.evidence-paper button:focus-visible,.history summary:focus-visible{outline:3px solid var(--e-blue);outline-offset:3px}
+@media(min-width:1001px){.e-inspector{contain:size;align-self:stretch;min-height:230px;max-height:calc(100dvh - 180px)}.e-detail{flex:1}}
+@media(max-width:1000px){.map-layout{grid-template-columns:minmax(0,1fr)}.narrow-detail-hint{display:inline}.detail-jump{display:inline-flex}.e-detail{overflow-y:visible}}
+@media(max-width:600px){
+ .evidence-paper{padding:6px;gap:8px}
+ .evidence-head b{font-size:15px}.evidence-head small{display:none}
+ .evidence-actions{gap:5px}.e-action{padding:5px 7px}
+ .canvas-caption{padding:7px 9px;font-size:12px}.canvas-caption small{font-size:10px}
+ .e-tracks{padding:9px;gap:10px}.e-track{gap:5px}.e-track h3{font-size:12px}.e-track-number{min-height:19px;min-width:20px}
+ .e-track ol{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+ .e-track li+li:before{display:none}
+ .e-track button{gap:3px;min-height:65px;padding:6px;border-radius:7px}
+ .e-track small{font-size:10px;gap:3px}.node-indicator{width:13px;height:13px}
+ .e-track strong{font-size:12px;line-height:1.35;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+ .canvas-legend{padding:6px 8px;gap:7px;font-size:10px}
+ .e-inspector header,.e-detail,.e-detail-note{padding:9px 12px}
+}
 </style>

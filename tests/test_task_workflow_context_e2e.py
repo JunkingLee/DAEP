@@ -3,6 +3,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import uuid
@@ -159,13 +160,39 @@ def test_published_task_drawer_opens_original_run_without_skipping_step(daep_ser
             assert record["requirement"]["id"] == requirement
             evidence = page.get_by_role("dialog", name="交付证据地图")
             expect(evidence.get_by_role("region", name="三轨交付依据")).to_be_visible()
+            expect(evidence.get_by_text("只读事实", exact=True)).to_be_visible()
+            expect(evidence.locator(".e-track h3")).to_have_text([re.compile("来源"), re.compile("执行"), re.compile("签收")])
+            assert evidence.locator(".history").evaluate("(el)=>!el.open")
+            assert evidence.locator(".e-tracks").evaluate("(el)=>getComputedStyle(el).backgroundImage.includes('radial-gradient')")
+            expect(evidence.get_by_role("button", name="删除节点", exact=True)).to_have_count(0)
+            expect(evidence.get_by_role("button", name="确认任务交付", exact=True)).to_have_count(0)
+            expect(evidence.locator("[data-node=gate]")).to_have_attribute("data-tone", "alert")
             expect(evidence.locator("[data-node=gate]")).to_contain_text("已阻塞")
             expect(evidence.locator("[data-node=qa]")).to_contain_text("开放")
-            evidence.locator("[data-node=run]").click()
+            run_card = evidence.locator("[data-node=run]")
+            run_card.focus()
+            run_card.press("Enter")
+            expect(run_card).to_have_attribute("aria-pressed", "true")
+            expect(evidence.locator("[data-node=gate]")).to_have_attribute("aria-pressed", "false")
+            assert run_card.evaluate("""el => {
+                const styles = getComputedStyle(el);
+                const probe=document.createElement('span');probe.style.color='var(--e-blue)';el.append(probe);
+                const blue=getComputedStyle(probe).color;probe.remove();
+                return styles.outlineColor===blue && parseFloat(styles.outlineWidth)>=2;
+            }""")
             expect(evidence.get_by_label("所选证据节点")).to_contain_text(run["id"])
+            assert evidence.get_by_label("证据详情内容").evaluate("(el)=>getComputedStyle(el).overflowY==='auto'")
+            expect(evidence.get_by_role("button", name="查看所选节点详情", exact=True)).to_be_hidden()
             page.set_viewport_size({"width":390,"height":844})
             assert evidence.locator(".evidence-paper").evaluate("(e) => e.scrollWidth <= e.clientWidth + 1")
             expect(evidence.locator("[data-node=qa]")).to_be_in_viewport()
+            assert evidence.locator(".map-layout").evaluate("(el)=>getComputedStyle(el).gridTemplateColumns.split(' ').length===1")
+            expect(evidence.get_by_text("窄屏详情在图下方。", exact=True)).to_be_visible()
+            previous_hash = page.evaluate("location.hash")
+            evidence.get_by_role("button", name="查看所选节点详情", exact=True).click()
+            expect(evidence.get_by_label("所选证据节点")).to_be_focused()
+            expect(evidence.get_by_label("所选证据节点")).to_contain_text(run["id"])
+            assert page.evaluate("location.hash") == previous_hash
             evidence.get_by_role("button", name="收起地图，返回原事项").click()
             expect(entry).to_be_focused()
             expect(drawer).to_be_visible()
@@ -178,6 +205,7 @@ def test_published_task_drawer_opens_original_run_without_skipping_step(daep_ser
             entry.click()
             expect(evidence.get_by_role("alert")).to_contain_text("未能核实")
             expect(evidence.locator("[data-node=gate]")).to_contain_text("未核验")
+            assert evidence.locator("[data-node=gate]").get_attribute("data-tone") is None
             expect(evidence.get_by_text("已阻塞",exact=True)).to_have_count(0)
             evidence.get_by_role("button", name="收起地图，返回原事项").click()
             page.unroute(preflight_url)
