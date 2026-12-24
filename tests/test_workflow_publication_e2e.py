@@ -57,6 +57,7 @@ def test_published_workflow_in_execution_center(daep_server):
             page.goto(daep_server, wait_until="domcontentloaded")
             page.get_by_label("切换当前项目").select_option(project)
             page.locator(".agenda-row").filter(has_text=title).click()
+            page.get_by_test_id("open-handoff-task").click()
             drawer = page.get_by_role("dialog", name=title)
             expect(drawer.get_by_label("分派任务")).to_be_visible()
             drawer.get_by_role("button", name="Agent 交付").click()
@@ -123,7 +124,7 @@ def test_published_workflow_in_execution_center(daep_server):
             page.keyboard.press("Escape")
             expect(drawer).to_have_count(0)
             page.get_by_role("button", name="项目", exact=True).click()
-            page.locator(".more-link").click()
+
             page.get_by_role("button", name="治理与门禁").click()
             page.get_by_role("button", name="打开画布拖拽编排器").click()
             page.get_by_label("已发布版本").select_option(version["id"])
@@ -137,7 +138,7 @@ def test_published_workflow_in_execution_center(daep_server):
             page.once("dialog", discard_draft)
             designer.get_by_role("button", name="关闭窗口", exact=True).click()
             expect(designer).to_be_hidden()
-            page.locator(".more-link").click()
+            page.get_by_role("button", name="工作与看板", exact=True).click()
             page.get_by_role("button", name="Workflow 执行中心").click()
             page.get_by_role("button", name=title).filter(has_text="Publication").first.click()
             expect(page.get_by_text("工作流 v1 · 可信 TRUSTED")).to_be_visible()
@@ -195,11 +196,61 @@ def test_published_workflow_in_execution_center(daep_server):
             before = page.request.get(daep_server + "/api/v1" + task_path, headers=headers)
             assert before.ok and before.json()["status"] != "DONE"
 
+            # A real business rejection must remain historical, not become the live preflight.
+            run_url = daep_server + "/api/v1" + base + "/workflow-runs/" + detail["workflow_run_id"]
+            final_url, check_url = run_url + "/finalize-delivery", run_url + "/delivery-preflight"
+            submit = delivery.get_by_role("button", name="确认任务交付", exact=True)
+            check = delivery.get_by_role("button", name="重新核对此 Run（只读）")
+            requests = []
+            page.on("request", lambda r: requests.append((r.method, r.url))
+                    if r.url in (final_url, check_url) else None)
+            with page.expect_response(lambda r: r.url == final_url) as rejected:
+                submit.click()
+            assert rejected.value.status == 409
+            historical_rejection = "上次提交结果：已拒绝（HTTP 409）：当时未满足本 Run 最新制品的提交及人工审核条件。"
+            expect(delivery.get_by_role("alert")).to_have_text(historical_rejection)
+            expect(delivery).to_contain_text("当前核对：待核对")
+            expect(submit).to_be_disabled()
+            check.click()
+            expect(delivery).to_contain_text("缺少任务制品")
+            assert requests == [("POST", final_url), ("GET", check_url)]
+
             artifact = post(task_path + "/artifacts", artifact_type="test_report",
                             uri="https://example.invalid/runtime-delivery",
                             metadata={"test_summary": {"total": 2, "passed": 2, "failed": 0}})
             post("/artifact-versions/" + artifact["artifact_version_id"] + "/review",
                  decision="APPROVE", comment="Verified delivery report")
+            # Malformed true-ish values must never enable submission or claim a receipt.
+            for field in ("reviewer_authorized", "is_current"):
+                def malformed_flag(route):
+                    actual = route.fetch()
+                    assert actual.ok
+                    body = actual.json()
+                    (body if field == "reviewer_authorized" else body["execution"])[field] = "false"
+                    route.fulfill(status=200, json=body)
+
+                page.route(check_url, malformed_flag)
+                with page.expect_response(lambda r: r.url == check_url):
+                    check.click()
+                expect(delivery).to_contain_text("预检响应缺少有效的权限或运行状态")
+                expect(submit).to_be_disabled()
+                page.unroute(check_url, malformed_flag)
+            # The exact same Run now passes a fresh GET; no write, no inferred signature.
+            check.click()
+            expect(delivery).to_contain_text("当前预检未发现阻塞")
+            expect(delivery.get_by_role("alert")).to_have_text(historical_rejection)
+            expect(submit).to_be_enabled()
+            assert requests[-2:] == [("GET", check_url)] * 2
+            # Simulate a lost reply. A recheck never retries the POST.
+            before_loss = len(requests)
+            page.route(final_url, lambda route: route.abort("timedout"))
+            submit.click()
+            expect(delivery.get_by_role("alert")).to_contain_text("上次提交结果：结果未知")
+            expect(submit).to_be_disabled()
+            check.click()
+            expect(delivery).to_contain_text("当前预检未发现阻塞")
+            assert requests[before_loss:] == [("POST", final_url), ("GET", check_url)]
+            page.unroute(final_url)
             with page.expect_response(lambda response: response.url.endswith("/finalize-delivery")
                                       and response.request.method == "POST") as finalized:
                 delivery.get_by_role("button", name="确认任务交付", exact=True).click()

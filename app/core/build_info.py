@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 
-DEFAULT_VERSION = "1.1.0-dev"
+DEFAULT_VERSION = "1.2.0-dev"
 BUILD_INFO_PATH = Path(__file__).with_name("_build_info.json")
 
 

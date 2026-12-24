@@ -1,9 +1,9 @@
 name: DAEP CI
-# Keep release-candidate validation intact and run CI on the active 1.1 development line.
+# Validate release candidates and both active development lines on the merged SHA.
 
 on:
   push:
-    branches: ["main", "release/**", "develop/1.1.0"]
+    branches: ["main", "release/**", "develop/1.1.0", "develop/1.2.0"]
   pull_request:
 
 permissions:
@@ -85,6 +85,9 @@ jobs:
         run: npm run build
       - name: Verify Vite output
         run: test -f web2.0/dist/index.html
+      - name: Verify QA handoff UI contract
+        working-directory: web2.0
+        run: node --experimental-vm-modules tests/qa-handoff.contract.mjs
 
   migrations:
     runs-on: ubuntu-latest
@@ -351,7 +354,7 @@ jobs:
         run: bash tests/backup_postgres_atomic_publish.sh
       - name: Build production container
         env:
-          DAEP_BUILD_VERSION: 1.1.0-dev+ci
+          DAEP_BUILD_VERSION: 1.2.0-dev+ci
         run: |
           docker build --tag daep:container-ci \
             --build-arg DAEP_BUILD_VERSION="$DAEP_BUILD_VERSION" \
@@ -404,7 +407,7 @@ jobs:
           for body, status in ((ready, "ready"), (health, "ok")):
               assert body["status"] == status, body
               assert body["service"] == "daep-api", body
-              assert body["version"] == "1.1.0-dev+ci", body
+              assert body["version"] == "1.2.0-dev+ci", body
               assert body["revision"] == os.environ["EXPECTED_REVISION"], body
           assert isinstance(health["outbox_pending"], int), health
           print("Injected version and checked-out revision verified over HTTP on /health and /readyz.")

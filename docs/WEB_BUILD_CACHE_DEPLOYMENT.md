@@ -9,7 +9,7 @@
 
 ## 同一镜像和本地部署
 
-- 镜像流水线从干净且固定提交构建，向 Docker 传入 `DAEP_BUILD_REVISION` 的完整 SHA 和可选 `DAEP_BUILD_VERSION`。Docker 分别在 Node Web 构建和 Python API 打标阶段使用这个已确认的提交。用镜像 digest 部署并保存记录，不要仅凭分支、镜像标签或 `1.1.0-dev` 断定版本。
+- 镜像流水线从干净且固定提交构建，向 Docker 传入 `DAEP_BUILD_REVISION` 的完整 SHA 和可选 `DAEP_BUILD_VERSION`。Docker 分别在 Node Web 构建和 Python API 打标阶段使用这个已确认的提交。用镜像 digest 部署并保存记录，不要仅凭分支、镜像标签或 `1.2.0-dev` 断定版本。
 - 本地部署先在目标提交完成 Web 的 `npm ci` 与 `npm run build`。Bash 可用 `DAEP_WEB_BUILD_REVISION=$(git rev-parse HEAD) npm run build`（在 `web2.0/`）；PowerShell 先执行 `$env:DAEP_WEB_BUILD_REVISION = (git rev-parse HEAD).Trim()` 再执行 `npm run build`。只能对确知来自该提交的构建注入 SHA，工作区有未提交改动或不能追溯时不注入。独立 API 的版本打标按部署流水线注入并执行 `python -m app.core.build_info`；Web SHA 不从运行中的后端反填。Vite dev 模式不把开发模块标成产品构建。
 - 复制整个 `web2.0/dist/`，包含 `index.html`、`assets/`、公开静态文件和供服务端缓存策略使用的 `.vite/manifest.json`。如分发 ZIP 或 PowerShell 复制，显式确认隐藏目录 `.vite` 已随包到达。不要只覆盖 index、只替换单个 JS 或覆盖一个仍在被请求的构建目录。先完成产物，再原子切换整包或镜像；多副本需避免给同一访问混发新入口和不匹配的资产。能保留前一代不可变资产时可降低旧标签页分段加载失败。
 

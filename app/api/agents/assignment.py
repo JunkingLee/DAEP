@@ -3,6 +3,8 @@ import json, time, uuid
 from fastapi import HTTPException, Header
 from fastapi.responses import JSONResponse
 from app.core.schemas import DelegationIn
+from app.api.agents.delegation_reads import register_delegation_read_routes
+from app.api.agents.delegation_settlement import scope_lock
 
 
 def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, task_project,
@@ -183,6 +185,7 @@ def register_agent_assignment_routes(app, conn, actor, begin_serialized_write, t
 
 def register_delegation_routes(app, conn, actor, require_member_actor, require_task_access,
     require_project_access, task_project, begin_serialized_write, event, now, DATABASE_URL):
+    register_delegation_read_routes(app, conn, actor, require_member_actor, require_project_access, now)
     @app.post('/api/v1/tasks/{tid}/delegations')
     def create_task_delegation(tid:str,b:DelegationIn,authorization:str=Header(None)):
         a=actor(authorization)
@@ -196,7 +199,12 @@ def register_delegation_routes(app, conn, actor, require_member_actor, require_t
             if not agent_name: raise HTTPException(422,'agent_name must not be blank')
             did='dlg_'+uuid.uuid4().hex
             pid=task_project(c,tid)
-            project=c.execute('SELECT tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
+            scope_lock(c, pid, closing=False)
+            # Recheck after waiting for the exclusive project closure lock.
+            require_task_access(c,tid,a,assigned_only=True)
+            project=c.execute('SELECT tenant_id,status FROM projects WHERE id=?',(pid,)).fetchone()
+            if not project or project['status']!='ACTIVE':
+                raise HTTPException(409,'Project is closed or unavailable')
             recipient=c.execute('SELECT tenant_id FROM members WHERE id=?',(b.recipient_member_id,)).fetchone()
             if not recipient or recipient['tenant_id'] != project['tenant_id']: raise HTTPException(404,'Recipient not found in this tenant')
             if not c.execute('SELECT 1 FROM project_members WHERE project_id=? AND member_id=?',(pid,b.recipient_member_id)).fetchone(): raise HTTPException(400,'Recipient is not a project member')
@@ -224,6 +232,11 @@ def register_delegation_routes(app, conn, actor, require_member_actor, require_t
         if decision not in ('ACCEPT','REJECT'): raise HTTPException(422,'decision must be ACCEPT or REJECT')
         with conn() as c:
             begin_serialized_write(c)
+            preliminary=c.execute('SELECT project_id,recipient_member_id FROM task_delegations WHERE id=?',(did,)).fetchone()
+            if not preliminary or preliminary['recipient_member_id'] != a['id']:
+                raise HTTPException(404,'Delegation not found')
+            require_project_access(c,preliminary['project_id'],a)
+            scope_lock(c, preliminary['project_id'], closing=False)
             if DATABASE_URL.startswith(('postgresql://','postgres://')):
                 row=c.execute('SELECT * FROM task_delegations WHERE id=? FOR UPDATE',(did,)).fetchone()
             else:
@@ -260,9 +273,10 @@ def register_delegation_routes(app, conn, actor, require_member_actor, require_t
         require_member_actor(a)
         with conn() as c:
             require_task_access(c,tid,a)
+            scope_lock(c, task_project(c,tid), closing=False)
             rows=c.execute('SELECT * FROM task_delegations WHERE task_id=? ORDER BY created_at DESC',(tid,)).fetchall()
             result=[]
-            for raw in rows:
+            for raw in sorted(rows,key=lambda x:x["id"]):
                 row=dict(raw)
                 if row['status']=='PENDING' and row['expires_at'] <= now():
                     stamp=now()
@@ -271,7 +285,8 @@ def register_delegation_routes(app, conn, actor, require_member_actor, require_t
                         event(c,'task.delegation.expired',a['id'],tid,{'delegation_id':row['id']})
                     row['status']='EXPIRED'
                 result.append(row)
-            return result
+            ordering={row["id"]:i for i,row in enumerate(rows)}
+            return sorted(result,key=lambda item:ordering[item["id"]])
     
 
     @app.get('/api/v1/projects/{pid}/delegations')
@@ -281,6 +296,7 @@ def register_delegation_routes(app, conn, actor, require_member_actor, require_t
         limit=max(1,min(limit,500))
         with conn() as c:
             require_project_access(c,pid,a)
+            scope_lock(c,pid,closing=False)
             rows=c.execute("""SELECT d.*,rq.name AS requester_name,rc.name AS recipient_name,t.title AS task_title
                 FROM task_delegations d
                 JOIN members rq ON rq.id=d.requester_member_id
@@ -288,7 +304,7 @@ def register_delegation_routes(app, conn, actor, require_member_actor, require_t
                 JOIN tasks t ON t.id=d.task_id
                 WHERE d.project_id=? ORDER BY d.created_at DESC LIMIT ?""",(pid,limit)).fetchall()
             items=[]
-            for raw in rows:
+            for raw in sorted(rows,key=lambda x:x["id"]):
                 row=dict(raw)
                 if row['status']=='PENDING' and row['expires_at'] <= now():
                     stamp=now()
@@ -297,5 +313,6 @@ def register_delegation_routes(app, conn, actor, require_member_actor, require_t
                         event(c,'task.delegation.expired',a['id'],row['task_id'],{'delegation_id':row['id']})
                     row['status']='EXPIRED'
                 items.append(row)
-            return {'project_id':pid,'count':len(items),'items':items}
+            ordering={row['id']:i for i,row in enumerate(rows)}
+            return {'project_id':pid,'count':len(items),'items':sorted(items,key=lambda item:ordering[item['id']])}
 

@@ -1,6 +1,7 @@
 import json, uuid
 from fastapi import HTTPException, Header
 
+from app.api.artifacts.decisions import register_artifact_decisions, require_pinned_context
 from app.api.artifacts.manual_rework import (
     latest_task_run_id, list_manual_reworks, register_manual_rework_route, validate_manual_rework_link,
 )
@@ -23,7 +24,7 @@ def register_artifact_review_routes(
     active_workflow_run_stages, project_workflow_config, enforce_workflow_transition,
     enforce_workflow_exit, enforce_workflow_stage, _close_task_agent_grants,
     record_human_task_completion, record_task_review_rejection_stage,
-    sync_work_package_parent, database_url, now,
+    sync_work_package_parent, database_url, now, require_project_access,
 ):
     def _agent_owner_review_authority(c, member_id, task_id, agent_id=None, task_level=False):
         """Agent owners may review only work attributable to their own Agent identity."""
@@ -72,6 +73,7 @@ def register_artifact_review_routes(
                          (pid, member['id'])).fetchone()
         return 'PROJECT_ROLE' if role and role['role'] in ('owner','manager','reviewer') else None
 
+    register_artifact_decisions(app, conn, actor, require_project_access, artifact_review_authorization)
     register_manual_rework_route(app, conn, actor, require_task_access, artifact_review_authorization, event, now)
 
     @app.get('/api/v1/tasks/{tid}/artifact-quality')
@@ -398,6 +400,9 @@ def register_artifact_review_routes(
             authorization_source = artifact_review_authorization(c, pid, version['task_id'], version['agent_id'], a)
             if not authorization_source:
                 raise HTTPException(403,'Reviewer role required')
+            if 'review_context' in b:
+                require_project_access(c, pid, a)
+                require_pinned_context(c, pid, a['tenant_id'], version['task_id'], version_id, b['review_context'])
             if version['review_status']!='PENDING': raise HTTPException(409,'Artifact version has already been reviewed')
             latest=c.execute('SELECT MAX(version_number) AS n FROM artifact_versions WHERE task_id=?',(version['task_id'],)).fetchone()['n']
             if decision=='APPROVE' and int(version['version_number'])!=int(latest):

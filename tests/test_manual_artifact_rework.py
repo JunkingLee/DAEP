@@ -62,7 +62,14 @@ def test_rework_refuses_old_run_and_serializes_duplicate_registration():
     assert "earlier or unverified" in old_response["detail"]
     assert call("GET", task_url + "/artifact-versions")["manual_reworks"] == []
 
+    old_id = old.split("/")[-2]
+    history = base + f"/tasks/{tid}/artifact-decisions/{old_id}"
+    original = call("GET", history)
+    assert original["run_id"] == run["id"] and not original["can_review"]
     current = reject_latest("current delivery")
+    assert call("GET", history) == original
+    current_id = current.split("/")[-2]
+    assert call("GET", base + f"/tasks/{tid}/artifact-decisions/{current_id}")["run_id"] == restarted["id"]
     barrier = Barrier(2)
 
     def create():

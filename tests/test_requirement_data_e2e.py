@@ -393,7 +393,10 @@ def test_raw_requirement_intake_to_human_review_and_formal_requirement(daep_serv
             page.get_by_role("button", name="刷新", exact=True).click()
             page.get_by_role("button").filter(has=page.get_by_text(verified_title, exact=True)).click()
             expect(page.get_by_text("人工审核决策", exact=True)).to_be_visible()
-            page.get_by_role("button", name="审核通过并创建正式需求", exact=True).click()
+            review_url = daep_server + analysis_path + f"/{analysis['id']}/review"
+            with page.expect_response(lambda r: r.url == review_url and r.request.method == "POST") as conversion:
+                page.get_by_role("button", name="审核通过并创建正式需求", exact=True).click()
+            assert conversion.value.ok, conversion.value.text()
             expect(page.get_by_text(re.compile("已生成正式 Requirement"))).to_be_visible()
             expect(card.get_by_text(re.compile("正式需求：req_"))).to_be_visible()
             requirements = call(formal_path, token=admin)
@@ -405,6 +408,88 @@ def test_raw_requirement_intake_to_human_review_and_formal_requirement(daep_serv
                                           data={"decision": "APPROVE"})
             assert duplicate.status == 409
             assert len(call(formal_path, token=admin)) == 1
+
+            # Continue the actual intake-converted requirement instead of seeding a look-alike.
+            rid = requirements[0]["id"]
+            converted = conversion.value.json()
+            assert (converted["decision"], converted["analysis_id"], converted["requirement_id"]) == (
+                "APPROVE", analysis["id"], rid)
+            base = f"/api/v1/projects/{pid}"
+            def person(prefix, role):
+                user = call("/api/v1/members", "POST", {"name": prefix + suffix, "username": prefix + suffix,
+                    "password": "Raw-browser-" + suffix}, admin)
+                call(base + "/members", "POST", {"member_id": user["id"], "role": role}, admin)
+                return user
+
+            author = person("rawauthor", "member")
+            tech = person("rawtech", "reviewer")
+            qa = person("rawqa", "reviewer")
+            assert len({u["id"] for u in (author, tech, qa)}) == 3
+            stage = {"key": "DONE", "name": "人工核对", "order": 1,
+                     "node_config": {"node_type": "MANUAL", "actor_member_ids": [tech["id"]]}}
+            published = call(base + "/workflow-versions", "POST", {"stages": [stage]}, admin)
+            task = call("/api/v1/tasks", "POST", {"requirement_id": rid, "title": "由原始需求交付 " + suffix,
+                "workflow_version_id": published["id"], "assignee_member_ids": [author["id"]]}, admin)
+            tid = task["id"]
+            path = "/api/v1/tasks/" + tid
+            scope = call(path, token=admin)["technical_acceptance"]
+            call(path + "/technical-acceptance-scope", "PUT", {"baseline_sha256": scope["baseline_sha256"],
+                "criterion_ids": [k["id"] for k in scope["criteria"]], "reason": "核对需求回放标准"}, admin)
+            scope = call(path, token=admin)["technical_acceptance"]
+            run = scope["run_id"]
+            rpath = base + "/workflow-runs/" + run
+            step = call(rpath + "/execution-center", token=tech["token"])["workflow_run"]["current_step_instance_id"]
+            human = call(rpath + f"/steps/{step}/human-execution", "POST", {
+                "actor_member_id": tech["id"], "idempotency_key": step}, tech["token"])["human_execution"]
+            call(rpath + f"/human-executions/{human['id']}/complete", "POST", token=tech["token"])
+            assert call(rpath + "/execution-center", token=admin)["workflow_run"]["status"] == "COMPLETED"
+            assert call(path, token=admin)["status"] != "DONE"
+            ids = [k["id"] for k in scope["criteria"] if k["applicable"]]
+            assert len(ids) == 1
+            from hashlib import sha256
+            ref = "https://example.invalid/raw-lineage/" + suffix
+            submitted = call(path + "/artifacts", "POST", {"artifact_type": "test_report", "uri": ref,
+                "metadata": {"test_summary": {"total": 1, "passed": 1, "failed": 0}},
+                "technical_acceptance": {"scope_sha256": scope["scope_sha256"], "run_id": run, "checks": [{
+                    "criterion_id": ids[0], "outcome": "PASS", "note": "隔离测试生成的回放记录",
+                    "evidence": [{"reference": ref, "sha256": sha256(ref.encode()).hexdigest()}]}]}}, author["token"])
+            vid = submitted["artifact_version_id"]
+            tech_event = call("/api/v1/artifact-versions/" + vid + "/review", "POST", {"decision": "APPROVE",
+                "comment": "审核本任务制品", "technical_acceptance": {"scope_sha256": scope["scope_sha256"],
+                "confirmed_criterion_ids": ids}}, tech["token"])["event_id"]
+            signed = call(rpath + "/finalize-delivery", "POST", {"comment": "交付可验证成果"}, tech["token"])
+            assert signed["task_id"] == tid and not signed["idempotent_replay"]
+
+            qp = browser.new_page()
+            qp.goto(daep_server)
+            qp.locator("#login-username").fill(qa["username"])
+            qp.locator("#login-password").fill("Raw-browser-" + suffix)
+            qp.get_by_role("button", name="登录并进入平台").click()
+            qp.get_by_label("切换当前项目").select_option(pid)
+            qp.get_by_label("独立 QA 验收队列").get_by_role("button").filter(has_text=verified_title).click()
+            qp.get_by_role("button", name="核对需求验收报告").click()
+            dialog = qp.get_by_role("dialog", name=verified_title, exact=True)
+            dialog.get_by_role("button", name="查看交付依据").click()
+            graph = qp.get_by_role("dialog", name="交付证据地图")
+            detail = graph.get_by_label("所选证据节点")
+            for key, values in (("origin", [iid]), ("analysis", [analysis["id"], converted["review_id"]]),
+                                ("requirement", [rid]), ("tech", [vid, run, tech_event, tech["id"]]),
+                                ("artifact", [vid, run, signed["event_id"]])):
+                graph.locator(f'[data-node="{key}"]').click()
+                for value in values:
+                    expect(detail).to_contain_text(value)
+            graph.get_by_role("button", name="收起地图，返回原事项").click()
+            dialog.get_by_role("checkbox", name=requirements[0]["acceptance_criteria"][0]).check()
+            qa_url = daep_server + f"/api/v1/requirements/{rid}/acceptance"
+            with qp.expect_response(lambda r: r.url == qa_url and r.request.method == "POST") as final:
+                dialog.get_by_role("button", name="验收通过 (ACCEPT)").click()
+            assert final.value.ok, final.value.text()
+            decision = final.value.json()
+            assert decision["status"] == "ACCEPTED"
+            assert {(x["task_id"], x["artifact_version_id"]) for x in decision["artifact_versions"]} == {(tid, vid)}
+            audit = {e["id"]: e["actor_member_id"] for e in call(base + "/audit", token=admin)["items"]}
+            assert audit[tech_event] == audit[signed["event_id"]] == tech["id"]
+            assert audit[decision["event_id"]] == qa["id"]
         finally:
             browser.close()
 
@@ -572,8 +657,8 @@ def test_project_role_change_visible_for_independent_web_approval(daep_server):
                 page.get_by_role("button", name="项目", exact=True).click()
 
             def open_approvals(page):
-                page.locator(".more-link").click()
-                page.locator(".more-list").get_by_role("button", name="治理与门禁", exact=True).click()
+
+                page.get_by_role("button", name="治理与门禁", exact=True).click()
                 return page.locator("section").filter(
                     has=page.get_by_role("heading", name="角色变更审批", exact=True))
 
@@ -741,8 +826,7 @@ def test_manager_direct_role_grant_and_member_self_request_are_separate(daep_ser
                 expect(self_dialog.get_by_role("button", name="提交本人申请")).to_be_disabled()
                 assert current_role(own_id) == "member"
 
-                manager_page.locator(".more-link").click()
-                manager_page.locator(".more-list").get_by_role("button", name="治理与门禁", exact=True).click()
+                manager_page.get_by_role("button", name="治理与门禁", exact=True).click()
                 pending = manager_page.locator("section").filter(
                     has=manager_page.get_by_role("heading", name="角色变更审批", exact=True))
                 expect(pending.get_by_text(request_reason, exact=True)).to_be_visible()
@@ -790,3 +874,280 @@ def test_manager_direct_role_grant_and_member_self_request_are_separate(daep_ser
                 assert current_role(new_peer["id"]) == "manager"
             finally:
                 browser.close()
+
+
+def test_published_delivery_two_rounds_keep_exact_qa_and_run_receipts(daep_server):
+    """Live API + Chromium, independent reviewers; one explicitly injected stale GET tests fail-closed UX."""
+    from urllib.parse import parse_qs, urlsplit
+
+    marker = uuid4().hex[:10]
+    criterion = "同一需求的真实公开运行证据"
+    title = "连续两轮独立签收 " + marker
+    with sync_playwright() as pw:
+        request = pw.request.new_context(base_url=daep_server)
+        browser = pw.chromium.launch()
+        try:
+            def api(method, path, token=None, data=None):
+                response = request.fetch("/api/v1" + path, method=method, data=data,
+                    headers={"Authorization": "Bearer " + token} if token else {})
+                assert response.ok, (method, path, response.status, response.text())
+                return response.json()
+
+            admin = api("POST", "/auth/login", data={
+                "username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})["access_token"]
+            pid = api("POST", "/projects", admin, {"name": title})["id"]
+            base = f"/projects/{pid}"
+            pw_secret = "browser-qa-fixture-" + marker
+            def member(tag, role):
+                who = api("POST", "/members", admin, {
+                    "name": tag + marker, "username": tag + marker, "password": pw_secret})
+                api("POST", base + "/members", admin, {"member_id": who["id"], "role": role})
+                return who
+
+            author, tech, qa = member("author", "member"), member("tech", "reviewer"), member("qa", "reviewer")
+            assert len({m["id"] for m in (author, tech, qa)}) == 3
+            rid = api("POST", "/requirements", admin, {
+                "project_id": pid, "title": title, "acceptance_criteria": [criterion]})["id"]
+            manual = {"node_type": "MANUAL", "actor_member_ids": [tech["id"]]}
+            version = api("POST", base + "/workflow-versions", admin, {"stages": [
+                {"key": "READY", "name": "核对输入", "order": 1, "next_keys": ["DONE"], "node_config": manual},
+                {"key": "DONE", "name": "结束运行", "order": 2, "node_config": manual}]})
+            task = api("POST", "/tasks", admin, {"requirement_id": rid, "title": "交付 " + marker,
+                "workflow_version_id": version["id"], "assignee_member_ids": [author["id"]]})
+            tid = task["id"]
+            path = "/tasks/" + tid
+            original = api("GET", path, admin)["technical_acceptance"]
+            api("PUT", path + "/technical-acceptance-scope", admin, {
+                "baseline_sha256": original["baseline_sha256"],
+                "criterion_ids": [x["id"] for x in original["criteria"]], "reason": "唯一任务覆盖此标准"})
+            qpath = base + "/qa-decisions/" + rid
+            def run_url(run):
+                return base + "/workflow-runs/" + run
+
+            version_links = {}
+            def sign(ordinal):
+                scope = api("GET", path, admin)["technical_acceptance"]
+                run = scope["run_id"]
+                endpoint = run_url(run)
+                for stage in ("READY", "DONE"):
+                    sel = api("GET", endpoint + "/execution-center", tech["token"])["workflow_run"]
+                    assert sel["current_stage_key"] == stage
+                    step = sel["current_step_instance_id"]
+                    human = api("POST", endpoint + f"/steps/{step}/human-execution", tech["token"],
+                        {"actor_member_id": tech["id"], "idempotency_key": step})["human_execution"]
+                    api("POST", endpoint + f"/human-executions/{human['id']}/complete", tech["token"])
+                assert api("GET", path, admin)["status"] != "DONE"
+                assert api("GET", endpoint + "/execution-center", tech["token"])["workflow_run"]["status"] == "COMPLETED"
+                assert api("GET", qpath, qa["token"])["state"] != "PENDING"
+                ids = [x["id"] for x in scope["criteria"] if x["applicable"]]
+                ref = f"https://example.invalid/evidence/{marker}/{ordinal}"
+                submitted = api("POST", path + "/artifacts", author["token"], {
+                    "artifact_type": "test_report", "uri": ref,
+                    "metadata": {"test_summary": {"total": 1, "passed": 1, "failed": 0}},
+                    "technical_acceptance": {"scope_sha256": scope["scope_sha256"], "run_id": run,
+                        "checks": [{"criterion_id": k, "outcome": "PASS", "note": "真实 API 合成样本",
+                            "evidence": [{"reference": ref, "sha256": f"{ordinal:064x}"}]} for k in ids]}})
+                vid = submitted["artifact_version_id"]
+                reviewer_page = login(tech)
+                try:
+                    row = reviewer_page.get_by_label("制品版本审核队列").get_by_role("button").filter(has_text="交付 " + marker)
+                    row.click()
+                    version_link = reviewer_page.get_by_role("link", name="此制品版本的事项链接").get_attribute("href")
+                    version_links[ordinal] = version_link
+                    keys = parse_qs(version_link.split("?", 1)[1])
+                    assert keys["version"] == [vid] and keys["task"] == [tid] and keys["run"] == [run]
+                    reviewer_page.get_by_role("button", name="核对并办理此制品版本").click()
+                    drawer = reviewer_page.get_by_role("dialog", name="交付 " + marker, exact=True)
+                    expect(drawer.get_by_text("原事项：制品", exact=False)).to_contain_text(vid)
+                    drawer.get_by_role("button", name="审核技术证据", exact=True).click()
+                    tech_panel = drawer.get_by_label("制品技术证据详情")
+                    expect(tech_panel).to_contain_text(run)
+                    expect(tech_panel).to_contain_text(vid)
+                    tech_panel.get_by_role("checkbox").check()
+                    tech_panel.get_by_label("技术审核结论").fill("核对本运行及精确版本的真实来源")
+                    if ordinal == 1:
+                        # Only the precise pre-submit GET is a fixture: a stale Run reply must never send a review.
+                        detail_url = daep_server + f"/api/v1/projects/{pid}/tasks/{tid}/artifact-decisions/{vid}"
+                        review_url = daep_server + f"/api/v1/artifact-versions/{vid}/review"
+                        writes = []
+                        def count_review(req):
+                            if req.url == review_url and req.method == "POST":
+                                writes.append(req.url)
+                        def stale_run(route):
+                            actual = route.fetch()
+                            assert actual.ok
+                            route.fulfill(response=actual, json={**actual.json(), "run_id": "previous-run-fixture"})
+                        reviewer_page.on("request", count_review)
+                        reviewer_page.route(detail_url, stale_run)
+                        tech_panel.get_by_role("button", name="确认技术审核通过").click()
+                        expect(drawer.get_by_role("alert").filter(has_text="未提交审核")).to_be_visible()
+                        assert not writes
+                        reviewer_page.unroute(detail_url, stale_run)
+                        reviewer_page.remove_listener("request", count_review)
+                        reviewer_page.keyboard.press("Escape")
+                        expect(drawer).to_be_hidden()
+                        reviewer_page.get_by_role("button", name="核对并办理此制品版本").click()
+                        drawer.get_by_role("button", name="审核技术证据", exact=True).click()
+                        tech_panel.get_by_role("checkbox").check()
+                        tech_panel.get_by_label("技术审核结论").fill("重新核实同一次运行及原版本")
+                    with reviewer_page.expect_response(lambda r: r.url == daep_server + f"/api/v1/artifact-versions/{vid}/review" and r.request.method == "POST") as reviewed:
+                        tech_panel.get_by_role("button", name="确认技术审核通过").click()
+                    assert reviewed.value.ok, reviewed.value.text()
+                    assert reviewed.value.request.post_data_json["review_context"] == {
+                        "project_id": pid, "task_id": tid, "artifact_version_id": vid, "run_id": run,
+                    }
+                    reviewer_page.keyboard.press("Escape")
+                    expect(drawer).to_be_hidden()
+                    expect(row).to_have_count(0)
+                    reviewer_page.goto(daep_server + "/" + version_link)
+                    # A fragment-only URL may preserve the previous modal; a fresh load independently verifies it.
+                    reviewer_page.reload()
+                    expect(reviewer_page.get_by_text("原版本审核结果：已通过", exact=False)).to_be_visible()
+                    expect(reviewer_page.get_by_role("button", name="核对并办理此制品版本")).to_have_count(0)
+                finally:
+                    reviewer_page.close()
+                signed = api("POST", endpoint + "/finalize-delivery", tech["token"], {"comment": "正式任务签收"})
+                assert signed["task_id"] == tid and not signed["idempotent_replay"]
+                assert api("GET", qpath, qa["token"])["state"] == "PENDING"
+                return run, vid, signed["event_id"]
+
+            def login(person):
+                pg = browser.new_page()
+                pg.set_default_timeout(20000)
+                pg.goto(daep_server)
+                pg.locator("#login-username").fill(person["username"])
+                pg.locator("#login-password").fill(pw_secret)
+                with pg.expect_response(lambda r: r.url == daep_server + "/api/v1/auth/login"
+                                        and r.request.method == "POST") as login_response:
+                    pg.get_by_role("button", name="登录并进入平台").click()
+                assert login_response.value.ok
+                issued = login_response.value.json()
+                assert issued["member_id"] == person["id"]
+                person["token"] = issued["access_token"]
+                pg.get_by_label("切换当前项目").select_option(pid)
+                return pg
+
+            run1, a1, s1 = sign(1)
+            page = login(qa)
+            # A trailing icon may disappear on narrow screens; the label must never disappear with it.
+            original_viewport = page.viewport_size or {"width": 1280, "height": 720}
+            queue_item = page.get_by_label("独立 QA 验收队列").get_by_role("button").filter(has_text=title)
+            page.set_viewport_size({"width": 390, "height": 844})
+            expect(queue_item.locator(".row-copy strong")).to_be_visible()
+            expect(queue_item.locator(".material-symbols-outlined")).to_be_hidden()
+            expect(page.get_by_role("button", name="原始需求录入与评审")).to_be_visible()
+            page.set_viewport_size(original_viewport)
+            expect(queue_item.locator(".material-symbols-outlined")).to_be_visible()
+            search = page.get_by_role("searchbox", name="筛选待办")
+            search.fill(marker)
+            queue_item.click()
+            page.get_by_role("link", name="当前需求验收链接").click()
+            expect(page.get_by_role("button", name="返回原队列")).to_be_visible()
+            page.go_back()
+            expect(search).to_have_value(marker)
+            expect(queue_item).to_be_focused()
+
+            def check_map(run, version_id, signed_event, forbidden=None):
+                graph = page.get_by_role("dialog", name="交付证据地图")
+                graph.locator('[data-node="artifact"]').click()
+                detail = graph.get_by_label("所选证据节点")
+                for value in (version_id, signed_event, run):
+                    expect(detail).to_contain_text(value)
+                expect(graph.locator('[data-node="qa"]')).to_contain_text("当前需求 QA 验收")
+                if forbidden:
+                    expect(graph.locator('[data-node="gate"]')).to_contain_text("历史签收已记录（非当前门禁）")
+                    expect(detail).not_to_contain_text(forbidden)
+                expect(graph.locator('[data-node="origin"]')).to_contain_text("未关联分析")
+                graph.locator('[data-node="tech"]').click()
+                expect(detail).to_contain_text(tech["id"])
+                expect(detail).to_contain_text(version_id)
+                expect(detail).to_contain_text(run)
+                if forbidden:
+                    expect(detail).not_to_contain_text(forbidden)
+                graph.get_by_role("button", name="收起地图，返回原事项").click()
+
+            def decide(approve, run, version_id, signed_event):
+                queue = page.get_by_label("独立 QA 验收队列")
+                queue.get_by_role("button").filter(has_text=title).click()
+                expect(page.get_by_text("等待起点未记录", exact=True)).to_be_visible()
+                page.get_by_role("button", name="核对需求验收报告").click()
+                modal = page.get_by_role("dialog", name=title, exact=True)
+                modal.get_by_role("button", name="查看交付依据").click()
+                check_map(run, version_id, signed_event)
+                if approve:
+                    modal.get_by_role("checkbox", name=criterion).check()
+                modal.get_by_placeholder("填写需求验收意见或驳回原因…").fill("证据一致" if approve else "需要下一轮证据")
+                endpoint = daep_server + f"/api/v1/requirements/{rid}/acceptance"
+                with page.expect_response(lambda r: r.url == endpoint and r.request.method == "POST") as waiter:
+                    modal.get_by_role("button", name="验收通过 (ACCEPT)" if approve else "驳回验收").click()
+                response = waiter.value
+                assert response.ok, response.text()
+                out = response.json()
+                assert out["decision"] == ("APPROVE" if approve else "REJECT")
+                assert {(v["task_id"], v["artifact_version_id"]) for v in out["artifact_versions"]} == {(tid, version_id)}
+                expect(modal).to_be_hidden()
+                return out["event_id"]
+
+            e1 = decide(False, run1, a1, s1)
+            page.get_by_role("button", name="等回应", exact=True).click()
+            page.get_by_label("独立 QA 验收队列").get_by_role("button").filter(has_text=title).click()
+            old_link = page.get_by_role("link", name="本次验收回执链接").get_attribute("href")
+            keys = parse_qs(old_link.split("?", 1)[1])
+            assert keys["event"] == [e1] and keys["requirement"] == [rid] and keys["project"] == [pid]
+            reopened = api("POST", run_url(run1) + "/restart", admin, {
+                "reason": "独立 QA 驳回同一任务证据，需要新运行", "idempotency_key": "qa-rework-" + marker})
+            reopened_task = api("GET", path, admin)
+            assert (reopened_task["status"], reopened_task["progress"]) == ("READY", 0)
+            run2, a2, s2 = sign(2)
+            old_version_page = login(tech)
+            try:
+                old_version_page.goto(daep_server + "/" + version_links[1])
+                original_result = old_version_page.locator(".handoff-detail")
+                expect(original_result).to_contain_text(a1)
+                expect(original_result).to_contain_text(run1)
+                expect(original_result).to_contain_text("原版本审核结果：已通过")
+                expect(original_result).not_to_contain_text(a2)
+                expect(original_result.get_by_role("button", name="核对并办理此制品版本")).to_have_count(0)
+            finally:
+                old_version_page.close()
+            assert reopened["parent_run_id"] == run1 and reopened["id"] == run2 != run1 and a2 != a1 and s1 != s2
+            page.reload()
+            page.get_by_label("切换当前项目").select_option(pid)
+            page.get_by_role("button", name="轮到我", exact=True).click()
+            e2 = decide(True, run2, a2, s2)
+            assert e2 != e1 and api("GET", qpath, qa["token"])["decision"]["event_id"] == e2
+
+            audited = {row["id"]: row for row in api("GET", base + "/audit", admin)["items"]}
+            for receipt in (s1, s2):
+                assert audited[receipt]["actor_member_id"] == tech["id"]
+            for decision in (e1, e2):
+                assert audited[decision]["actor_member_id"] == qa["id"]
+
+            page.get_by_role("button", name="项目", exact=True).click()
+            page.get_by_role("button", name="工作与看板").click()
+            page.get_by_role("button", name="Workflow 执行中心").click()
+            def old_run_list(r):
+                url = urlsplit(r.url)
+                return url.path == "/api/v1" + base + "/workflow-runs" and parse_qs(url.query).get("search") == [run1]
+            with page.expect_response(old_run_list) as listing:
+                page.get_by_label("搜索运行实例").fill(run1)
+            assert listing.value.ok
+            chosen_run = page.locator("button.entry").filter(has_text=task["title"])
+            expect(chosen_run).to_have_count(1)
+            chosen_run.click()
+            page.get_by_role("button", name="查看本 Run 交付依据").click()
+            check_map(run1, a1, s1, forbidden=a2)
+
+            # Same live document, from a non-workbench view, without a refresh.
+            page.evaluate("(fragment) => { location.hash = fragment }", old_link)
+            expect(page.get_by_text(re.compile("原验收决定：驳回"))).to_be_visible()
+            expect(page.get_by_role("button", name="核对需求验收报告")).to_have_count(0)
+            assert api("GET", qpath + "?event_id=" + e1, qa["token"])["decision"]["decision"] == "REJECT"
+            author_page = login(author)
+            author_page.goto(daep_server + "/" + old_link)
+            expect(author_page.get_by_text(re.compile("当前账号无法核实原事项"))).to_be_visible()
+            expect(author_page.get_by_label("独立 QA 验收队列")).to_have_count(0)
+            expect(author_page.get_by_role("button", name="核对需求验收报告")).to_have_count(0)
+        finally:
+            browser.close()
+            request.dispose()

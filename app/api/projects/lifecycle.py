@@ -1,5 +1,6 @@
 from fastapi import HTTPException, Header
 import uuid
+from app.api.agents.delegation_settlement import scope_lock, pending_at_close
 
 
 def register_project_lifecycle_routes(app, conn, actor, require_member_actor, require_project_access,
@@ -45,7 +46,9 @@ def register_project_lifecycle_routes(app, conn, actor, require_member_actor, re
         with conn() as c:
             begin_serialized_write(c)
             require_project_access(c,pid,a,write=True)
-            project=c.execute('SELECT status FROM projects WHERE id=?',(pid,)).fetchone()
+            scope_lock(c,pid,closing=True)
+            require_project_access(c,pid,a,write=True)
+            project=c.execute('SELECT status,tenant_id FROM projects WHERE id=?',(pid,)).fetchone()
             if project['status']=='CLOSED': raise HTTPException(409,'Project is already closed')
             blockers=[]
             reqs=c.execute("SELECT id,title,status FROM requirements WHERE project_id=? AND status!='ACCEPTED'",(pid,)).fetchall()
@@ -57,8 +60,8 @@ def register_project_lifecycle_routes(app, conn, actor, require_member_actor, re
             if packages: blockers.append({'type':'active_work_packages','ids':[x['id'] for x in packages]})
             attention=c.execute("SELECT id FROM task_work_packages WHERE project_id=? AND status='ACTIVE' AND needs_attention=1",(pid,)).fetchall()
             if attention: blockers.append({'type':'exceptions','ids':[x['id'] for x in attention]})
-            delegations=c.execute("SELECT id FROM task_delegations WHERE project_id=? AND status='PENDING'",(pid,)).fetchall()
-            if delegations: blockers.append({'type':'pending_delegations','ids':[x['id'] for x in delegations]})
+            delegation_blocker=pending_at_close(c,pid,project['tenant_id'],a['id'],now(),event)
+            if delegation_blocker: blockers.append(delegation_blocker)
             approvals=c.execute("SELECT id FROM project_approvals WHERE project_id=? AND status='PENDING'",(pid,)).fetchall()
             if approvals: blockers.append({'type':'pending_approvals','ids':[x['id'] for x in approvals]})
             if blockers: raise HTTPException(409,detail={'message':'Project cannot be closed until all delivery obligations are complete','blockers':blockers})

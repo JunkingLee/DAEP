@@ -116,6 +116,7 @@ def test_cross_function_execution_grant_is_visible_in_both_workbench_views(daep_
             open_workbench(issuer, setup["issuerToken"])
             expect(issuer.get_by_role("heading", name="需求交付与验收队列")).to_have_count(0)
             issuer.locator(".agenda-row").filter(has_text="Cross-function Grant E2E Task").click()
+            issuer.get_by_test_id("open-handoff-task").click()
             expect(issuer.get_by_role("dialog", name="Cross-function Grant E2E Task")).to_be_visible()
             issuer.get_by_role("button", name="授权 Agent 执行", exact=True).click()
             grant_dialog = issuer.get_by_role("dialog", name=re.compile("签发 Agent 任务执行授权"))

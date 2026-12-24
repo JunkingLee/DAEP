@@ -113,3 +113,29 @@ def test_requirement_intake_claim_release_retry_review_and_conversion():
         "project_id": pid, "title": "Already reviewed direct requirement", "acceptance_criteria": ["Observed"],
     })
     assert direct["status"] == "OPEN" and direct["id"] != result["requirement_id"]
+
+    report = "/api/v1/requirements/" + result["requirement_id"] + "/acceptance-report"
+    lineage = call("GET", report, member)["source_lineage"]
+    assert lineage["state"] == "INTAKE_REVIEWED"
+    assert lineage["intake"] == {"id": iid, "title": original["title"], "created_at": intake["created_at"]}
+    assert lineage["analysis"] == {"id": revision["id"], "version": 2, "title": "Single reporting source v2",
+                                    "author_type": "AGENT"}
+    assert lineage["review"] == {"id": result["review_id"], "decision": "APPROVE",
+                                  "reviewer_member_id": "member-admin", "decided_at": result["created_at"]}
+    standalone = call("POST", analyses, member, {"title": original["title"], "description": "No intake"})
+    reviewed = review(standalone["id"], "APPROVE")
+    standalone_source = call("GET", "/api/v1/requirements/" + reviewed["requirement_id"] + "/acceptance-report",
+                             member)["source_lineage"]
+    assert standalone_source["state"] == "ANALYSIS_REVIEWED" and "intake" not in standalone_source
+    assert standalone_source["analysis"]["id"] == standalone["id"]
+    assert call("GET", "/api/v1/requirements/" + direct["id"] + "/acceptance-report", member)["source_lineage"] == {
+        "state": "UNLINKED"}
+    outsider = call("POST", "/api/v1/members", body={"name": f"outsider {slug}"})
+    call("GET", report, auth(outsider["token"]), status=403)
+
+    # Even a corrupted historical link cannot substitute a same-project decision for another requirement.
+    from app.core.database.connection import conn
+    with conn() as c:
+        c.execute("UPDATE requirement_analysis_links SET review_id=? WHERE requirement_id=?",
+                  (reviewed["review_id"],result["requirement_id"]))
+    assert call("GET", report, member)["source_lineage"] == {"state": "UNKNOWN"}

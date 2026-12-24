@@ -926,9 +926,9 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
     def get_workflow_run(project_id: str, run_id: str, authorization: str = Header(None)):
         with conn() as c:
             _, tenant_id = project_context(c, project_id, authorization)
-            row = c.execute("""SELECT wr.*,t.title AS task_title,r.title AS requirement_title
+            row = c.execute("""SELECT wr.*,t.title AS task_title,r.id AS requirement_id,r.title AS requirement_title
                 FROM workflow_runs wr JOIN tasks t ON t.id=wr.task_id
-                JOIN requirements r ON r.id=t.requirement_id
+                JOIN requirements r ON r.id=t.requirement_id AND r.project_id=wr.project_id
                 WHERE wr.tenant_id=? AND wr.project_id=? AND wr.id=?""",
                 (tenant_id,project_id,run_id)).fetchone()
             if not row: raise HTTPException(404,"Workflow Run not found")
@@ -1442,10 +1442,11 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 })
             create_step_instance(c, tenant_id=tenant_id, workflow_run_id=new_id, step_key=stage_key,
                                  step_definition=initial, timestamp=stamp, status="READY", attempt_no=1)
-            # The new Run becomes the source of truth for the Task's workflow stage.
+            # A published node key names execution, not the Task's business status.
+            restart_status = "READY" if parent["workflow_version_id"] else stage_key
             # Reset progress because prior delivery evidence belongs to the parent attempt.
             c.execute("""UPDATE tasks SET status=?,progress=?,updated_at=?
-                WHERE id=?""", (stage_key, 0, stamp, parent["task_id"]))
+                WHERE id=?""", (restart_status, 0, stamp, parent["task_id"]))
             if sync_work_package_parent:
                 sync_work_package_parent(c, parent["task_id"], current.get("id"), "workflow_run_restarted")
             c.execute("""INSERT INTO events
@@ -1453,7 +1454,7 @@ def register_workflow_run_routes(app, conn, actor, require_project_access, now, 
                 VALUES(?,?,?,?,?,?,?)""",
                 ("evt_"+__import__("uuid").uuid4().hex[:16], "task.workflow.restarted",
                  current.get("id"), parent["task_id"],
-                 json.dumps({"from_status":task_row["status"],"to_status":stage_key,
+                 json.dumps({"from_status":task_row["status"],"to_status":restart_status,
                              "parent_workflow_run_id":run_id,"workflow_run_id":new_id,
                              "reason":reason.strip()}, ensure_ascii=False), stamp, tenant_id))
             c.execute("""INSERT INTO workflow_run_events

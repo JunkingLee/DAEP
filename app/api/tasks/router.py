@@ -96,6 +96,7 @@ def register_tasks_api(app: FastAPI, services: Services):
         sync_work_package_parent,
         DATABASE_URL,
         now,
+        require_project_access,
     )
 
     register_work_package_routes(

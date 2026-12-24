@@ -113,6 +113,7 @@ def test_published_task_drawer_opens_original_run_without_skipping_step(daep_ser
             page.goto(daep_server, wait_until="domcontentloaded")
             page.get_by_label("切换当前项目").select_option(pid)
             page.locator(".agenda-row").filter(has_text=legacy_title).click()
+            page.get_by_test_id("open-handoff-task").click()
             legacy_drawer = page.get_by_role("dialog", name=legacy_title)
             expect(legacy_drawer.get_by_role("button", name="流转阶段", exact=True)).to_be_visible()
             expect(legacy_drawer.get_by_role("option", name="[推荐下一步] Legacy IN_PROGRESS (IN_PROGRESS)", exact=True)).to_have_count(1)
@@ -129,14 +130,57 @@ def test_published_task_drawer_opens_original_run_without_skipping_step(daep_ser
 
             page.route(legacy_url, omit_context)
             page.locator(".agenda-row").filter(has_text=legacy_title).click()
+            page.get_by_test_id("open-handoff-task").click()
             expect(legacy_drawer.get_by_text("暂无法确认此任务的工作流类型，阶段操作暂不可用。")).to_be_visible()
             expect(legacy_drawer.get_by_role("button", name="流转阶段", exact=True)).to_have_count(0)
             legacy_drawer.get_by_role("button", name="关闭窗口").click()
             expect(legacy_drawer).to_be_hidden()
             page.unroute(legacy_url, omit_context)
 
-            page.locator(".agenda-row").filter(has_text=title).click()
+            # The same Task legitimately has both an execution duty and a pending artifact review.
+            expect(page.get_by_label("制品版本审核队列").get_by_role("button").filter(has_text=title)).to_have_count(1)
+            execution_row = page.locator('.agenda-row[data-reason="mine"]').filter(has_text=title)
+            expect(execution_row).to_have_count(1)
+            execution_row.click()
+
+            page.get_by_test_id("open-handoff-task").click()
             drawer = page.get_by_role("dialog", name=title)
+            entry = drawer.get_by_role("button", name="查看交付依据", exact=True)
+            writes = []
+            def capture_map_write(request):
+                if "/api/v1/" in request.url and request.method not in {"GET", "HEAD", "OPTIONS"}:
+                    writes.append((request.method, request.url))
+            page.on("request", capture_map_write)
+            with page.expect_response(lambda resp: resp.url == api_url + run_path + "/delivery-preflight") as preflight:
+                entry.click()
+            assert preflight.value.ok, preflight.value.text()
+            record = preflight.value.json()
+            assert record["execution"]["run_id"] == run["id"] and record["task"]["id"] == task["id"]
+            assert record["requirement"]["id"] == requirement
+            evidence = page.get_by_role("dialog", name="交付证据地图")
+            expect(evidence.get_by_role("region", name="三轨交付依据")).to_be_visible()
+            expect(evidence.locator("[data-node=gate]")).to_contain_text("已阻塞")
+            expect(evidence.locator("[data-node=qa]")).to_contain_text("开放")
+            evidence.locator("[data-node=run]").click()
+            expect(evidence.get_by_label("所选证据节点")).to_contain_text(run["id"])
+            page.set_viewport_size({"width":390,"height":844})
+            assert evidence.locator(".evidence-paper").evaluate("(e) => e.scrollWidth <= e.clientWidth + 1")
+            expect(evidence.locator("[data-node=qa]")).to_be_in_viewport()
+            evidence.get_by_role("button", name="收起地图，返回原事项").click()
+            expect(entry).to_be_focused()
+            expect(drawer).to_be_visible()
+            assert not writes
+            page.remove_listener("request", capture_map_write)
+            page.set_viewport_size({"width":1280,"height":800})
+            # Missing/unavailable server facts are not stale green (or stale red).
+            preflight_url = api_url + run_path + "/delivery-preflight"
+            page.route(preflight_url, lambda route: route.fulfill(status=503, json={"detail":"offline"}))
+            entry.click()
+            expect(evidence.get_by_role("alert")).to_contain_text("未能核实")
+            expect(evidence.locator("[data-node=gate]")).to_contain_text("未核验")
+            expect(evidence.get_by_text("已阻塞",exact=True)).to_have_count(0)
+            evidence.get_by_role("button", name="收起地图，返回原事项").click()
+            page.unroute(preflight_url)
             box = drawer.get_by_role("region", name="发布版工作流运行")
             expect(drawer.get_by_text("任务汇报进度 30%", exact=True)).to_be_visible()
             expect(box.get_by_text("当前运行阶段：Locked intake（READY）", exact=True)).to_be_visible()

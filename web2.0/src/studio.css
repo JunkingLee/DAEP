@@ -54,7 +54,7 @@
 .row-copy strong {font-size:15px;font-weight:560}
 .row-copy small,.delivery>small {font-size:13px;color:var(--muted)}
 .reason {color:var(--ink);background:var(--wash);border-radius:9px;padding:4px 10px;font-size:12px;font-weight:530}
-.agenda-row>span:last-child,.rail-link>span:last-child {color:#a7adba;font-size:18px;margin-left:auto}
+.agenda-row>.material-symbols-outlined:last-child,.rail-link>span:last-child {color:#a7adba;font-size:18px;margin-left:auto}
 .rail {display:grid;gap:18px;min-width:0}
 .sparkle {color:#7157d8}
 .quiet {padding:8px 0 24px;color:var(--muted);font-size:13px;line-height:1.7}
@@ -115,7 +115,7 @@ body:has(.shell [aria-modal=true]) {overflow:hidden}
  .canvas .daybreak h1 {font-size:28px}
  .primary-action {height:38px;padding-inline:13px;margin-top:18px;font-size:13px}
  .agenda-row {gap:9px;padding-block:15px}
- .agenda-row>span:last-child {display:none}
+ .agenda-row>.material-symbols-outlined:last-child {display:none}
  .scope {gap:3px}
  .scope button {padding:6px 8px}
  .shell [aria-modal=true].task-drawer>div {max-width:100%;border-radius:0}

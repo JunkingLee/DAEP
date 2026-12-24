@@ -105,7 +105,7 @@ def test_same_browser_ordinary_refresh_loads_new_release_and_old_chunk_prompts(t
 
             def governance(page):
                 page.get_by_role("button", name="项目", exact=True).click()
-                page.locator(".more-link").click()
+
                 page.get_by_role("button", name="治理与门禁").click()
 
             with sync_playwright() as pw:
