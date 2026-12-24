@@ -871,6 +871,21 @@ def test_agent_owner_can_review_own_artifacts_and_task_as_project_member():
     )
     assert denied.status_code == 403, denied.text
 
+    queue = f"/api/v1/projects/{project_id}/artifact-decisions"
+    route = f"/api/v1/projects/{project_id}/tasks/{task_id}/artifact-decisions/{version_id}"
+    with conn() as db:
+        before = db.execute("SELECT count(*) AS n FROM events WHERE task_id=?", (task_id,)).fetchone()["n"]
+    item = client.get(route, headers=owner_headers).json()
+    assert item["artifact_version_id"] == version_id and item["can_review"]
+    assert client.get(queue, headers=owner_headers).json()["items"] == [item]
+    assert client.get(queue, headers=other_headers).json()["items"] == []
+    assert client.get(route, headers=other_headers).status_code == 403
+    assert client.get(queue, headers=agent_headers).status_code == 403
+    assert client.get(route, headers=agent_headers).status_code == 403
+    with conn() as db:
+        assert db.execute("SELECT count(*) AS n FROM events WHERE task_id=?", (task_id,)).fetchone()["n"] == before
+    other_project = client.post("/api/v1/projects", headers=ADMIN, json={"name":"Other decision project"}).json()["id"]
+    assert client.get(route.replace(project_id, other_project), headers=ADMIN).status_code == 404
     artifact_review = client.post(
         f"/api/v1/artifact-versions/{version_id}/review",
         headers=owner_headers,
@@ -878,6 +893,17 @@ def test_agent_owner_can_review_own_artifacts_and_task_as_project_member():
     )
     assert artifact_review.status_code == 200, artifact_review.text
     assert artifact_review.json()["authorization_source"] == "AGENT_OWNER"
+
+    assert client.get(queue, headers=owner_headers).json()["items"] == []
+    done = client.get(route, headers=owner_headers).json()
+    assert done["review_status"] == "APPROVED" and not done["can_review"] and done["reviewed_at"]
+    with conn() as db:
+        rid = db.execute("SELECT requirement_id FROM tasks WHERE id=?", (task_id,)).fetchone()["requirement_id"]
+    assert client.post(f"/api/v1/requirements/{rid}/acceptance", headers=owner_headers,
+                       json={"decision":"APPROVE","verified_criteria":[0]}).status_code == 403
+    assert done["reviewed_by_member_id"] == owner_body["id"]
+    assert client.post(f"/api/v1/artifact-versions/{version_id}/review", headers=owner_headers,
+                       json={"decision":"APPROVE"}).status_code == 409
 
     with conn() as db:
         db.execute(

@@ -12,6 +12,8 @@ import {
   terminalGrantNotice,
   type CollaborationAction,
 } from '../../taskUx';
+import { openEvidence } from '../../deliveryEvidence';
+import { artifactPath, readArtifactDecision, type ArtifactDecision } from '../../qaHandoff';
 import ModalShell from '../ModalShell.vue';
 import StatusTag from '../StatusTag.vue';
 import type { ManualArtifactRework } from '../../types';
@@ -578,7 +580,8 @@ watch(
     artifactForm.manual_rework_id = '';
     task.value = null;
     if (tid) {
-      activeTab.value = appState.taskFocus;
+      if(appState.artifactHandoff?.tid!==tid)appState.artifactHandoff=null;
+      activeTab.value = appState.artifactHandoff?'artifacts':appState.taskFocus;
       focusedResult.value = appState.focusedResultId;
       appState.focusedResultId = null;
       appState.taskFocus = 'overview';
@@ -586,6 +589,7 @@ watch(
       showManualArtifact.value = false;
       loadAll(tid);
     } else {
+      appState.artifactHandoff=null;
       task.value = null;
     }
   },
@@ -721,8 +725,31 @@ async function submitArtifact() {
   }
 }
 
+// When opened from a version decision, never display another actionable version as a substitute.
+const handoffVersion=computed(()=>appState.artifactHandoff);
+type ArtifactPin=NonNullable<typeof appState.artifactHandoff>;
+const unverifiedPin=ref<{pin:ArtifactPin;message:string}|null>(null);
+function samePin(pin:ArtifactPin) {
+  return handoffVersion.value===pin && pin.actor===appState.me?.id && pin.session===appState.authSessionSeq &&
+    pin.pid===appState.selectedProjectId && pin.tid===appState.activeTaskId;
+}
+async function rereadPin(pin:ArtifactPin) {
+  const x=readArtifactDecision(await api<ArtifactDecision>(artifactPath(pin.pid,pin.tid,pin.vid)),pin.pid,
+    {task:pin.tid,version:pin.vid,run:pin.run||''});
+  if(x.version_number!==pin.number)throw Error('版本序号不匹配');
+  return x;
+}
+function handoffMatches(version:Record<string,unknown>) {
+ const h=handoffVersion.value;
+ return !h || (h.pid===appState.selectedProjectId && h.actor===appState.me?.id && h.session===appState.authSessionSeq &&
+   h.tid===appState.activeTaskId && version.task_id===h.tid && version.id===h.vid && version.version_number===h.number &&
+   task.value?.id===h.tid && workflowContext.value?.project_id===h.pid &&
+   (workflowContext.value.kind==='legacy' || (workflowContext.value.kind==='published' && !!workflowContext.value.run_id && workflowContext.value.run_id===h.run)) &&
+   (!artifactTechnical(version) || (artifactTechnical(version)?.artifact_version_id===h.vid && artifactTechnical(version)?.run_id===h.run)));
+}
+const shownArtifacts=computed(()=>artifactVersions.value.filter(handoffMatches));
 function isPendingArtifactReview(version: Record<string, unknown>): boolean {
-  return !isProjectClosed.value && version.review_status === 'PENDING' && canReviewArtifact(version);
+  return !isProjectClosed.value && handoffMatches(version) && (!handoffVersion.value || (unverifiedPin.value?.pin!==handoffVersion.value && artifactVersions.value[0]?.id===handoffVersion.value.vid)) && version.review_status === 'PENDING' && canReviewArtifact(version);
 }
 
 function prepareArtifactRejection(version: Record<string, unknown>) {
@@ -747,28 +774,53 @@ async function reviewArtifactVersion(vid: string, decision: 'APPROVE' | 'REJECT'
     : (scoped ? technicalReview.value?.comment.trim() : '质量检查通过');
   if (!comment || (decision === 'REJECT' && (draft?.id !== vid || draft.taskId !== tid))
       || (decision === 'APPROVE' && draft)) return;
+  const pin=handoffVersion.value;
   busy.value = true;
+  let sent=false;
   try {
+    if(pin) {
+      const x=await rereadPin(pin);
+      if(!samePin(pin))return;
+      if(!x.can_review || !isPendingArtifactReview(version))throw Error('原制品版本已不可办理');
+    }
+    sent=true;
     await api(`/api/v1/artifact-versions/${vid}/review`, {
       method: 'POST',
-      body: JSON.stringify({ decision, comment, ...(scoped ? {
+      body: JSON.stringify({ decision, comment, ...(pin?{review_context:{project_id:pin.pid,task_id:pin.tid,artifact_version_id:pin.vid,run_id:pin.run}}:{}), ...(scoped ? {
         technical_acceptance: { scope_sha256: artifactTechnical(version)?.scope_sha256,
           confirmed_criterion_ids: applicableCriteria.value.map(item => item.id) },
       } : {}) }),
     });
+    if(pin && !samePin(pin))return;
+    window.dispatchEvent(new CustomEvent('daep:artifact-decided',{detail:{project:appState.selectedProjectId,task:tid,version:vid}}));
     technicalReview.value = undefined;
     if (artifactRejection.value === draft) artifactRejection.value = undefined;
     await Promise.all([loadAll(tid), refreshCurrentProject()]);
     showToast(decision === 'APPROVE' ? '交付版本已核准' : '交付版本已驳回', 'success');
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '操作失败', 'error');
+    if(pin) {
+      if(!samePin(pin))return;
+      let message='无法核实原版本、运行或办理权限，未提交审核。请关闭并重新打开原事项。';
+      if(sent) {
+        message='提交结果尚未核实；请关闭并重新查看原事项，系统不会重发。';
+        if(err instanceof ApiError && err.status===409){
+          message='审核未被受理。';
+          try{
+            const x=await rereadPin(pin);
+            message+=x.review_status==='APPROVED'?'原版本当前已通过。':x.review_status==='REJECTED'?'原版本当前已驳回。':'原版本当前仍待审。';
+          }catch{message+='原事项的当前状态未能核实。';}
+          message+='请关闭并重新查看原事项，系统不会重发。';
+        }
+      }
+      if(samePin(pin))unverifiedPin.value={pin,message};
+    }else showToast(err instanceof Error ? err.message : '操作失败', 'error');
   } finally {
     busy.value = false;
   }
 }
 
 function canOpenManualRework(version: Record<string, unknown>): boolean {
-  return !isProjectClosed.value && version.review_status === 'REJECTED' &&
+  return !handoffVersion.value && !isProjectClosed.value && version.review_status === 'REJECTED' &&
     String(artifactVersions.value[0]?.id) === String(version.id) && canReviewArtifact(version) &&
     !manualReworks.value.some(item => item.source_version_id === String(version.id));
 }
@@ -1117,6 +1169,7 @@ function toggleDep(depId: string) {
         <span>当前项目已收口（CLOSED），可以查看任务详情；协作空间不可用。</span>
       </div>
 
+      <button v-if="task.id && task.requirement_id" class="text-sm text-light-primary underline" @click="openEvidence(String(task.id),String(task.requirement_id),$event)">查看交付依据</button>
       <!-- Status & Quick Actions Bar -->
       <div class="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant">
         <div class="flex flex-wrap items-center gap-2.5">
@@ -1740,7 +1793,9 @@ function toggleDep(depId: string) {
                 class="bg-light-primary text-white rounded px-2 py-1 disabled:opacity-50">确认登记返工</button>
             </div>
           </form>
-          <div v-if="!artifactVersions.length" class="p-6 text-[13px] text-light-on-surface-variant">暂无交付物版本记录。</div>
+          <p v-if="handoffVersion" role="status" class="p-2 text-sm">原事项：制品 v{{handoffVersion.number}} · {{handoffVersion.vid}} · {{handoffVersion.run?'Run '+handoffVersion.run:'未记录 Run 关联'}}。仅展示该版本。</p>
+          <p v-if="handoffVersion && unverifiedPin?.pin===handoffVersion" role="alert" class="p-2 text-sm">{{unverifiedPin.message}}</p>
+          <div v-if="!shownArtifacts.length" class="p-6 text-[13px] text-light-on-surface-variant">{{handoffVersion?'未能核实此事项对应的制品版本，无可用审核操作。':'暂无交付物版本记录。'}}</div>
           <div v-else class="overflow-x-auto"><table class="block sm:table w-full text-left border-collapse text-[13px]">
             <thead class="hidden sm:table-header-group">
               <tr class="border-b border-light-outline-variant bg-light-surface-container-low text-[12px] text-light-on-surface-variant">
@@ -1753,7 +1808,7 @@ function toggleDep(depId: string) {
               </tr>
             </thead>
             <tbody class="block sm:table-row-group divide-y divide-light-outline-variant">
-              <tr class="block sm:table-row" v-for="av in artifactVersions" :key="String(av.id)">
+              <tr class="block sm:table-row" v-for="av in shownArtifacts" :key="String(av.id)">
                 <td class="block sm:table-cell py-2.5 px-4 font-mono font-semibold">v{{ av.version_number }}</td>
                 <td class="block sm:table-cell py-2.5 px-4">
                   <span class="font-mono text-[12px] text-light-primary">{{ av.artifact_type }}</span>

@@ -4,7 +4,8 @@ from app.core.technical_acceptance import lock_technical_requirement
 from fastapi import Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from app.workflow.api.delivery_checks import DeliveryBlock, check_evidence, check_run, latest_run_id, prior_delivery
+from app.workflow.api.technical_receipt import technical_receipt
+from app.workflow.api.delivery_checks import DeliveryBlock, check_evidence, check_run, latest_run_id, prior_delivery, signed_delivery_receipt
 
 
 class FinalizeDeliveryIn(BaseModel):
@@ -66,19 +67,24 @@ def register_workflow_delivery_route(app, services, task_review_authorization, n
                 "requirement": {"id": task["requirement_id"], "current_status": task["requirement_status"]},
                 "reviewer_authorized": reviewer, "assessment": "NOT_EVALUATED", "reason": None,
             }
+            technical_candidate = {}
             if not reviewer:
                 result["reason"] = "REVIEWER_REQUIRED"
             elif project["status"] != "ACTIVE":
                 result["reason"] = "PROJECT_CLOSED"
             elif not current:
                 result["reason"] = "HISTORICAL_RUN"
+            elif run["workflow_version_id"] is None:
+                # Legacy Runs neither require nor support published-Run finalization.
+                result["reason"] = "NO_PUBLISHED_RUN"
             else:
                 try:
                     check_run(c, tenant, pid, tid, run)
                     if prior_delivery(c, tenant, tid, f"published-delivery:{run_id}", task):
                         result["reason"] = "ALREADY_DELIVERED"
                     else:
-                        evidence = check_evidence(c, quality, pid, tid, run, member)
+                        evidence = check_evidence(c, quality, pid, tid, run, member,
+                                                  technical_candidate=technical_candidate)
                         result.update(assessment="NO_KNOWN_BLOCKER",
                                       artifact={"version_id": evidence["id"], "version_number": evidence["version_number"],
                                                 "association": "TASK_VERSION_IN_RUN_WINDOW"})
@@ -88,6 +94,16 @@ def register_workflow_delivery_route(app, services, task_review_authorization, n
                         result["gate_key"] = exc.gate_key
                     if exc.related:
                         result["related"] = exc.related
+            # This audit fact is distinct from preflight's prospective artifact.
+            # Permit historical links to read their own receipt, never the current Run's.
+            if reviewer:
+                receipt = signed_delivery_receipt(c, tenant, pid, tid, run)
+                if receipt:
+                    result["delivery_receipt"] = receipt
+                vid = receipt["artifact_version_id"] if receipt else technical_candidate.get("version_id")
+                num = receipt["artifact_version_number"] if receipt else technical_candidate.get("version_number")
+                result["technical_verification"] = (technical_receipt(c, run, task["requirement_id"], vid, num)
+                                                   if vid is not None else None)
             return result
 
     @app.post("/api/v1/projects/{pid}/workflow-runs/{run_id}/finalize-delivery")

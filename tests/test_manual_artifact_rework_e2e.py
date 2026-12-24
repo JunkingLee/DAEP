@@ -127,7 +127,7 @@ def test_manual_rework_links_exact_rejection_to_new_version_in_same_run(daep_ser
             assert result["manual_reworks"][0]["replacement_version_id"] == a2
 
             drawer.get_by_role("button", name="关闭窗口").click()
-            page.locator(".more-link").click()
+            page.get_by_role("button", name="工作与看板", exact=True).click()
             page.get_by_role("button", name="Workflow 执行中心").click()
             page.get_by_role("button", name=title, exact=False).first.click()
             expect(page.get_by_role("region", name="本 Run 人工返工记录").get_by_text(a2, exact=False)).to_be_visible()

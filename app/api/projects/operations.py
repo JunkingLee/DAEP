@@ -1,5 +1,7 @@
 """Project work health and coordination read APIs."""
 from fastapi import Header
+from datetime import datetime, timezone
+from app.api.agents.delegation_reads import pending_for_coordination
 
 
 def register_project_operations_routes(app, conn, actor, require_project_access):
@@ -69,12 +71,7 @@ def register_project_operations_routes(app, conn, actor, require_project_access)
                 review_item['agent_ids']=[str(x['agent_id']) for x in assignments if x['agent_id']]
                 review_item['agent_owner_member_ids']=[str(x['owner_member_id']) for x in assignments if x['owner_member_id']]
                 review_items.append(review_item)
-            delegations=c.execute("""SELECT d.id,d.task_id,d.status,d.requester_member_id,d.recipient_member_id,
-                d.agent_name,d.reason,d.created_at,d.expires_at,t.title AS task_title,
-                rq.name AS requester_name,rc.name AS recipient_name
-                FROM task_delegations d JOIN tasks t ON t.id=d.task_id
-                JOIN members rq ON rq.id=d.requester_member_id JOIN members rc ON rc.id=d.recipient_member_id
-                WHERE d.project_id=? AND d.status='PENDING' ORDER BY d.created_at""",(pid,)).fetchall()
+            delegations=pending_for_coordination(c,pid,datetime.now(timezone.utc))
             return {'project_id':pid,'exception_work_packages':[dict(x) for x in package_items],
                 'unclaimed_tasks':[dict(x) for x in unclaimed],'pending_reviews':review_items,
                 'pending_delegations':[dict(x) for x in delegations],

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { taskStatusMeta } from '../../api';
+import { openEvidence } from '../../deliveryEvidence';
 import ModalShell from '../ModalShell.vue';
 import StatusTag from '../StatusTag.vue';
 import { api, appState, isProjectClosed, isReviewer, refreshCurrentProject, showToast } from '../../store/appStore';
@@ -34,6 +35,7 @@ interface AcceptanceReport {
 }
 
 const loading = ref(false);
+const reportError=ref(''), reportRetry=ref(0);
 const submitting = ref(false);
 const report = ref<AcceptanceReport | null>(null);
 const checkedIndexes = ref<number[]>([]);
@@ -53,9 +55,10 @@ const allCriteriaVerified = computed(() => {
 });
 
 watch(
-  () => appState.activeRequirementId,
-  async (rid, _previous, onCleanup) => {
+  [() => appState.activeRequirementId, () => appState.selectedProjectId, () => appState.authSessionSeq,reportRetry],
+  async ([rid,pid], _previous, onCleanup) => {
     report.value = null;
+    reportError.value='';
     checkedIndexes.value = [];
     comment.value = '';
     loading.value = !!rid;
@@ -65,9 +68,13 @@ watch(
     onCleanup(() => { cancelled = true; });
     try {
       const data = await api<AcceptanceReport>(`/api/v1/requirements/${rid}/acceptance-report`);
-      if (!cancelled) report.value = data;
-    } catch (err) {
-      if (!cancelled) showToast(err instanceof Error ? err.message : '加载验收报告失败', 'error');
+      if(cancelled)return;
+      if(data.requirement_id!==rid || data.project_id!==pid || !Array.isArray(data.tasks) || !Array.isArray(data.acceptance_criteria)
+         || !Array.isArray(data.missing_delivery_evidence_task_ids) || !Array.isArray(data.missing_artifact_version_task_ids)
+         || !data.tasks.every(t=>t && typeof t.id==='string' && t.id.trim())) throw Error();
+      report.value=data;
+    } catch {
+      if(!cancelled)reportError.value='未能核实此项目的需求验收报告。请检查访问权限或重试。';
     } finally {
       if (!cancelled) loading.value = false;
     }
@@ -96,6 +103,7 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
         verified_criteria: verifiedCriteria.value,
       }),
     });
+    window.dispatchEvent(new CustomEvent('daep:qa-decided',{detail:{project:submittedReport?.project_id,requirement:rid}}));
     await refreshCurrentProject();
     if (report.value === submittedReport) appState.activeRequirementId = null;
     showToast(decision === 'APPROVE' ? '需求已验收通过' : '需求已标记为驳回', 'success');
@@ -119,6 +127,7 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
       正在汇总子任务完成状态与交付物证据…
     </div>
 
+    <p v-else-if="reportError" role="alert" class="text-sm py-4">{{reportError}} <button type="button" class="text-light-primary underline" @click="reportRetry++">重新读取报告</button></p>
     <div v-else-if="report" class="space-y-5">
       <div class="p-4 rounded-lg border border-light-outline-variant bg-light-surface-container-low/40 flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-2">
@@ -184,6 +193,7 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
                   >
                     {{ t.title }}
                   </button>
+                  <button class="block text-xs text-light-primary underline" @click="openEvidence(t.id,report.requirement_id,$event)">查看交付依据</button>
                 </td>
                 <td class="py-2 px-3">
                   <StatusTag :label="taskStatusMeta(t.status).label" :tone="taskStatusMeta(t.status).tone" />

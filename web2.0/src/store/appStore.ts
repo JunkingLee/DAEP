@@ -104,9 +104,11 @@ interface AppState {
 
   // Modals state
   focusedResultId: string | null;
+  artifactHandoff: {pid:string;tid:string;vid:string;number:number;run:string|null;actor:string;session:number}|null;
   taskFocus: 'overview' | 'results';
   activeTaskId: string | null;
   activeRequirementId: string | null;
+  workViewTab:'kanban'|'requirements';
   modals: {
     createProject: boolean;
     createRequirement: boolean;
@@ -204,9 +206,11 @@ export const appState = reactive<AppState>({
   tenants: [],
 
   focusedResultId: null,
+  artifactHandoff:null,
   taskFocus: 'overview',
   activeTaskId: null,
   activeRequirementId: null,
+  workViewTab:'kanban',
   modals: {
     createProject: false,
     createRequirement: false,
@@ -293,8 +297,10 @@ export function showToast(message: string, tone: 'neutral' | 'error' | 'success'
 }
 
 export function closeAllModals() {
+  appState.artifactHandoff=null;
   appState.activeTaskId = null;
   appState.activeRequirementId = null;
+  appState.workViewTab='kanban';
   Object.assign(appState.modals, {
     createProject: false,
     createRequirement: false,
@@ -526,9 +532,11 @@ function connectWebSocket() {
 }
 
 function clearProjectContext() {
+  appState.artifactHandoff=null;
   for (const section of projectSections) appState.startup[section] = 'idle';
   appState.activeTaskId = null;
   appState.activeRequirementId = null;
+  appState.workViewTab='kanban';
   appState.focusedResultId = null;
   appState.taskFocus = 'overview';
   appState.workflowExecutionTarget = null;
@@ -698,13 +706,18 @@ function loadProjectWork(pid: string) {
   }, true);
 }
 
+type DelegationResponse = DelegationItem & {requester_member_id?:string;recipient_member_id?:string;requester_name?:string;recipient_name?:string};
+function normalizedDelegations(items:DelegationResponse[]):DelegationItem[] {
+  return expectArray(items).map(d=>({...d,from_member_id:d.requester_member_id??d.from_member_id,from_name:d.requester_name??d.from_name,
+    to_member_id:d.recipient_member_id??d.to_member_id,to_name:d.recipient_name??d.to_name}));
+}
 function loadProjectAgentContext(pid: string) {
   return loadSection('projectAgents', () => Promise.all([
     projectApi<{ items: AppState['projectBoundAgents'] }>(`/api/v1/projects/${pid}/bound-agent-identities`),
     projectApi<{ items: ProjectAgentItem[] }>(`/api/v1/projects/${pid}/agents`),
-    projectApi<{ items: DelegationItem[] }>(`/api/v1/projects/${pid}/delegations?limit=200`),
+    projectApi<{ items: DelegationItem[] }>(`/api/v1/projects/${pid}/delegation-snapshots?limit=200`),
   ]), ([bound, agents, delegations]) => {
-    const validated = [expectArray(bound.items), expectArray(agents.items), expectArray(delegations.items)] as const;
+    const validated = [expectArray(bound.items), expectArray(agents.items), normalizedDelegations(delegations.items)] as const;
     [appState.projectBoundAgents, appState.projectAgents, appState.delegations] = validated;
   }, true);
 }
@@ -753,11 +766,11 @@ export async function loadCollaborationData(pid = appState.selectedProjectId, se
   if (!pid) return;
   const [agentRes, delRes] = await Promise.all([
     projectApi<{ items: ProjectAgentItem[] }>(`/api/v1/projects/${pid}/agents`),
-    projectApi<{ items: DelegationItem[] }>(`/api/v1/projects/${pid}/delegations?limit=200`),
+    projectApi<{ items: DelegationItem[] }>(`/api/v1/projects/${pid}/delegation-snapshots?limit=200`),
   ]);
   if (seq !== appState.projectSelectionSeq || appState.selectedProjectId !== pid) return;
   appState.projectAgents = agentRes.items || [];
-  appState.delegations = delRes.items || [];
+  appState.delegations = normalizedDelegations(delRes.items);
 }
 
 export async function loadCoordination(pid = appState.selectedProjectId, seq = appState.projectSelectionSeq) {

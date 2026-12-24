@@ -58,7 +58,7 @@ def test_workflow_designer_saves_optional_and_named_approvals(daep_server):
             page.goto(daep_server, wait_until="domcontentloaded")
             page.get_by_label("切换当前项目").select_option(project)
             page.get_by_role("button", name="项目", exact=True).click()
-            page.locator(".more-link").click()
+
             page.get_by_role("button", name="治理与门禁").click()
 
             launch = page.get_by_role("button", name="打开画布拖拽编排器")

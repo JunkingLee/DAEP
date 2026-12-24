@@ -1,6 +1,6 @@
 {
   "name": "daep",
-  "version": "1.0.0-rc9",
+  "version": "1.2.0-dev",
   "private": true,
   "type": "module",
   "scripts": {

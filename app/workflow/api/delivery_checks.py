@@ -110,7 +110,36 @@ def prior_delivery(c, tenant, tid, key, task):
     return None
 
 
-def check_evidence(c, quality, pid, tid, run, member):
+def signed_delivery_receipt(c, tenant, pid, tid, run):
+    """Read a historical signature, never the current/latest artifact on the task."""
+    row = c.execute("""SELECT id,payload FROM events WHERE tenant_id=? AND task_id=?
+        AND idempotency_key=? AND event_type='task.workflow.transitioned'
+        AND actor_member_id IS NOT NULL""", (tenant, tid, "published-delivery:" + run["id"])).fetchone()
+    if not row:
+        return None
+    try:
+        data = json.loads(row["payload"])
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, dict) or (
+        data.get("project_id"), data.get("workflow_run_id"), data.get("workflow_version_id"),
+        data.get("to_status"), data.get("actor_type"),
+    ) != (pid, run["id"], run["workflow_version_id"], "DONE", "MEMBER"):
+        return None
+    vid, number = data.get("artifact_version_id"), data.get("artifact_version_number")
+    if not isinstance(vid, str) or type(number) is not int or number <= 0:
+        return None
+    matching = c.execute("""SELECT 1 FROM artifact_versions v JOIN artifacts a ON a.id=v.artifact_id
+        AND a.task_id=v.task_id AND a.tenant_id=v.tenant_id
+        WHERE v.tenant_id=? AND v.task_id=? AND v.id=? AND v.version_number=?""",
+        (tenant, tid, vid, number)).fetchone()
+    if not matching:
+        return None
+    return {"event_id": row["id"], "task_id": tid, "run_id": run["id"],
+            "artifact_version_id": vid, "artifact_version_number": number}
+
+
+def check_evidence(c, quality, pid, tid, run, member, *, technical_candidate=None):
     evidence = c.execute("""SELECT id,version_number,review_status,created_at FROM artifact_versions
         WHERE task_id=? ORDER BY version_number DESC LIMIT 1""", (tid,)).fetchone()
     error = "The latest Task artifact version must be submitted for this Run and human-approved"
@@ -122,6 +151,10 @@ def check_evidence(c, quality, pid, tid, run, member):
         code = "LATEST_ARTIFACT_REJECTED" if evidence["review_status"] == "REJECTED" else "ARTIFACT_REVIEW_REQUIRED"
         raise DeliveryBlock(code, error)
     checked("TECHNICAL_ACCEPTANCE_REQUIRED", require_confirmed_technical_delivery, c, tid, evidence["id"])
+    # Only preflight asks for this intermediate fact. The command continues to
+    # require ALL guards below; this is never a delivery candidate or signature.
+    if technical_candidate is not None:
+        technical_candidate.update(version_id=evidence["id"], version_number=evidence["version_number"])
     report = quality["artifact_version_quality"](c, evidence["id"])
     if not report or report["status"] == "FAIL":
         raise DeliveryBlock("ARTIFACT_QUALITY_UNKNOWN" if not report else "ARTIFACT_QUALITY_FAILED",

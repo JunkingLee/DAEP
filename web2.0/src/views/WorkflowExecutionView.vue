@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { openRunEvidence, runEvidenceIssue, reasonText, signedReceipt, type Preflight } from "../deliveryEvidence";
 import type { ManualArtifactRework } from '../types';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
-import { formatTime, taskStatusMeta } from '../api';
+import { ApiError, formatTime, taskStatusMeta } from '../api';
 import { api, appState, isManager, isReviewer, refreshCurrentProject, showToast } from '../store/appStore';
 
 interface RunItem {
@@ -126,6 +127,7 @@ interface ExecutionCenterModel {
   timeline:Array<{kind:string;id:string;at:string|null;title:string;status:string|null;step_instance_id:string|null;payload:Record<string,any>}>;
 }
 interface RunDetail extends RunItem {
+  project_id?:string;
   parent_run_id?:string|null; restart_reason?:string|null;
   child_runs?:Array<{id:string;status:'ACTIVE'|'COMPLETED'|'CANCELLED';current_stage_key:string;started_at:string;updated_at:string;completed_at:string|null;restart_reason:string|null}>;
   workflow_snapshot:Array<Record<string,unknown>>;
@@ -286,6 +288,7 @@ const dispatchingExecutionId=ref('');
 const interventionReason=ref('');
 const advancingWorkflow=ref(false);
 const selected=ref<RunDetail|null>(null);
+const mapIssue=computed(()=>runEvidenceIssue(selected.value));
 const sdlcTrace=ref<SdlcTrace|null>(null);
 const sdlcTraceLoading=ref(false);
 const executionCenter=ref<ExecutionCenterModel|null>(null);
@@ -1240,35 +1243,95 @@ const hasRecordedTaskArtifact = computed(() => executionCenter.value?.timeline.s
   item => item.kind === 'TASK_ARTIFACT_SUBMITTED' || item.kind === 'TASK_ARTIFACT_REVIEWED'));
 const integrityLabels:Record<string,string>={TRUSTED:'可信 TRUSTED',MISMATCH:'快照不匹配 MISMATCH',UNVERIFIED:'未校验 UNVERIFIED'};
 const finalizingDelivery = ref(false);
-const deliveryError = ref<{project:string; run:string; message:string}|null>(null);
+// Bind both the last write and each read to the exact identity and resource.
+const recoveryKey = computed(()=>JSON.stringify([appState.authSessionSeq,appState.projectSelectionSeq,
+  appState.me?.id,projectId.value,selected.value?.project_id,selected.value?.task_id,selected.value?.id]));
+const deliveryError = ref<{last:string;current:string;canSubmit:boolean}|null>(null);
+const recheckingDelivery = ref(false);
+let deliveryEpoch=0;
+watch(recoveryKey,()=>{
+  deliveryEpoch++;deliveryError.value=null;recheckingDelivery.value=false;finalizingDelivery.value=false;
+},{flush:'sync'});
+async function recheckRunDelivery(){
+  const previous=deliveryError.value, run=selected.value, project=projectId.value;
+  if(!previous||recheckingDelivery.value||!run||!project||runEvidenceIssue(run)) return;
+  const epoch=deliveryEpoch, request=requestIndex;
+  const current=()=>epoch===deliveryEpoch && request===requestIndex && deliveryError.value===previous;
+  recheckingDelivery.value=true;previous.canSubmit=false;
+  try {
+    const p=await api<Preflight>(`/api/v1/projects/${encodeURIComponent(project)}/workflow-runs/${encodeURIComponent(run.id)}/delivery-preflight`,{method:'GET',cache:'no-store'});
+    if(!current()) return;
+    if(p?.project_id!==project || p?.task?.id!==run.task_id || p?.execution?.run_id!==run.id || p?.requirement?.id!==run.requirement_id) {
+      previous.current='响应与此任务或 Run 不符，当前结果仍未核实。';return;
+    }
+    if(typeof p.reviewer_authorized!=='boolean' || typeof p.execution.is_current!=='boolean'){
+      previous.current='预检响应缺少有效的权限或运行状态，当前结果仍未核实。';return;
+    }
+    const receipt=signedReceipt(p);
+    previous.current=receipt ? `已核实本 Run 的正式交付记录（制品 v${receipt.artifact_version_number}）。`
+      : !p.reviewer_authorized ? '当前账号不能核验交付门禁。'
+      : p.assessment==='NO_KNOWN_BLOCKER' ? '当前预检未发现阻塞；未查到本 Run 的正式交付记录。'
+      : (reasonText[p.reason||'']||'暂不能核实此 Run 的交付条件')+'；未确认本 Run 正式交付。';
+    previous.canSubmit=!receipt&&p.reviewer_authorized&&p.execution.is_current&&p.assessment==='NO_KNOWN_BLOCKER'&&p.task.status!=='DONE';
+  } catch {
+    if(current()) previous.current='本次只读核对失败，当前交付结果仍未核实。';
+  } finally {if(epoch===deliveryEpoch) recheckingDelivery.value=false;}
+}
+// The command exposes its legacy HTTP detail, not DeliveryBlock.code. Never infer its
+// historical cause from a subsequent GET, nor display arbitrary server-provided text.
+function lastDeliveryRejection(error:ApiError):string {
+  let cause='具体原因未核实';
+  if(error.status===409) {
+    const d=error.detail;
+    const obj=d && typeof d==='object' && !Array.isArray(d) ? d as Record<string,unknown> : undefined;
+    const message=typeof d==='string'?d:obj?.message;
+    if(typeof message==='string'){
+      const exact=new Map([
+        ['The latest Task artifact version must be submitted for this Run and human-approved','当时未满足本 Run 最新制品的提交及人工审核条件'],
+        ['Artifact quality gate failed; task delivery is blocked','当时制品未满足质量门禁'],
+        ['Required artifact types are missing or failed quality checks; approval is blocked','当时规定类型的制品缺失或未满足质量要求'],
+        ['Project artifact quality gate blocks workflow stage transition','当时未满足完成阶段的制品质量门禁'],
+        ['Task cannot reach DONE/acceptance while quality risks remain open','当时仍有未关闭的质量风险'],
+        ['Active work packages must be completed and carry delivery evidence','当时至少一个生效工作包未完成或缺少交付证据'],
+        ['Only the latest completed Run can finalize this task','当时不满足最新已完成运行的要求'],
+        ['Project is closed','当时项目已关闭'],
+      ]);
+      cause=exact.get(message)||cause;
+      if(typeof obj?.gate_key==='string' && Array.isArray(obj.pending_task_ids) && obj.pending_task_ids.length
+          && message===`Gate ${obj.gate_key} requires all other requirement tasks to be DONE before this task closes`)
+        cause='当时同一需求下仍有其他任务未完成';
+    }
+  }
+  return `已拒绝（HTTP ${error.status}）：${cause}。`;
+}
 async function finalizeRunDelivery(){
-  const project=projectId.value;
-  const run=selected.value;
-  const center=executionCenter.value;
-  if(!project||!run||finalizingDelivery.value||center?.workflow_run.id!==run.id
+  const project=projectId.value, run=selected.value, center=executionCenter.value;
+  if(!project||!run||runEvidenceIssue(run)||finalizingDelivery.value||recheckingDelivery.value
+      ||(deliveryError.value&&!deliveryError.value.canSubmit)||center?.workflow_run.id!==run.id
       ||center.delivery?.status!=='PENDING'||!center.delivery.can_finalize)return;
-  const request=requestIndex;
-  const sameSelection=()=>projectId.value===project&&selected.value?.id===run.id&&requestIndex===request;
-  finalizingDelivery.value=true;
-  deliveryError.value=null;
+  const request=requestIndex, epoch=deliveryEpoch;
+  const sameSelection=()=>epoch===deliveryEpoch&&requestIndex===request;
+  finalizingDelivery.value=true;deliveryError.value=null;
   try{
     try{
       await api(`/api/v1/projects/${encodeURIComponent(project)}/workflow-runs/${encodeURIComponent(run.id)}/finalize-delivery`,{
         method:'POST',body:JSON.stringify({comment:''})
-      });
+      },15000);
     }catch(e){
-      if(sameSelection()) deliveryError.value={project,run:run.id,
-        message:e instanceof Error?e.message:'暂时无法确认任务交付'};
+      if(sameSelection()){
+        const rejected=e instanceof ApiError && e.status>=400 && e.status<500 && ![408,499].includes(e.status);
+        deliveryError.value={last:rejected?lastDeliveryRejection(e):'结果未知：未收到确定答复，不代表提交失败。',
+          current:'待核对。请重新读取本 Run 的交付事实，不会再次提交。',canSubmit:false};
+      }
       return;
     }
-    if(sameSelection()){
-      showToast('任务已交付','success');
-      await openRun(run);
+    if(!sameSelection())return;
+    showToast('任务已交付','success');
+    await openRun(run);
+    if(epoch===deliveryEpoch){
+      await refreshCurrentProject().catch(()=>{if(epoch===deliveryEpoch)showToast('任务已交付，请刷新页面查看最新状态','error');});
     }
-    if(projectId.value===project){
-      await refreshCurrentProject().catch(()=>showToast('任务已交付，请刷新页面查看最新状态','error'));
-    }
-  }finally{finalizingDelivery.value=false;}
+  }finally{if(epoch===deliveryEpoch)finalizingDelivery.value=false;}
 }
 
 async function interveneRuntimeStep(step:any, action:'pause'|'resume'){
@@ -1976,6 +2039,8 @@ async function refreshWorkspace() {
           <div class="chart">
             <div class="eyeline"><span>{{labels[selected.status]}}　 /　 {{selected.requirement_title}}</span><code>{{selected.id}}</code></div>
             <h2>{{selected.task_title}}</h2>
+            <button type="button" class="text-sm text-light-primary underline disabled:opacity-50" :disabled="!!mapIssue" :aria-describedby="mapIssue?'run-map-unavailable':undefined" @click="openRunEvidence(selected,$event)">查看本 Run 交付依据</button>
+            <p v-if="mapIssue" id="run-map-unavailable" role="status" class="text-xs">{{mapIssue}}</p>
             <template v-if="executionCenter">
               <p class="stamp">{{ executionCenter.workflow_run.version_number ? '工作流 v'+executionCenter.workflow_run.version_number : '项目快照' }} · {{integrityLabels[executionCenter.workflow_run.snapshot_integrity] || executionCenter.workflow_run.snapshot_integrity}}</p>
               <p v-if="executionCenter.workflow_run.task_status" class="text-xs">
@@ -2006,11 +2071,15 @@ async function refreshWorkspace() {
                 <p role="status">{{ executionCenter.delivery.status === 'DONE' ? '任务已交付' : executionCenter.delivery.status === 'PENDING' ? '运行已完成，任务待交付' : '此运行不能用于任务收尾' }}</p>
                 <template v-if="executionCenter.delivery.status === 'PENDING'">
                   <p class="text-xs">任务交付仍需审核交付物，并满足质量和风险要求。</p>
-                  <button v-if="executionCenter.delivery.can_finalize" type="button" :disabled="finalizingDelivery"
+                  <button v-if="executionCenter.delivery.can_finalize" type="button" :disabled="finalizingDelivery || recheckingDelivery || !!(deliveryError && !deliveryError.canSubmit)"
                     class="mt-2 px-3 py-1 rounded bg-light-primary text-white text-xs" @click="finalizeRunDelivery">确认任务交付</button>
                   <p v-else class="text-xs">当前账号不能确认此任务交付。请联系具有该任务审核权限的成员；不需要补走旧任务流转。</p>
-                  <p v-if="deliveryError && deliveryError.project===projectId && deliveryError.run===selected.id"
-                    role="alert" class="text-xs text-light-error">{{deliveryError.message}}</p>
+                  <div v-if="deliveryError" class="mt-2 space-y-1 text-xs">
+                    <p role="alert">上次提交结果：{{ deliveryError.last }}</p>
+                    <p role="status">当前核对：{{ deliveryError.current }}</p>
+                    <button type="button" class="text-light-primary underline" :disabled="recheckingDelivery"
+                      @click="recheckRunDelivery">重新核对此 Run（只读）</button>
+                  </div>
                 </template>
               </section>
 

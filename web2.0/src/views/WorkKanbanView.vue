@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed } from 'vue';
 import { formatTime, taskStatusMeta, workflowNodeTypeMeta } from '../api';
 import StatusTag from '../components/StatusTag.vue';
 import {
@@ -9,7 +9,7 @@ import {
   isProjectClosed,
 } from '../store/appStore';
 
-const activeTab = ref<'kanban' | 'requirements'>('kanban');
+const activeTab = computed({get:()=>appState.workViewTab,set:v=>{appState.workViewTab=v}});
 
 interface KanbanLane {
   key: string;

@@ -171,6 +171,7 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
             page.reload(wait_until="domcontentloaded")
             page.get_by_label("切换当前项目").select_option(project)
             page.locator(".agenda-row").filter(has=page.get_by_text(title, exact=True)).click()
+            page.get_by_test_id("open-handoff-task").click()
             drawer = page.get_by_role("dialog", name=title)
             tab = drawer.get_by_role("button", name="任务协作空间", exact=True)
             explainer = drawer.get_by_test_id("task-collaboration-explainer")
@@ -346,6 +347,7 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
             assert call("GET", session_path)["status"] == "PAUSED"
             drawer.get_by_role("button", name="关闭窗口").click()
             page.locator(".agenda-row").filter(has=page.get_by_text(alternate_title, exact=True)).click()
+            page.get_by_test_id("open-handoff-task").click()
             other = page.get_by_role("dialog", name=alternate_title)
             other.get_by_role("button", name="任务协作空间", exact=True).click()
             expect(other.get_by_role("heading", name="实时协作消息", exact=True)).to_be_visible()
