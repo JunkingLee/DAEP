@@ -106,11 +106,20 @@ def test_workflow_designer_saves_optional_and_named_approvals(daep_server):
             expect(approver).to_have_value("")
             save.click()
             expect(dialog.get_by_role("alert").get_by_text("节点「Review check」请选择指定审批人", exact=True)).to_be_visible()
+            # Keep the single actionable error in the inspector, not in a second
+            # floating notification that overlaps the editor's save controls.
+            expect(page.locator(".app-toast").filter(has_text="节点「Review check」请选择指定审批人")).to_have_count(0)
             expect(mode).to_have_attribute("aria-invalid", "true")
             expect(dialog).to_be_visible()
             assert not writes
 
             approver.select_option(reviewer["id"])
+            save.scroll_into_view_if_needed()
+            assert save.evaluate("""el => {
+                const b = el.getBoundingClientRect();
+                const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+                return hit && (hit === el || el.contains(hit));
+            }"""), "the visible save control must receive the actual pointer hit after validation"
             held_refresh = []
             def delay_refresh(route):
                 if route.request.method == "GET":

@@ -23,7 +23,7 @@ const state=reactive({me:{id:'qa'},authSessionSeq:1,projectSelectionSeq:1,select
 let backend, calls=[], toasts=[];
 const api=(p,opts)=>{calls.push([p,opts?.method||'GET']);return backend(p,opts);};
 class ApiError extends Error{constructor(status){super();this.status=status;}}
-const rev=ref(true);define('store',{appState:state,api,isProjectClosed:ref(false),canCreateWorkItems:ref(false),currentWorkFunction:ref('tester'),currentProjectRole:ref('reviewer'),isReviewer:rev,navigateTo(id){state.activePage=id;},canAccessPage(){return true;},chooseProject(){},clearSession(){},isAdmin:ref(false),refreshCurrentProject(){},logout(){},refreshActiveView(){},restoreSession(){},roleDisplayLabel:ref('测试'),showToast(msg){toasts.push(msg);},async selectProject(pid){state.selectedProjectId=pid;}});
+const rev=ref(true);define('store',{appState:state,api,isProjectClosed:ref(false),canCreateWorkItems:ref(false),currentWorkFunction:ref('tester'),currentProjectRole:ref('reviewer'),isReviewer:rev,navigateTo(id){state.activePage=id;},canAccessPage(){return true;},chooseProject(){},clearSession(){},isAdmin:ref(false),refreshCurrentProject(){},logout(){},refreshActiveView(){},restoreSession(){},roleDisplayLabel:ref('测试'),showToast(msg){toasts.push(msg);},dismissToast(){if(state.toast)state.toast.visible=false;},async selectProject(pid){state.selectedProjectId=pid;}});
 define('api',{ApiError,formatTime:x=>x,taskStatusMeta:status=>({label:status}),workFunctionLabel:x=>x,formatApiDetail:(_,f)=>f});
 define('webBuild',{webBuild:{revision:ref(null),backendRevision:ref(null),asset:ref(null),mismatch:ref(false),refreshNotice:ref(false)}});define('css',{});
 define('workspace',{resultLabel:x=>x});define('stub',{default:uiStub});

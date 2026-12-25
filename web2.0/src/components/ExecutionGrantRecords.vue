@@ -62,10 +62,10 @@ async function revoke(g:AgentTaskGrantItem) {
 }
 </script>
 <template>
-  <section v-if="validContext()" :aria-label="mode==='agent'?'此 Agent 获得的执行授权':'当前任务执行授权'" class="rounded border border-light-outline-variant p-3 space-y-2 text-[12px]">
+  <section v-if="validContext()" :aria-label="mode==='agent'?'此 Agent 获得的执行授权':'当前任务执行授权'" class="rounded border min-w-0 border-light-outline-variant p-3 space-y-2 text-[12px] [overflow-wrap:anywhere]">
     <header class="flex items-center justify-between gap-2">
       <h3 class="font-semibold text-sm">{{mode==='agent'?'此 Agent 获得的执行授权':liveTask?'当前任务执行授权':'我签发的当前任务授权'}}</h3>
-      <button type="button" :disabled="pending||!!revoking" class="text-light-primary underline" @click="refresh">重新核对</button>
+      <button type="button" :disabled="pending||!!revoking" class="text-light-primary underline shrink-0 whitespace-nowrap" @click="refresh">重新核对</button>
     </header>
     <p class="text-light-on-surface-variant">{{mode==='agent'?'Agent 所有人可管理收到的授权，不代表你可以为他人的任务签发。仅显示个人接口最近 200 条内本 Agent 的记录。':liveTask?'当前任务负责人签发，Agent 接受后按 Scope 执行；已接受不保证仍可执行，也不是任务状态。':'当前任务不可读取完整授权清单；仅显示你签发的最近 200 条个人记录中本任务的历史，不代表全部授权。'}}</p>
     <p v-if="pending" role="status">正在读取执行授权…</p>

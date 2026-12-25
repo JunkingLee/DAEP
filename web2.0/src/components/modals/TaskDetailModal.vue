@@ -1384,12 +1384,12 @@ function toggleDep(depId: string) {
                 v-model="blockNote"
                 type="text"
                 placeholder="输入阻塞原因（人工挂起任务）…"
-                class="flex-1 h-8 px-2.5 rounded border border-light-outline-variant text-[12px]"
+                class="flex-1 min-w-0 h-8 px-2.5 rounded border border-light-outline-variant text-[12px]"
               />
               <button
                 type="button"
                 :disabled="busy"
-                class="h-8 px-2.5 rounded bg-light-error-container text-light-on-error-container border border-light-error/20 text-[12px] font-medium"
+                class="h-8 shrink-0 whitespace-nowrap px-2.5 rounded bg-light-error-container text-light-on-error-container border border-light-error/20 text-[12px] font-medium"
                 @click="reportBlocked"
               >
                 标记阻塞
@@ -1521,7 +1521,7 @@ function toggleDep(depId: string) {
             </div>
 
             <div v-if="availableStageOptions.length && !isProjectClosed" class="flex items-center gap-2">
-              <select v-model="targetWorkflowStage" class="flex-1 h-8 px-2.5 rounded border border-light-outline-variant text-[12px] bg-light-surface-container-lowest">
+              <select v-model="targetWorkflowStage" class="flex-1 min-w-0 h-8 px-2.5 rounded border border-light-outline-variant text-[12px] bg-light-surface-container-lowest">
                 <option value="">选择目标阶段…</option>
                 <option v-for="st in availableStageOptions" :key="st.key" :value="st.key">
                   {{ st.relationTag ? `[${st.relationTag}] ` : '' }}{{ st.name }} ({{ st.key }})
@@ -1530,7 +1530,7 @@ function toggleDep(depId: string) {
               <button
                 type="button"
                 :disabled="busy || !targetWorkflowStage"
-                class="h-8 px-3 rounded border border-light-outline-variant text-[12px] font-medium hover:bg-light-surface-container-low disabled:opacity-50"
+                class="h-8 shrink-0 whitespace-nowrap px-3 rounded border border-light-outline-variant text-[12px] font-medium hover:bg-light-surface-container-low disabled:opacity-50"
                 @click="transitionStage"
               >
                 流转阶段

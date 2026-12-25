@@ -105,7 +105,9 @@ body:has(.shell [aria-modal=true]) {overflow:hidden}
  .mast-tools {gap:4px}
  .mast-inner {padding-inline:14px}
  .jump,.sync {background:none;padding:0 6px}
- .project-picker select {font-size:13px}
+ .project-picker {flex:1 1 auto}
+ .project-picker select {font-size:13px;max-width:100%}
+ .mast-tools>.jump,.mast-tools>.sync {flex:none}
  .sheet {padding-inline:17px;border-radius:19px}
  .sheet-head {padding:16px 0}
  .sheet-head h2 {font-size:18px}
@@ -145,6 +147,13 @@ body:has(.shell [aria-modal=true]) {overflow:hidden}
   .mail-tabs .material-symbols-outlined {display:none}
 }
 
+.app-toast {inset-inline-end:20px;bottom:20px;max-width:min(28rem,calc(100vw - 40px));box-shadow:0 8px 30px #12162c18;border-radius:16px}
+.app-toast-message {overflow-wrap:anywhere;white-space:pre-wrap;max-height:30dvh;overflow:auto;overscroll-behavior:contain}
+.app-toast-close {display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px}
+.app-toast-close:hover {background:color-mix(in srgb,currentColor 12%,transparent)}
+@media(max-width:860px) {
+  .app-toast {inset-inline-end:12px;bottom:calc(80px + env(safe-area-inset-bottom));max-width:calc(100vw - 24px)}
+}
 .review-card {padding:22px;font-size:14px}
 .review-card h3 {font-size:18px}
 .review-card textarea {border-color:#dde2ec;min-height:88px}

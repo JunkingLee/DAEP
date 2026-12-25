@@ -291,9 +291,13 @@ let inboxRefreshPending = false;
 export function showToast(message: string, tone: 'neutral' | 'error' | 'success' = 'neutral') {
   appState.toast = { visible: true, message, tone };
   if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    appState.toast.visible = false;
-  }, 3000);
+  toastTimer = setTimeout(dismissToast, tone === 'error' || message.length > 100 ? 12000 : 3000);
+}
+
+export function dismissToast() {
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = null;
+  appState.toast.visible = false;
 }
 
 export function closeAllModals() {
@@ -511,7 +515,11 @@ function connectWebSocket() {
           const seq = Number(msg.message?.seq);
           if (Number.isFinite(seq)) wsLastSeq = Math.max(wsLastSeq, seq);
           requestInboxRefresh();
-          showToast(`新消息：${msg.message?.title || '协作通知'}`);
+          // The inbox remains the durable source of notifications; a background
+          // notice must not erase an actionable failure from the user's last operation.
+          if (!appState.toast.visible || appState.toast.tone !== 'error') {
+            showToast(`新消息：${msg.message?.title || '协作通知'}`);
+          }
         }
       } catch {
         // ignore malformed best-effort frames

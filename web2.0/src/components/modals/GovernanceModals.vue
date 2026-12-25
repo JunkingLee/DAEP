@@ -149,7 +149,7 @@ function publishIssue(stage:WorkflowStage):{message:string;tab:'basic'|'flow'|'a
   return null;
 }
 function checkPublication(notify=true){
-  if(!wfStages.value.length){showToast('请先添加节点','error');return false;}
+  if(!wfStages.value.length){void showWorkflowError('请先添加节点');return false;}
   for(const stage of wfStages.value){
     const issue=publishIssue(stage);
     if(issue){void showWorkflowError('节点「'+stage.name+'」：'+issue.message,stage.key,stage.approval_member_id==='',issue.tab);return false;}
@@ -184,6 +184,7 @@ function editVersion() {
     ...stage, node_type: stage.node_config?.node_type,
     approval_member_id: stage.approval_member_id?.trim() || null,
   })));
+  workflowError.value = null;
   selectStage(stages[0]?.key || '');
 }
 
@@ -311,14 +312,16 @@ function closeWorkflowDesigner() {
   appState.modals.workflowDesigner = false;
 }
 async function showWorkflowError(message: string, stageKey?: string, approval = false, tab:'basic'|'flow'|'advanced'=approval?'flow':'basic') {
-  workflowError.value = { message, stageKey, approval };
-  if (stageKey && wfStages.value.some(stage => stage.key === stageKey)) {
-    selectedStageKey.value = stageKey;
+  const nodeKey = stageKey && wfStages.value.some(stage => stage.key === stageKey) ? stageKey : undefined;
+  workflowError.value = { message, stageKey: nodeKey, approval };
+  if (nodeKey) {
+    selectedStageKey.value = nodeKey;
     inspectorTab.value=tab;legacyApprovalOpen.value=approval;
     await nextTick();
     inspector.value?.scrollIntoView?.({ block: 'nearest' });
   }
-  showToast(message, 'error');
+  // The editor displays validation errors in its own inspector or inline banner,
+  // so a second floating notification cannot conceal the controls needed to fix them.
 }
 
 watch(
@@ -376,6 +379,7 @@ function loadPresetIntoDraft() {
     required_evidence: [...(s.required_evidence || [])],
   }));
   wfStages.value = ensureCanvasPositions(cloned);
+  workflowError.value = null;
   selectedStageKey.value = wfStages.value[0]?.key || '';
   showToast(`已载入模板「${tpl.name}」到草稿，可在画布中拖拽微调`, 'success');
 }
@@ -522,6 +526,7 @@ function moveStage(idx: number, delta: -1 | 1) {
 function removeStage(idx: number) {
   const key = wfStages.value[idx]?.key;
   wfStages.value.splice(idx, 1);
+  if (key && workflowError.value?.stageKey === key) workflowError.value = null;
   for (const st of wfStages.value) {
     st.next_keys = st.next_keys.filter((k) => k !== key);
     if (st.reject_target_key === key) st.reject_target_key = null;
@@ -1041,6 +1046,10 @@ async function removeProjectMember(mid: string) {
         </div>
       </div>
 
+      <p v-if="workflowError && (!workflowError.stageKey || !wfStages.some(stage => stage.key === workflowError?.stageKey))"
+        role="alert" class="wf-error shrink-0 rounded border border-light-error/30 bg-light-error-container/30">
+        {{ workflowError.message }}
+      </p>
       <div class="wf-workspace">
         <!-- Left: Visual Drag Canvas OR Ordered Sequence List -->
         <div class="wf-main min-w-0">

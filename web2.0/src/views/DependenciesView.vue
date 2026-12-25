@@ -14,6 +14,7 @@ const dependencyEdges = computed(() => {
     depId: string;
     depTitle: string;
     depStatus: string;
+    depKnown: boolean;
     blocked: boolean;
   }> = [];
   for (const t of appState.tasks) {
@@ -26,6 +27,7 @@ const dependencyEdges = computed(() => {
         depId,
         depTitle: dep?.title || depId,
         depStatus: dep?.status || 'UNKNOWN',
+        depKnown: Boolean(dep),
         blocked: dep ? dep.status !== 'DONE' : false,
       };
       if (
@@ -86,8 +88,8 @@ const svgHeight = computed(() => Math.max(160, dependencyEdges.value.length * 72
             :key="`${edge.taskId}-${edge.depId}`"
           >
             <g
-              class="cursor-pointer"
-              @click="appState.activeTaskId = edge.depId"
+              :class="edge.depKnown ? 'cursor-pointer' : 'cursor-default'"
+              @click="edge.depKnown && (appState.activeTaskId = edge.depId)"
             >
               <title>前置任务：{{ edge.depTitle }} ({{ edge.depId }}) · {{ edge.depStatus }}</title>
               <rect
@@ -97,14 +99,14 @@ const svgHeight = computed(() => Math.max(160, dependencyEdges.value.length * 72
                 height="50"
                 rx="8"
                 fill="#FFFFFF"
-                :stroke="edge.blocked ? '#DC2626' : '#15803D'"
+                :stroke="!edge.depKnown ? '#94A3B8' : edge.blocked ? '#DC2626' : '#15803D'"
                 stroke-width="1.5"
               />
               <text x="32" :y="37 + idx * 72" font-size="12" font-weight="600" fill="#1E293B">
                 {{ edge.depTitle.length > 22 ? `${edge.depTitle.slice(0, 21)}…` : edge.depTitle }}
               </text>
               <text x="32" :y="54 + idx * 72" font-size="11" fill="#475569" font-family="JetBrains Mono, monospace">
-                {{ edge.depId }} · {{ edge.depStatus }}
+                {{ edge.depId }} · {{ edge.depKnown ? edge.depStatus : '未核实' }}
               </text>
             </g>
 
@@ -155,9 +157,10 @@ const svgHeight = computed(() => Math.max(160, dependencyEdges.value.length * 72
       <div v-if="!dependencyEdges.length" class="p-8 text-center text-[13px] text-light-on-surface-variant">
         暂无依赖关系明细
       </div>
-      <div v-else class="overflow-x-auto">
+      <div v-else class="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-light-primary"
+        role="region" aria-label="阻塞依赖明细表格" tabindex="0">
         <table class="w-full text-left border-collapse">
-          <thead class="bg-light-surface-container-low border-b border-light-outline-variant text-[12px] font-medium text-light-on-surface-variant">
+          <thead class="bg-light-surface-container-low border-b border-light-outline-variant text-[12px] font-medium text-light-on-surface-variant whitespace-nowrap">
             <tr>
               <th class="py-3 px-4">下游任务</th>
               <th class="py-3 px-4">前置依赖任务</th>
@@ -168,22 +171,22 @@ const svgHeight = computed(() => Math.max(160, dependencyEdges.value.length * 72
           </thead>
           <tbody class="divide-y divide-light-outline-variant text-[13px]">
             <tr v-for="e in dependencyEdges" :key="`${e.taskId}-${e.depId}`" class="hover:bg-light-surface-container-low">
-              <td class="py-3 px-4 font-medium text-light-on-surface">{{ e.taskTitle }}</td>
-              <td class="py-3 px-4 text-light-on-surface-variant">{{ e.depTitle }}</td>
+              <td class="py-3 px-4 min-w-[10rem] max-w-[24rem] font-medium text-light-on-surface [overflow-wrap:anywhere]">{{ e.taskTitle }}</td>
+              <td class="py-3 px-4 min-w-[10rem] max-w-[24rem] text-light-on-surface-variant [overflow-wrap:anywhere]">{{ e.depTitle }}</td>
               <td class="py-3 px-4">
-                <StatusTag :label="taskStatusMeta(e.depStatus).label" :tone="taskStatusMeta(e.depStatus).tone" />
+                <StatusTag :label="e.depKnown ? taskStatusMeta(e.depStatus).label : '未核实'" :tone="e.depKnown ? taskStatusMeta(e.depStatus).tone : 'neutral'" />
               </td>
               <td class="py-3 px-4">
                 <StatusTag
-                  :label="e.blocked ? '阻塞中（未完成）' : '已满足'"
-                  :tone="e.blocked ? 'error' : 'success'"
-                  :icon="e.blocked ? 'block' : 'check_circle'"
+                  :label="!e.depKnown ? '未核实依赖' : e.blocked ? '阻塞中（未完成）' : '已满足'"
+                  :tone="!e.depKnown ? 'neutral' : e.blocked ? 'error' : 'success'"
+                  :icon="!e.depKnown ? 'help_outline' : e.blocked ? 'block' : 'check_circle'"
                 />
               </td>
-              <td class="py-3 px-4 text-right">
+              <td class="py-3 px-4 text-right whitespace-nowrap">
                 <button
                   type="button"
-                  class="text-[12px] font-medium text-light-primary hover:underline"
+                  class="shrink-0 whitespace-nowrap text-[12px] font-medium text-light-primary hover:underline"
                   @click="appState.activeTaskId = e.taskId"
                 >
                   查看任务

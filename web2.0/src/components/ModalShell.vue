@@ -69,13 +69,13 @@ watch(dialog, (node, _, cleanup) => {
     @click.self="emit('close')"
   >
     <div
-      class="w-full bg-light-surface-container-lowest border border-light-outline-variant rounded-lg flex flex-col max-h-[90vh] overflow-hidden"
+      class="w-full min-w-0 bg-light-surface-container-lowest border border-light-outline-variant rounded-lg flex flex-col max-h-[90dvh] overflow-hidden"
       :class="[maxWidthClass,wide?'wide-shell':'']"
     >
       <header class="px-6 py-4 border-b border-light-outline-variant flex items-center justify-between gap-4 shrink-0 bg-light-surface-container-lowest">
         <div class="min-w-0">
-          <h2 class="text-[18px] leading-[26px] font-semibold text-light-on-surface truncate">{{ title }}</h2>
-          <p v-if="subtitle" class="text-[13px] text-light-on-surface-variant truncate mt-0.5">{{ subtitle }}</p>
+          <h2 class="text-[18px] leading-[26px] font-semibold text-light-on-surface [overflow-wrap:anywhere]">{{ title }}</h2>
+          <p v-if="subtitle" class="text-[13px] text-light-on-surface-variant [overflow-wrap:anywhere] mt-0.5">{{ subtitle }}</p>
         </div>
         <button
           type="button"
@@ -86,7 +86,7 @@ watch(dialog, (node, _, cleanup) => {
           <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
         </button>
       </header>
-      <div class="p-6 overflow-y-auto flex-1" :class="{'wide-body':wide}">
+      <div class="modal-body p-6 min-w-0 min-h-0 overflow-y-auto overscroll-contain flex-1 [overflow-wrap:anywhere]" :class="{'wide-body':wide}">
         <slot />
       </div>
     </div>
@@ -94,6 +94,7 @@ watch(dialog, (node, _, cleanup) => {
 </template>
 
 <style scoped>
+.modal-body :deep(select),.modal-body :deep(input),.modal-body :deep(textarea){max-width:100%}
 .workflow-wide{padding:8px}.wide-shell{max-height:calc(100dvh - 16px);width:100%;max-width:none}.wide-shell>header{padding:10px 16px}.wide-body{padding:12px 16px;min-height:0}
 @media(max-width:900px){.workflow-wide{padding:0}.wide-shell{max-height:100dvh;border-radius:0}.wide-body{padding:8px}}
 </style>

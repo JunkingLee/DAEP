@@ -157,12 +157,12 @@ const filteredRequirements = computed(() => {
         v-for="lane in lanes"
         :key="lane.key"
         class="bg-light-surface-container-low border border-light-outline-variant rounded-lg p-3 flex flex-col gap-3 min-h-[340px]"
-        :class="lanes.length > 5 ? 'min-w-[245px] w-[260px] shrink-0' : ''"
+        :class="lanes.length > 5 ? 'min-w-[245px] w-[260px] shrink-0' : 'min-w-0'"
       >
         <header class="px-1 flex items-start justify-between gap-2">
           <div class="min-w-0">
-            <h2 class="text-[13px] font-semibold text-light-on-surface truncate">{{ lane.label }}</h2>
-            <div class="text-[11px] font-mono text-light-on-surface-variant truncate">
+            <h2 class="text-[13px] font-semibold text-light-on-surface [overflow-wrap:anywhere]">{{ lane.label }}</h2>
+            <div class="text-[11px] font-mono text-light-on-surface-variant [overflow-wrap:anywhere]">
               {{ lane.key }}
               <span v-if="lane.nodeType"> · {{ workflowNodeTypeMeta(lane.nodeType).shortLabel }}</span>
             </div>
@@ -172,7 +172,7 @@ const filteredRequirements = computed(() => {
           </span>
         </header>
 
-        <div class="flex flex-col gap-2.5">
+        <div class="flex min-w-0 flex-col gap-2.5">
           <div
             v-if="!laneTasks(lane.key).length"
             class="py-8 text-center text-[12px] text-light-on-surface-variant"
@@ -182,14 +182,14 @@ const filteredRequirements = computed(() => {
           <article
             v-for="task in laneTasks(lane.key)"
             :key="task.id"
-            class="bg-light-surface-container-lowest border border-light-outline-variant rounded p-3.5 flex flex-col gap-2.5 hover:border-light-primary cursor-pointer transition-colors duration-100"
+            class="bg-light-surface-container-lowest border border-light-outline-variant rounded p-3.5 flex min-w-0 flex-col gap-2.5 [overflow-wrap:anywhere] hover:border-light-primary cursor-pointer transition-colors duration-100"
             tabindex="0"
             @keydown.enter.self="appState.activeTaskId = task.id"
             @keydown.space.self.prevent="appState.activeTaskId = task.id"
             @click="appState.activeTaskId = task.id"
           >
             <div class="flex items-start justify-between gap-2">
-              <h3 class="text-[13px] font-semibold text-light-on-surface leading-snug">{{ task.title }}</h3>
+              <h3 class="text-[13px] font-semibold text-light-on-surface min-w-0 leading-snug">{{ task.title }}</h3>
             </div>
             <p v-if="sortMode==='recommended' && attention(task,taskIndex).label" data-testid="kanban-attention" class="text-[11px] font-medium text-light-on-surface-variant">{{ attention(task,taskIndex).label }}</p>
             <div class="text-[11px] font-mono text-light-on-surface-variant flex items-center justify-between">
@@ -200,7 +200,7 @@ const filteredRequirements = computed(() => {
               <div class="h-full bg-light-primary rounded-full" :style="{ width: `${task.progress}%` }" />
             </div>
             <div class="flex items-center justify-between gap-2 text-[11px] text-light-on-surface-variant pt-1 border-t border-light-outline-variant/60">
-              <span class="truncate">{{ (task.assignees || []).map((a) => a.name).join('、') || '待分配' }}</span>
+              <span class="min-w-0 [overflow-wrap:anywhere]">{{ (task.assignees || []).map((a) => a.name).join('、') || '待分配' }}</span>
               <span v-if="task.dependencies?.length" class="font-mono shrink-0">依赖 {{ task.dependencies.length }}</span>
             </div>
           </article>
@@ -229,9 +229,9 @@ const filteredRequirements = computed(() => {
           :key="req.id"
           class="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
         >
-          <div class="min-w-0 flex flex-col gap-1">
+          <div class="min-w-0 flex flex-col gap-1 [overflow-wrap:anywhere]">
             <div class="flex flex-wrap items-center gap-2.5">
-              <h3 class="text-[15px] font-semibold text-light-on-surface">{{ req.title }}</h3>
+              <h3 class="min-w-0 text-[15px] font-semibold text-light-on-surface">{{ req.title }}</h3>
               <StatusTag
                 :label="req.status === 'ACCEPTED' ? '已验收' : req.status === 'REJECTED' ? '已退回' : '进行中'"
                 :tone="req.status === 'ACCEPTED' ? 'success' : req.status === 'REJECTED' ? 'error' : 'primary'"

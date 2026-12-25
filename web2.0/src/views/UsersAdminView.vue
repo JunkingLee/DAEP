@@ -112,9 +112,10 @@ function accountRoleLabel(role: string) {
       <div v-if="!filteredUsers.length" class="p-8 text-center text-[13px] text-light-on-surface-variant">
         没有匹配的平台成员账号
       </div>
-      <div v-else class="overflow-x-auto">
+      <div v-else class="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-light-primary"
+        role="region" aria-label="平台成员表格" tabindex="0">
         <table class="w-full text-left border-collapse text-[13px]">
-          <thead>
+          <thead class="whitespace-nowrap">
             <tr class="border-b border-light-outline-variant bg-light-surface-container-low text-[12px] text-light-on-surface-variant">
               <th class="py-2.5 px-4 font-medium">成员姓名</th>
               <th class="py-2.5 px-4 font-medium">用户名</th>
@@ -128,15 +129,15 @@ function accountRoleLabel(role: string) {
           </thead>
           <tbody class="divide-y divide-light-outline-variant">
             <tr v-for="u in filteredUsers" :key="u.id" class="hover:bg-light-surface-container-low/40">
-              <td class="py-3 px-4 font-medium text-light-on-surface">{{ u.name }}</td>
-              <td class="py-3 px-4 font-mono text-[12px] text-light-on-surface-variant">{{ u.username }}</td>
+              <td class="py-3 px-4 min-w-[10rem] max-w-[22rem] font-medium text-light-on-surface [overflow-wrap:anywhere]">{{ u.name }}</td>
+              <td class="py-3 px-4 min-w-[10rem] max-w-[22rem] font-mono text-[12px] text-light-on-surface-variant [overflow-wrap:anywhere]">{{ u.username }}</td>
               <td class="py-3 px-4">
                 <StatusTag
                   :label="accountRoleLabel(u.role)"
                   :tone="u.role === 'admin' ? 'secondary' : u.role === 'manager' ? 'primary' : 'neutral'"
                 />
               </td>
-              <td class="py-3 px-4 text-light-on-surface-variant">
+              <td class="py-3 px-4 min-w-[8rem] max-w-[18rem] text-light-on-surface-variant [overflow-wrap:anywhere]">
                 {{ tenantNameMap.get(u.tenant_id) || u.tenant_id }}
               </td>
               <td class="py-3 px-4">
@@ -151,13 +152,13 @@ function accountRoleLabel(role: string) {
                   :tone="u.token_status === 'ACTIVE' ? 'primary' : 'neutral'"
                 />
               </td>
-              <td class="py-3 px-4 font-mono tabular-nums text-[12px] text-light-on-surface-variant">
+              <td class="py-3 px-4 font-mono tabular-nums text-[12px] text-light-on-surface-variant whitespace-nowrap">
                 {{ formatTime(u.created_at) }}
               </td>
-              <td class="py-3 px-4 text-right">
+              <td class="py-3 px-4 text-right whitespace-nowrap">
                 <button
                   type="button"
-                  class="h-8 px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] font-medium hover:bg-light-surface-container-low"
+                  class="h-8 shrink-0 whitespace-nowrap px-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] font-medium hover:bg-light-surface-container-low"
                   @click="appState.modals.userDetailId = u.id"
                 >
                   详情与管理

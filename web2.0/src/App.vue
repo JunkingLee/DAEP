@@ -21,6 +21,7 @@ import {
   restoreSession,
   roleDisplayLabel,
   showToast,
+  dismissToast,
   type StartupSection,
 } from './store/appStore';
 import './studio.css';
@@ -300,7 +301,7 @@ const { revision: frontendBuildRevision, backendRevision, asset: frontendBuildEn
             </select>
               <span class="material-symbols-outlined" aria-hidden="true">unfold_more</span>
             </label>
-            <button v-if="appState.startup.projects === 'ready'" class="text-xs" @click="handleNav('portfolio')">全部项目</button>
+            <button v-if="appState.startup.projects === 'ready'" class="text-xs shrink-0 whitespace-nowrap" @click="handleNav('portfolio')">全部项目</button>
             <button aria-label="快速前往" class="jump" @click="openLauncher">
               <span class="material-symbols-outlined" aria-hidden="true">search</span><kbd>{{shortcutLabel}}</kbd>
             </button>
@@ -434,7 +435,7 @@ const { revision: frontendBuildRevision, backendRevision, asset: frontendBuildEn
     <div
       v-if="appState.toast.visible"
       role="status"
-      class="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg border text-[13px] font-medium"
+      class="app-toast fixed z-50 flex items-start gap-2 px-4 py-2.5 rounded-lg border text-[13px] font-medium"
       :class="
         appState.toast.tone === 'error'
           ? 'bg-light-error-container text-light-on-error-container border-light-error/30'
@@ -443,7 +444,10 @@ const { revision: frontendBuildRevision, backendRevision, asset: frontendBuildEn
             : 'bg-light-inverse-surface text-light-inverse-on-surface border-light-outline'
       "
     >
-      {{ appState.toast.message }}
+      <p class="app-toast-message min-w-0 flex-1">{{ appState.toast.message }}</p>
+      <button type="button" aria-label="关闭消息提示" class="app-toast-close shrink-0" @mousedown.prevent @click="dismissToast">
+        <span class="material-symbols-outlined" aria-hidden="true">close</span>
+      </button>
     </div>
   </div>
 

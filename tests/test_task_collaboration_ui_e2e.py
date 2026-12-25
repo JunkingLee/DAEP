@@ -123,6 +123,8 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page()
+        sockets = []
+        page.on("websocket", lambda ws: sockets.append(ws))
         try:
             login(page, daep_server)
             api = daep_server + "/api/v1"
@@ -312,6 +314,28 @@ def test_collaboration_panel_localizes_each_read_and_action_error(daep_server):
             revoke = existing.get_by_role("button", name="撤销", exact=True)
             revoke_detail = "Only the Agent Owner who authorized this grant can revoke it"
             mock_error("DELETE", revoke_path, 403, revoke_detail, revoke.click)
+            assert_toast("只有签发该授权的 Agent 所有人可以撤销。", revoke_detail)
+
+            # A real background notification must not erase this actionable error.
+            # The inbox still refreshes and the unread count includes the new message.
+            unread_before = call("GET", "/me/notifications?status=ALL&limit=100")["unread_count"]
+            notice = f"Toast priority regression {suffix}"
+            assert sockets and not sockets[-1].is_closed()
+            with page.expect_response(
+                lambda r: r.url.startswith(api + "/me/notifications?") and r.request.method == "GET" and r.ok,
+                timeout=10000,
+            ) as inbox_read:
+                with sockets[-1].expect_event(
+                    "framereceived", predicate=lambda payload: notice in str(payload), timeout=8000,
+                ):
+                    call("POST", "/messages", {
+                        "recipient_member_id": me, "project_id": project, "title": notice,
+                        "content": "Synthetic local notification for the toast priority regression",
+                    })
+            assert inbox_read.value.ok
+            expect(page.locator('.primary-nav button[aria-label="收件箱"] b')).to_have_text(
+                str(unread_before + 1), timeout=8000,
+            )
             assert_toast("只有签发该授权的 Agent 所有人可以撤销。", revoke_detail)
             changed, grant_rows = write_and_read("DELETE", revoke_path, grants_path, revoke.click)
             assert changed["status"] == "REVOKED"
