@@ -141,6 +141,8 @@ body:has(.shell [aria-modal=true]) {overflow:hidden}
 .setup-guide ol {margin-top:16px}
 @media(max-width:620px){
   .subbar nav {width:100%;justify-content:space-between;gap:8px}
+  /* Delivery tabs contain no More popover. Keep every tab visible when locale/font widths differ. */
+  .subbar nav[aria-label="交付工具"] {flex-wrap:wrap;row-gap:0}
   .subbar .more-link {max-width:105px;overflow:hidden;text-overflow:ellipsis;display:block}
   .mail-tabs {justify-content:space-between}
   .mail-tabs button {padding:11px 6px;flex:none}

@@ -90,8 +90,8 @@ def test_workflow_station_visual_theme_and_acceptance_facts(daep_server):
             link=button("查看本 Run 交付依据")
             action=button("执行系统步骤")
             node=page.locator(".rail button[aria-pressed=true]")
-            for width in (1440,910,390):
-                page.set_viewport_size({"width":width,"height":900 if width!=390 else 844})
+            for width in (1440,910,390,375,360):
+                page.set_viewport_size({"width":width,"height":900 if width>620 else 844})
                 expect(link).to_be_enabled()
                 link.scroll_into_view_if_needed()
                 a,b,dot=link.evaluate("""el=>{let c=getComputedStyle(el),b=getComputedStyle(el.closest('.chart'));
@@ -114,7 +114,32 @@ def test_workflow_station_visual_theme_and_acceptance_facts(daep_server):
                 indicator=node.locator("b")
                 assert colors(indicator)==AMBER
                 snapshot("workflow-station-"+str(width))
-                assert page.evaluate("document.documentElement.scrollWidth")<=width+1
+                delivery_nav=page.get_by_role("navigation",name="交付工具")
+                nav_geometry=delivery_nav.evaluate("""el=>{
+                    const nav=el.getBoundingClientRect();
+                    return {viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,
+                      nav:{left:nav.left,right:nav.right},buttons:[...el.querySelectorAll('button')].map(button=>{
+                        const b=button.getBoundingClientRect();
+                        return {name:button.textContent.trim(),left:b.left,right:b.right};
+                      })};
+                }""")
+                assert nav_geometry["documentWidth"]<=width+1,nav_geometry
+                assert len(nav_geometry["buttons"])==4,nav_geometry
+                assert all(b["left"]>=max(0,nav_geometry["nav"]["left"])-1 and
+                    b["right"]<=min(width,nav_geometry["nav"]["right"])+1
+                    for b in nav_geometry["buttons"]),nav_geometry
+                # All labels remain inside the real viewport, not merely visible
+                # via page-level overflow/clipping. The next click uses the narrow nav.
+            delivery_nav=page.get_by_role("navigation",name="交付工具")
+            delivery_nav.get_by_role("button",name="任务看板",exact=True).click()
+            expect(page.get_by_role("heading",name="工作与任务看板",exact=True)).to_be_visible()
+            delivery_tab=delivery_nav.get_by_role("button",name="Workflow 执行中心",exact=True)
+            delivery_tab.focus()
+            delivery_tab.press("Enter")
+            expect(delivery_tab).to_have_attribute("aria-current","page")
+            expect(page.get_by_role("heading",name="执行中心",exact=True)).to_be_visible()
+            select(system_title)
+            assert page.evaluate("document.documentElement.scrollWidth")<=360+1
             page.set_viewport_size({"width":1440,"height":900})
             link.click()
             dialog=page.get_by_role("dialog")
