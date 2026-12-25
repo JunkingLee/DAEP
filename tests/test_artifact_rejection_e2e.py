@@ -78,7 +78,7 @@ def test_artifact_rejection_confirms_exact_version_and_preserves_audit(daep_serv
                 return drawer
 
             drawer = open_artifacts()
-            first_row = drawer.get_by_role("row").filter(has_text="first-result.json")
+            first_row = drawer.get_by_role("article", name="交付物版本 v1", exact=True)
             first_row.get_by_role("button", name="驳回", exact=True).click()
             form = drawer.get_by_role("form", name="确认驳回交付版本")
             expect(form.get_by_role("heading", name="确认驳回交付版本 v1")).to_be_visible()
@@ -111,14 +111,14 @@ def test_artifact_rejection_confirms_exact_version_and_preserves_audit(daep_serv
 
             page.reload(wait_until="domcontentloaded")
             drawer = open_artifacts()
-            first_row = drawer.get_by_role("row").filter(has_text="first-result.json")
-            expect(first_row.get_by_text("REJECTED", exact=True)).to_be_visible()
+            first_row = drawer.get_by_role("article", name="交付物版本 v1", exact=True)
+            expect(first_row.get_by_text("已驳回", exact=True)).to_be_visible()
             expect(first_row.get_by_text(reason, exact=False)).to_be_visible()
             expect(first_row.get_by_text("审核人：", exact=False)).to_contain_text(reviewer["name"])
             expect(first_row.get_by_text("审核时间：", exact=False)).not_to_contain_text("审核时间：—")
             expect(first_row.get_by_role("button", name="驳回", exact=True)).to_have_count(0)
-            expect(drawer.get_by_role("row").filter(has_text="second-result.json")
-                   .get_by_text("PENDING", exact=True)).to_be_visible()
+            expect(drawer.get_by_role("article", name="交付物版本 v2", exact=True)
+                   .get_by_text("待审核", exact=True)).to_be_visible()
             audits = call("GET", base + "/audit", admin)["items"]
             matches = [evt for evt in audits if evt["event_type"] == "artifact.version.reviewed"
                        and evt["payload"].get("artifact_version_id") == first_id]

@@ -34,6 +34,15 @@ interface AcceptanceReport {
   ready_for_acceptance: boolean;
 }
 
+function artifactReviewMeta(raw: string) {
+  switch (raw) {
+    case 'PENDING': return { label: '待审核', tone: 'warning' } as const;
+    case 'APPROVED': return { label: '已通过', tone: 'success' } as const;
+    case 'REJECTED': return { label: '已驳回', tone: 'error' } as const;
+    default: return { label: raw, tone: 'neutral' } as const;
+  }
+}
+
 const loading = ref(false);
 const reportError=ref(''), reportRetry=ref(0);
 const submitting = ref(false);
@@ -169,41 +178,39 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
         </div>
       </section>
 
-      <!-- Linked Tasks Table -->
+      <!-- Linked tasks and their delivery evidence -->
       <section class="space-y-2">
         <h3 class="text-[14px] font-semibold text-light-on-surface">关联任务与交付证据</h3>
         <div v-if="!report.tasks.length" class="text-[12px] text-light-on-surface-variant">暂无关联任务。</div>
-        <div v-else class="border border-light-outline-variant rounded-lg overflow-hidden">
-          <table class="w-full text-left border-collapse text-[13px]">
-            <thead>
-              <tr class="border-b border-light-outline-variant bg-light-surface-container-low text-[12px] text-light-on-surface-variant">
-                <th class="py-2 px-3 font-medium">任务</th>
-                <th class="py-2 px-3 font-medium">状态</th>
-                <th class="py-2 px-3 font-medium">交付物数</th>
-                <th class="py-2 px-3 font-medium">最新审核</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-light-outline-variant">
-              <tr v-for="t in report.tasks" :key="t.id">
-                <td class="py-2 px-3">
-                  <button
-                    type="button"
-                    class="font-medium text-light-primary hover:underline text-left"
-                    @click="appState.activeRequirementId = null; appState.activeTaskId = t.id"
-                  >
-                    {{ t.title }}
-                  </button>
-                  <button class="block text-xs text-light-primary underline" @click="openEvidence(t.id,report.requirement_id,$event)">查看交付依据</button>
-                </td>
-                <td class="py-2 px-3">
-                  <StatusTag :label="taskStatusMeta(t.status).label" :tone="taskStatusMeta(t.status).tone" />
-                </td>
-                <td class="py-2 px-3 font-mono tabular-nums">{{ t.artifact_count }}</td>
-                <td class="py-2 px-3 font-mono text-[12px]">{{ t.latest_artifact_review_status || '—' }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <ul v-else aria-label="关联任务与交付证据" class="linked-tasks min-w-0 space-y-2">
+          <li v-for="t in report.tasks" :key="t.id"
+            class="linked-task grid min-w-0 gap-3 rounded-lg border border-light-outline-variant p-3 text-[13px]">
+            <div class="min-w-0">
+              <button type="button" class="max-w-full text-left font-medium text-light-primary hover:underline [overflow-wrap:anywhere]"
+                @click="appState.activeRequirementId = null; appState.activeTaskId = t.id">{{ t.title }}</button>
+              <button type="button" class="mt-1 block text-xs text-light-primary underline"
+                @click="openEvidence(t.id,report.requirement_id,$event)">查看交付依据</button>
+            </div>
+            <dl class="flex min-w-0 flex-wrap items-start gap-x-5 gap-y-2">
+              <div>
+                <dt class="mb-1 text-xs text-light-on-surface-variant">状态</dt>
+                <dd><StatusTag :label="taskStatusMeta(t.status).label" :tone="taskStatusMeta(t.status).tone" /></dd>
+              </div>
+              <div>
+                <dt class="mb-1 text-xs text-light-on-surface-variant">交付物数</dt>
+                <dd class="font-mono tabular-nums">{{ t.artifact_count }}</dd>
+              </div>
+              <div class="min-w-0">
+                <dt class="mb-1 text-xs text-light-on-surface-variant">最新审核</dt>
+                <dd>
+                  <StatusTag v-if="t.latest_artifact_review_status" v-bind="artifactReviewMeta(t.latest_artifact_review_status)"
+                    :title="t.latest_artifact_review_status" class="max-w-full !whitespace-normal [overflow-wrap:anywhere]" />
+                  <span v-else>—</span>
+                </dd>
+              </div>
+            </dl>
+          </li>
+        </ul>
       </section>
 
       <!-- Decision Controls -->
@@ -245,3 +252,10 @@ async function submitDecision(decision: 'APPROVE' | 'REJECT') {
     </div>
   </ModalShell>
 </template>
+
+<style scoped>
+.linked-tasks { container-type: inline-size; }
+@container (min-width: 36rem) {
+  .linked-task { grid-template-columns: minmax(0, 1fr) minmax(0, 17rem); }
+}
+</style>

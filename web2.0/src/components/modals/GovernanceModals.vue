@@ -1732,27 +1732,23 @@ async function removeProjectMember(mid: string) {
       </section>
 
       <!-- Current Members List -->
-      <section class="border border-light-outline-variant rounded-lg overflow-hidden">
-        <table class="w-full text-left border-collapse text-[13px]">
-          <thead>
-            <tr class="border-b border-light-outline-variant bg-light-surface-container-low text-[12px] text-light-on-surface-variant">
-              <th class="py-2.5 px-4 font-medium">成员</th>
-              <th class="py-2.5 px-4 font-medium">项目角色</th>
-              <th class="py-2.5 px-4 font-medium">工作职能</th>
-              <th v-if="!isProjectClosed" class="py-2.5 px-4 font-medium text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-light-outline-variant">
-            <tr v-for="m in appState.projectMembers" :key="m.id">
-              <td class="py-2.5 px-4">
-                <span class="font-medium text-light-on-surface">{{ m.name }}</span>
-                <span class="text-[12px] font-mono text-light-on-surface-variant block">{{ m.username }}</span>
-              </td>
-              <td class="py-2.5 px-4">
-                <StatusTag :label="projectRoleLabel(m.project_role)" :tone="m.project_role === 'owner' ? 'secondary' : 'primary'" />
-              </td>
-              <td class="py-2.5 px-4">
+      <ul aria-label="当前项目成员" class="member-list min-w-0 space-y-2">
+        <li v-for="m in appState.projectMembers" :key="m.id"
+          class="member-card grid min-w-0 items-start gap-3 rounded-lg border border-light-outline-variant p-3 text-[13px]">
+          <div class="min-w-0 [overflow-wrap:anywhere]">
+            <span class="font-medium text-light-on-surface">{{ m.name }}</span>
+            <span class="block font-mono text-xs text-light-on-surface-variant">{{ m.username }}</span>
+          </div>
+          <dl class="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2">
+            <div>
+              <dt class="mb-1 text-xs text-light-on-surface-variant">项目角色</dt>
+              <dd><StatusTag :label="projectRoleLabel(m.project_role)" :tone="m.project_role === 'owner' ? 'secondary' : 'primary'" /></dd>
+            </div>
+            <div>
+              <dt class="mb-1 text-xs text-light-on-surface-variant">工作职能</dt>
+              <dd>
                 <select
+                  :aria-label="`工作职能：${m.name}`"
                   :disabled="isProjectClosed"
                   :value="m.work_function"
                   class="h-8 px-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-[12px] disabled:opacity-60"
@@ -1764,24 +1760,24 @@ async function removeProjectMember(mid: string) {
                   <option value="architect">{{ workFunctionLabel('architect') }}</option>
                   <option value="other">{{ workFunctionLabel('other') }}</option>
                 </select>
-              </td>
-              <td v-if="!isProjectClosed" class="py-2.5 px-4 text-right space-x-2">
+              </dd>
+            </div>
+          </dl>
+          <div v-if="!isProjectClosed" class="member-actions flex flex-wrap items-center gap-3 empty:hidden">
                 <button v-if="isManager && m.id !== appState.me?.id && ['member', 'reviewer'].includes(m.project_role)"
-                  type="button" class="text-[12px] text-light-primary hover:underline"
+                  type="button" class="whitespace-nowrap text-[12px] text-light-primary hover:underline"
                   :disabled="busy" @click="openDirectRole(m)">修改角色</button>
                 <button
                   v-if="m.project_role !== 'owner' && (m.project_role !== 'manager' || isAdmin || currentProjectRole === 'owner')"
                   type="button"
-                  class="text-[12px] text-light-error hover:underline"
+                  class="whitespace-nowrap text-[12px] text-light-error hover:underline"
                   @click="removeProjectMember(m.id)"
                 >
                   移出项目
                 </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
+          </div>
+        </li>
+      </ul>
 
       <form v-if="directRole && !isProjectClosed" aria-label="直接修改成员角色" class="p-4 rounded-lg border border-light-outline-variant space-y-2"
         @submit.prevent="submitDirectRole">
@@ -1868,4 +1864,9 @@ async function removeProjectMember(mid: string) {
 .wf-inspector-foot button{flex-shrink:0}
 .wf-editor-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;border-top:1px solid var(--color-light-outline-variant,#ced8e6);padding-top:8px;flex-shrink:0}.wf-flow-row{display:flex;justify-content:space-between;gap:8px;border:1px solid var(--color-light-outline-variant,#ced8e6);padding:7px;border-radius:6px;font-size:12px}.wf-flow-row button{color:var(--color-light-error,#b42318);flex-shrink:0}
 @media(max-width:900px){.wf-designer{height:auto}.wf-workspace{grid-template-columns:minmax(0,1fr);overflow:visible}.wf-fields{max-height:none}.wf-editor-foot{justify-content:flex-start}}
+.member-list { container-type: inline-size; }
+@container (min-width: 38rem) {
+  .member-card { grid-template-columns: minmax(0, 1fr) minmax(0, 14rem) 7.5rem; }
+  .member-actions { justify-content: flex-end; }
+}
 </style>

@@ -750,6 +750,24 @@ function handoffMatches(version:Record<string,unknown>) {
    (workflowContext.value.kind==='legacy' || (workflowContext.value.kind==='published' && !!workflowContext.value.run_id && workflowContext.value.run_id===h.run)) &&
    (!artifactTechnical(version) || (artifactTechnical(version)?.artifact_version_id===h.vid && artifactTechnical(version)?.run_id===h.run)));
 }
+// Keep API/audit codes unchanged; display a reason rather than a code in the task drawer.
+const technicalBlockerText: Record<string, string> = {
+  TASK_SCOPE_REQUIRED: '尚未分配任务验收范围',
+  BASELINE_CHANGED: '验收基线已变更，请重新确认任务范围',
+  TECHNICAL_WORK_PACKAGE_SCOPE_UNSUPPORTED: '当前工作包范围暂不支持技术审核',
+  TECHNICAL_RUN_MISSING: '当前任务未关联工作流运行',
+  TECHNICAL_EVIDENCE_MISSING: '缺少适用验收项的技术证据',
+  TECHNICAL_EVIDENCE_STALE: '证据与当前制品、运行或验收范围不一致',
+  TECHNICAL_CHECK_FAILED: '存在未通过的技术检查项',
+};
+const artifactReviewLabels: Record<string, string> = { PENDING: '待审核', APPROVED: '已通过', REJECTED: '已驳回' };
+function knownDisplayCode(labels: Record<string, string>, code: string): string {
+  return Object.prototype.hasOwnProperty.call(labels, code) ? labels[code] : code;
+}
+function artifactReferenceName(uri: unknown): string {
+  const path = String(uri || '').split(/[?#]/, 1)[0];
+  return path.split('/').filter(Boolean).pop() || '';
+}
 const shownArtifacts=computed(()=>artifactVersions.value.filter(handoffMatches));
 function isPendingArtifactReview(version: Record<string, unknown>): boolean {
   return !isProjectClosed.value && handoffMatches(version) && (!handoffVersion.value || (unverifiedPin.value?.pin!==handoffVersion.value && artifactVersions.value[0]?.id===handoffVersion.value.vid)) && version.review_status === 'PENDING' && canReviewArtifact(version);
@@ -1808,78 +1826,65 @@ function toggleDep(depId: string) {
           <p v-if="handoffVersion" role="status" class="p-2 text-sm">原事项：制品 v{{handoffVersion.number}} · {{handoffVersion.vid}} · {{handoffVersion.run?'Run '+handoffVersion.run:'未记录 Run 关联'}}。仅展示该版本。</p>
           <p v-if="handoffVersion && unverifiedPin?.pin===handoffVersion" role="alert" class="p-2 text-sm">{{unverifiedPin.message}}</p>
           <div v-if="!shownArtifacts.length" class="p-6 text-[13px] text-light-on-surface-variant">{{handoffVersion?'未能核实此事项对应的制品版本，无可用审核操作。':'暂无交付物版本记录。'}}</div>
-          <div v-else class="overflow-x-auto"><table class="block sm:table w-full text-left border-collapse text-[13px]">
-            <thead class="hidden sm:table-header-group">
-              <tr class="border-b border-light-outline-variant bg-light-surface-container-low text-[12px] text-light-on-surface-variant">
-                <th class="block sm:table-cell py-2.5 px-4 font-medium">版本</th>
-                <th class="block sm:table-cell py-2.5 px-4 font-medium">类型 / URI</th>
-                <th class="block sm:table-cell py-2.5 px-4 font-medium">Commit</th>
-                <th class="block sm:table-cell py-2.5 px-4 font-medium">提交来源</th>
-                <th class="block sm:table-cell py-2.5 px-4 font-medium">审核状态</th>
-                <th v-if="artifactVersions.some(item => isPendingArtifactReview(item) || canOpenManualRework(item))" class="block sm:table-cell py-2.5 px-4 font-medium text-right">核准</th>
-              </tr>
-            </thead>
-            <tbody class="block sm:table-row-group divide-y divide-light-outline-variant">
-              <tr class="block sm:table-row" v-for="av in shownArtifacts" :key="String(av.id)">
-                <td class="block sm:table-cell py-2.5 px-4 font-mono font-semibold">v{{ av.version_number }}</td>
-                <td class="block sm:table-cell py-2.5 px-4">
-                  <span class="font-mono text-[12px] text-light-primary">{{ av.artifact_type }}</span>
-                  <p class="text-[12px] text-light-on-surface-variant font-mono truncate max-w-xs">{{ av.uri }}</p>
-                </td>
-                <td class="block sm:table-cell py-2.5 px-4 font-mono text-[12px]">{{ av.commit_sha ? String(av.commit_sha).slice(0, 8) : '—' }}</td>
-                <td class="block sm:table-cell py-2.5 px-4 text-[12px]">
-                  <span class="font-medium">{{ av.actor_name || av.actor_type }}</span>
-                  <span class="text-light-on-surface-variant ml-1">({{ av.actor_type === 'AGENT' ? 'Agent' : '人工' }})</span>
-                </td>
-                <td class="block sm:table-cell py-2.5 px-4">
-                  <StatusTag
-                    :label="String(av.review_status)"
-                    :tone="av.review_status === 'APPROVED' ? 'success' : av.review_status === 'REJECTED' ? 'error' : 'warning'"
-                  />
-                  <button v-if="artifactTechnical(av)" type="button" class="block mt-1 underline" @click="revealTechnicalVersion(String(av.id))">
-                    查看技术证据 · {{ technicalEvidenceSummary(av) }}
-                  </button>
-                  <p v-if="technicalBlockers(av).length" data-testid="artifact-technical-blockers" role="status" class="text-warning text-[12px]">
-                    技术审核受阻：{{ technicalBlockers(av).join('、') }}
-                  </p>
-                  <p v-if="av.review_comment" class="mt-1 whitespace-pre-wrap break-words text-[12px]">
-                    {{ av.review_status === 'REJECTED' ? '驳回原因：' : '审核意见：' }}{{ av.review_comment }}
-                  </p>
-                  <p v-if="av.reviewer_name || av.reviewed_by_member_id || av.reviewed_at" class="mt-1 text-[12px] text-light-on-surface-variant">
-                    审核人：{{ av.reviewer_name || av.reviewed_by_member_id || '—' }} · 审核时间：{{ av.reviewed_at ? formatTime(String(av.reviewed_at)) : '—' }}
-                  </p>
-                </td>
-                <td v-if="artifactVersions.some(item => isPendingArtifactReview(item) || canOpenManualRework(item))" class="block sm:table-cell py-2.5 px-4 text-right space-x-1.5">
-                  <template v-if="isPendingArtifactReview(av)">
-                  <button
-                    type="button"
-                    class="h-7 px-2 rounded border border-light-outline-variant text-[11px] font-medium"
+          <div v-else aria-label="交付版本列表" class="min-w-0 divide-y divide-light-outline-variant">
+            <article v-for="av in shownArtifacts" :key="String(av.id)" :aria-label="'交付物版本 v' + av.version_number"
+              class="min-w-0 px-3 py-3 sm:px-4 space-y-2 text-[13px] [overflow-wrap:anywhere]">
+              <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <div class="min-w-0 flex flex-wrap items-baseline gap-x-2">
+                  <h4 class="font-mono font-semibold whitespace-nowrap">v{{ av.version_number }}</h4>
+                  <span class="min-w-0 font-mono text-[12px] text-light-on-surface-variant">{{ av.artifact_type }}</span>
+                </div>
+                <StatusTag
+                  :label="knownDisplayCode(artifactReviewLabels, String(av.review_status))"
+                  :title="String(av.review_status)"
+                  :tone="av.review_status === 'APPROVED' ? 'success' : av.review_status === 'REJECTED' ? 'error' : av.review_status === 'PENDING' ? 'warning' : 'neutral'"
+                />
+              </div>
+              <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[12px]">
+                <p class="min-w-0 text-light-on-surface-variant">提交来源：{{ av.actor_name || av.actor_type }} ({{ av.actor_type === 'AGENT' ? 'Agent' : '人工' }})</p>
+                <button v-if="artifactTechnical(av)" type="button" class="max-w-full text-left text-light-primary underline" @click="revealTechnicalVersion(String(av.id))">
+                  查看技术证据 · {{ technicalEvidenceSummary(av) }}
+                </button>
+              </div>
+              <p v-if="technicalBlockers(av).length" data-testid="artifact-technical-blockers" role="status" :title="technicalBlockers(av).join('、')" class="text-warning text-[12px]">
+                技术审核受阻：{{ technicalBlockers(av).map(code => knownDisplayCode(technicalBlockerText, code)).join('、') }}
+              </p>
+              <p v-if="av.review_comment" class="whitespace-pre-wrap text-[12px]">
+                {{ av.review_status === 'REJECTED' ? '驳回原因：' : '审核意见：' }}{{ av.review_comment }}
+              </p>
+              <p v-if="av.reviewer_name || av.reviewed_by_member_id || av.reviewed_at" class="text-[12px] text-light-on-surface-variant">
+                审核人：{{ av.reviewer_name || av.reviewed_by_member_id || '—' }} · 审核时间：{{ av.reviewed_at ? formatTime(String(av.reviewed_at)) : '—' }}
+              </p>
+              <details class="min-w-0 text-[12px]">
+                <summary class="cursor-pointer text-light-primary">交付地址与提交信息
+                  <span aria-hidden="true" class="ml-1 inline-block max-w-[45%] truncate align-bottom font-mono text-light-on-surface-variant">{{ artifactReferenceName(av.uri) }}</span>
+                </summary>
+                <dl class="mt-2 space-y-1 rounded bg-light-surface-container-low p-2">
+                  <div><dt class="text-light-on-surface-variant">交付地址（URI）</dt><dd class="font-mono select-text">{{ av.uri || '—' }}</dd></div>
+                  <div><dt class="text-light-on-surface-variant">Commit</dt><dd class="font-mono select-text">{{ av.commit_sha || '—' }}</dd></div>
+                </dl>
+              </details>
+              <div v-if="isPendingArtifactReview(av) || canOpenManualRework(av)" class="flex flex-wrap items-center gap-2">
+                <template v-if="isPendingArtifactReview(av)">
+                  <button type="button"
+                    class="min-h-8 shrink-0 whitespace-nowrap rounded border border-light-outline-variant px-3 text-[12px] font-medium disabled:opacity-50"
                     :disabled="busy || !!artifactRejection || technicallyBlocked(av)"
                     @click="technicalScope?.state === 'SCOPED'
                       ? revealTechnicalVersion(String(av.id), true)
-                      : reviewArtifactVersion(String(av.id), 'APPROVE')"
-                  >
+                      : reviewArtifactVersion(String(av.id), 'APPROVE')">
                     {{ technicalScope?.state === 'SCOPED' ? '审核技术证据' : '通过' }}
                   </button>
-
-                  <button
-                    type="button"
-                    class="h-7 px-2 rounded border border-light-outline-variant text-[11px] font-medium"
-                    :disabled="busy || !!artifactRejection"
-                    @click="prepareArtifactRejection(av)"
-                  >
-                    驳回
-                  </button>
-                  </template>
-                  <button v-if="canOpenManualRework(av)" type="button" :disabled="busy || !!manualReworkDraft"
-                    class="h-7 px-2 rounded border border-light-outline-variant text-[11px]" @click="prepareManualRework(av)">
-                    登记人工返工
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table></div>
-          <section v-if="selectedTechnicalVersion" ref="technicalDetailsPanel" aria-label="制品技术证据详情" class="p-3 sm:p-5 border-t border-light-outline-variant space-y-3">
+                  <button type="button"
+                    class="min-h-8 shrink-0 whitespace-nowrap rounded border border-light-outline-variant px-3 text-[12px] font-medium disabled:opacity-50"
+                    :disabled="busy || !!artifactRejection" @click="prepareArtifactRejection(av)">驳回</button>
+                </template>
+                <button v-if="canOpenManualRework(av)" type="button" :disabled="busy || !!manualReworkDraft"
+                  class="min-h-8 shrink-0 whitespace-nowrap rounded border border-light-outline-variant px-3 text-[12px] disabled:opacity-50"
+                  @click="prepareManualRework(av)">登记人工返工</button>
+              </div>
+            </article>
+          </div>
+          <section v-if="selectedTechnicalVersion" ref="technicalDetailsPanel" aria-label="制品技术证据详情" class="min-w-0 [overflow-wrap:anywhere] p-3 sm:p-5 border-t border-light-outline-variant space-y-3">
             <div class="flex items-center justify-between gap-3"><h3 class="font-semibold">v{{ selectedTechnicalVersion.version_number }} 技术证据</h3>
               <button type="button" class="underline shrink-0" @click="openTechnicalVersion = ''">收起技术证据</button></div>
                   <div v-if="artifactTechnical(selectedTechnicalVersion)" data-testid="artifact-technical-evidence" class="space-y-3 break-words text-[13px]">

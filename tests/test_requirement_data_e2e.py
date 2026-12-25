@@ -21,6 +21,43 @@ sync_playwright = playwright_api.sync_playwright
 from test_agent_management_e2e import daep_server, ADMIN_PASSWORD, ADMIN_USERNAME
 
 
+def _assert_modal_item_fits(page, item, full_value, *, one_line_actions):
+    """Measure the rendered content, not just Playwright's 'visible' flag on a clipped element."""
+    original = page.viewport_size
+    for width in (1440, 910, 390):
+        page.set_viewport_size({"width": width, "height": 900})
+        item.scroll_into_view_if_needed()
+        expect(item.get_by_text(full_value, exact=True).first).to_be_visible()
+        faults = item.evaluate("""(item, actions) => {
+            const box = item.getBoundingClientRect();
+            const parent = item.closest('ul').getBoundingClientRect();
+            const dialog = item.closest('[role="dialog"]').getBoundingClientRect();
+            const left = Math.max(box.left, parent.left, dialog.left, 0) - 1;
+            const right = Math.min(box.right, parent.right, dialog.right, innerWidth) + 1;
+            const faults = [];
+            const check = (name, rect) => {
+                if (rect.width && (rect.left < left || rect.right > right)) faults.push(name);
+            };
+            for (const el of item.querySelectorAll('button,select,dt,dd,span')) {
+                check(el.tagName, el.getBoundingClientRect());
+                if (el.tagName === 'SELECT') continue; // native popup options have no layout
+                for (const node of el.childNodes) {
+                    if (node.nodeType !== Node.TEXT_NODE || !node.textContent.trim()) continue;
+                    const range = new Range();
+                    range.selectNodeContents(node);
+                    const rects = [...range.getClientRects()].filter(r => r.width);
+                    rects.forEach(r => check(node.textContent.trim(), r));
+                    if (actions.includes(node.textContent.trim()) && rects.length !== 1)
+                        faults.push('wrapped action: ' + node.textContent.trim());
+                }
+            }
+            return faults;
+        }""", one_line_actions)
+        assert not faults, (width, faults)
+    if original:
+        page.set_viewport_size(original)
+
+
 def test_requirement_acceptance_criteria_survives_api_to_browser_rendering(daep_server):
     criteria = [
         "用户可以创建需求并保存业务目标",
@@ -173,13 +210,15 @@ def test_requirement_acceptance_requires_explicit_checks_by_project_reviewer(dae
             author = add_member("member")
             reviewer = add_member("reviewer")
 
+            long_task_title = "ArtifactDigest" + "A" * 72
+
             def add_ready_requirement(title):
                 requirement = call("/api/v1/requirements", "POST", {
                     "project_id": pid, "title": title, "acceptance_criteria": criteria,
                 }, admin_token)
                 rid = requirement["id"]
                 task = call("/api/v1/tasks", "POST", {
-                    "requirement_id": rid, "title": f"Deliver {title}",
+                    "requirement_id": rid, "title": long_task_title,
                     "assignee_member_ids": [author["id"]],
                 }, admin_token)
                 tid = task["id"]
@@ -242,6 +281,15 @@ def test_requirement_acceptance_requires_explicit_checks_by_project_reviewer(dae
             member_page = browser.new_page()
             open_requirement_list(member_page, author["username"])
             modal = open_report(member_page, first_title)
+            linked = modal.get_by_role("list", name="关联任务与交付证据").get_by_role("listitem")
+            expect(linked.get_by_role("button", name=long_task_title)).to_be_visible()
+            for value in ("状态", "交付物数", "最新审核"):
+                expect(linked.get_by_text(value, exact=True)).to_be_visible()
+            review_tag = linked.get_by_role("status").filter(has_text="已通过")
+            expect(review_tag).to_have_text("已通过")
+            expect(review_tag).to_have_attribute("title", "APPROVED")
+            expect(linked.get_by_role("button", name="查看交付依据")).to_be_visible()
+            _assert_modal_item_fits(member_page, linked, long_task_title, one_line_actions=["查看交付依据"])
             expect(modal.get_by_role("checkbox", name=criteria[0])).to_be_disabled()
             expect(modal.get_by_role("button", name="驳回验收")).to_have_count(0)
             member_page.close()
@@ -764,7 +812,7 @@ def test_manager_direct_role_grant_and_member_self_request_are_separate(daep_ser
             return row["id"], username
 
         manager_id, manager_user = seed("role-manager", "manager")
-        qa_id, qa_user = seed("role-qa-direct", "member")
+        qa_id, qa_user = seed("m" + "a" * 80, "member")
         own_id, own_user = seed("role-qa-self", "member")
         new_peer_name = f"role-new-peer-{suffix}"
         new_peer = post("/members", admin, {"name": new_peer_name, "username": new_peer_name, "password": password})
@@ -797,8 +845,11 @@ def test_manager_direct_role_grant_and_member_self_request_are_separate(daep_ser
                 manager_page = project_page(manager_user)
                 manager_page.get_by_role("button", name="管理成员", exact=True).click()
                 dialog = manager_page.get_by_role("dialog")
-                qa_row = dialog.get_by_role("row").filter(has_text=qa_user)
-                mgr_row = dialog.get_by_role("row").filter(has_text=manager_user)
+                qa_row = dialog.get_by_role("list", name="当前项目成员").get_by_role("listitem").filter(has_text=qa_user)
+                mgr_row = dialog.get_by_role("list", name="当前项目成员").get_by_role("listitem").filter(has_text=manager_user)
+                expect(qa_row.get_by_role("button", name="移出项目", exact=True)).to_be_visible()
+                expect(qa_row.get_by_role("combobox")).to_have_value("tester")
+                _assert_modal_item_fits(manager_page, qa_row, qa_user, one_line_actions=["修改角色", "移出项目"])
                 expect(mgr_row.get_by_role("button", name="修改角色", exact=True)).to_have_count(0)
                 qa_row.get_by_role("button", name="修改角色", exact=True).click()
                 direct = dialog.get_by_role("form", name="直接修改成员角色")

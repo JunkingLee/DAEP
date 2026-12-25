@@ -64,8 +64,16 @@ def test_task_scope_and_technical_artifact_review_without_requirement_signoff(da
             assert scope_save.value.ok, scope_save.value.text()
             expect(panel).to_contain_text("已分配")
             scope = call("GET", task_url, admin)["technical_acceptance"]
+            # Multiple versions share a type; the exact row and its full provenance must remain distinguishable.
+            for i in range(1, 8):
+                call("POST", task_url + "/artifacts", dev["token"], {
+                    "artifact_type": "test_report", "uri": f"https://example.invalid/history-{i}.json",
+                    "metadata": {"test_summary": {"total": 1, "passed": 1, "failed": 0}},
+                })
+            uri = "https://example.invalid/" + "a" * 192 + "/report-v8.json"
+            commit = "abcde" * 8
             artifact = call("POST", task_url + "/artifacts", dev["token"], {
-                "artifact_type": "test_report", "uri": "https://example.invalid/technical",
+                "artifact_type": "test_report", "uri": uri, "commit_sha": commit,
                 "metadata": {"test_summary": {"total": 1, "passed": 1, "failed": 0}},
                 "technical_acceptance": {"scope_sha256": scope["scope_sha256"], "run_id": scope["run_id"], "checks": [
                     {"criterion_id": f"AC-{i:02d}", "outcome": "PASS", "note": "首帧与时间戳已核对",
@@ -82,11 +90,62 @@ def test_task_scope_and_technical_artifact_review_without_requirement_signoff(da
             expect(event).to_have_text("设置任务技术验收范围")
             expect(event).to_have_attribute("title", "task.technical_acceptance.scoped")
             drawer.get_by_role("button", name="交付物与质量", exact=False).click()
-            page.set_viewport_size({"width": 390, "height": 844})
+            card = drawer.get_by_role("article", name="交付物版本 v8", exact=True)
+            expect(drawer.get_by_label("交付版本列表").get_by_role("article")).to_have_count(8)
+            expect(card.get_by_text("待审核", exact=True)).to_be_visible()
+            expect(card.get_by_text("report-v8.json", exact=True)).to_be_visible()
+            old_card = drawer.get_by_role("article", name="交付物版本 v7", exact=True)
+            expect(old_card.get_by_test_id("artifact-technical-blockers")).to_contain_text("缺少适用验收项的技术证据")
+            expect(old_card.get_by_test_id("artifact-technical-blockers")).to_have_attribute("title", "TECHNICAL_EVIDENCE_MISSING")
+            expect(old_card.get_by_role("button", name="审核技术证据", exact=True)).to_be_disabled()
+            review_entry = card.get_by_role("button", name="审核技术证据", exact=True)
+            for width, height in [(1440, 900), (910, 900), (390, 844)]:
+                page.set_viewport_size({"width": width, "height": height})
+                card.locator("summary").focus()
+                card.locator("summary").press("Enter")
+                expect(card.locator("dd").nth(0)).to_have_text(uri)
+                expect(card.locator("dd").nth(1)).to_have_text(commit)
+                expect(card.locator("dd").first).to_be_visible()
+                # Bounding boxes alone miss text cropped inside a cell; check full
+                # text ranges against the drawer, and action labels for line breaks.
+                geometry_errors = card.evaluate("""el => {
+                    const bounds = el.parentElement.getBoundingClientRect();
+                    const errors = [];
+                    if (el.scrollWidth > el.clientWidth + 1) errors.push("card overflow");
+                    for (const item of el.querySelectorAll('dd, button, h4')) {
+                        const range = document.createRange(); range.selectNodeContents(item);
+                        const rects = Array.from(range.getClientRects()).filter(r => r.width > 0);
+                        if (!rects.length || item.scrollWidth > item.clientWidth + 1 ||
+                            rects.some(r => r.left < Math.max(0, bounds.left) - 1 ||
+                                            r.right > Math.min(innerWidth, bounds.right) + 1) ||
+                            (item.matches('button, h4') && rects.length !== 1))
+                            errors.push(item.textContent.trim());
+                    }
+                    return errors;
+                }""")
+                assert not geometry_errors, (width, geometry_errors)
+                card.locator("summary").press("Enter")
+            plain = browser.new_page(viewport={"width": 910, "height": 900})
+            try:
+                plain.add_init_script("localStorage.setItem('daep.web.access_token', " + json.dumps(dev["token"]) + ")")
+                plain.goto(daep_server, wait_until="domcontentloaded")
+                plain.get_by_label("切换当前项目").select_option(pid)
+                plain.get_by_role("button", name="项目", exact=True).click()
+                plain.get_by_role("button", name="工作与看板").click()
+                plain.get_by_role("heading", name=title, exact=True).click()
+                plain_drawer = plain.get_by_role("dialog", name=title)
+                plain_drawer.get_by_role("button", name="交付物与质量", exact=False).click()
+                plain_card = plain_drawer.get_by_role("article", name="交付物版本 v8", exact=True)
+                expect(plain_card.get_by_text("待审核", exact=True)).to_be_visible()
+                expect(plain_card.get_by_role("button", name="审核技术证据", exact=True)).to_have_count(0)
+                expect(plain_card.get_by_role("button", name="驳回", exact=True)).to_have_count(0)
+                plain_card.get_by_role("button", name="查看技术证据 · 16/16 PASS").click()
+                expect(plain_drawer.get_by_label("制品技术证据详情")).to_contain_text(artifact)
+            finally:
+                plain.close()
             page.context.grant_permissions(["clipboard-read", "clipboard-write"])
             expect(drawer.get_by_role("button", name="查看技术证据 · 16/16 PASS")).to_be_visible()
             expect(drawer.get_by_test_id("artifact-technical-evidence")).to_have_count(0)
-            review_entry = drawer.get_by_role("button", name="审核技术证据", exact=True)
             review_entry.click()
             evidence_panel = drawer.get_by_test_id("artifact-technical-evidence")
             expect(evidence_panel).to_contain_text("首帧与时间戳已核对")
@@ -111,6 +170,8 @@ def test_task_scope_and_technical_artifact_review_without_requirement_signoff(da
                                       and r.request.method == "POST") as review:
                 confirm.click()
             assert review.value.ok, review.value.text()
+            expect(card.get_by_text("已通过", exact=True)).to_be_visible()
+            expect(review_entry).to_have_count(0)
             assert len(reviews) == 1
             assert reviews[0].post_data_json["technical_acceptance"]["confirmed_criterion_ids"] == [f"AC-{i:02d}" for i in range(1, 17)]
             report = call("GET", f"/requirements/{requirement['id']}/acceptance-report", admin)
