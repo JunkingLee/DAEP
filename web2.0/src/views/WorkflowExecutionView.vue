@@ -4,6 +4,7 @@ import type { ManualArtifactRework } from '../types';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { ApiError, formatTime, taskStatusMeta } from '../api';
 import { api, appState, isManager, isReviewer, refreshCurrentProject, showToast } from '../store/appStore';
+import StatusTag from '../components/StatusTag.vue';
 
 interface RunItem {
   id:string; task_id:string; task_title:string; requirement_id:string; requirement_title:string;
@@ -500,6 +501,53 @@ const executionDiagnosis=(execution:AgentExecution)=>{
   if(execution.status==='PLANNED'&&!execution.worker_id)return '执行仍处于计划/排队阶段；尚无证据表明 Worker 已领取。';
   return '请结合 Worker 租约、执行事件和交付物审核记录判断当前状态。';
 };
+// Display the authoritative stage ledger without interpreting an incomplete
+// execution as a failed or approved Task. No effect on acceptance or progression.
+type StageAcceptanceDisplay = {
+  accepted?: boolean;
+  status?: string | null;
+  worker_outcome?: string | null;
+  artifact_counts?: { total?: number; approved?: number; pending?: number; rejected?: number; unknown?: number };
+};
+function stageAcceptanceMeta(item: StageAcceptanceDisplay): {
+  label: string; tone: 'success' | 'error' | 'warning' | 'neutral';
+} {
+  const counts = item.artifact_counts;
+  if (item.accepted === true) {
+    const consistent = item.worker_outcome === 'SUCCEEDED' && item.status === 'PLANNED'
+      && (counts?.total ?? 0) > 0 && counts?.approved === counts?.total
+      && counts?.pending === 0 && counts?.rejected === 0 && counts?.unknown === 0;
+    return consistent ? { label: '验收通过', tone: 'success' } : { label: '验收状态待核实', tone: 'neutral' };
+  }
+  if ((counts?.rejected ?? 0) > 0) return { label: '交付物已驳回', tone: 'error' };
+  if (item.worker_outcome === 'FAILED' || item.status === 'FAILED') return { label: '执行失败', tone: 'error' };
+  if (item.status === 'CANCELLED') return { label: '已取消', tone: 'neutral' };
+  if ((counts?.unknown ?? 0) > 0) return { label: '审核状态未知', tone: 'neutral' };
+  if ((counts?.pending ?? 0) > 0) return { label: '待人工验收', tone: 'warning' };
+  if (item.worker_outcome === 'SUCCEEDED' && counts?.total === 0) return { label: '待提交交付物', tone: 'warning' };
+  if (item.worker_outcome === 'SUCCEEDED') return { label: '尚未通过（待核对）', tone: 'neutral' };
+  if (item.status === 'PLANNED') return { label: '待执行/回报', tone: 'warning' };
+  if (item.status === 'DRY_RUN') return { label: '演练（非正式验收）', tone: 'neutral' };
+  return { label: '尚未通过（待核对）', tone: 'neutral' };
+}
+const executionDisplayMeta=(execution:AgentExecution): {
+  label: string; tone: 'error' | 'warning' | 'neutral';
+}=>{
+  if(execution.worker_outcome==='FAILED'||execution.status==='FAILED')return {label:'执行失败',tone:'error'};
+  if(execution.status==='CANCELLED')return {label:'已取消',tone:'neutral'};
+  if(execution.worker_outcome==='SUCCEEDED')return {label:'Worker 已完成（待验收）',tone:'warning'};
+  if(execution.status==='PLANNED')return {label:'待执行（计划）',tone:'warning'};
+  if(execution.status==='DRY_RUN')return {label:'Dry Run（演练）',tone:'neutral'};
+  return {label:execution.status||'未知',tone:'neutral'};
+};
+function blockerDisplayClass(reason:string,execution?:StageAcceptanceDisplay):string {
+  if(reason==='ARTIFACTS_REJECTED'||reason==='AGENT_RETRY_BUDGET_EXHAUSTED'||
+    (reason==='WORKER_NOT_SUCCEEDED'&&(execution?.worker_outcome==='FAILED'||execution?.status==='FAILED')))return 'text-light-on-error-container';
+  if(reason==='ARTIFACT_REVIEW_STATUS_UNKNOWN')return 'text-light-on-surface-variant';
+  if(['WORKER_NOT_SUCCEEDED','NO_ARTIFACTS','ARTIFACTS_PENDING_REVIEW','NO_ACTIVE_AGENT_EXECUTION',
+      'RETRY_DELAY_NOT_ELAPSED'].includes(reason))return 'text-on-warning-container';
+  return 'text-light-on-surface-variant';
+}
 const workerLeaseLabel=(execution:AgentExecution)=>{
   if(execution.status==='CANCELLED')return '已由成员取消 · Worker 租约已撤销';
   if(execution.worker_outcome==='SUCCEEDED')return 'Worker 已回报成功 · 待业务验收';
@@ -2429,9 +2477,9 @@ async function refreshWorkspace() {
                       </button>
                     </div>
                     <div class="mt-2 flex flex-wrap gap-1 text-[9px]">
-                      <span v-if="item.review.approved" class="rounded bg-light-tertiary-container px-1.5 py-1">通过 {{item.review.approved}}</span>
-                      <span v-if="item.review.rejected" class="rounded bg-light-error-container px-1.5 py-1 text-light-error">驳回 {{item.review.rejected}}</span>
-                      <span v-if="item.review.pending" class="rounded bg-light-surface-container px-1.5 py-1">待审 {{item.review.pending}}</span>
+                      <span v-if="item.review.approved" class="rounded bg-success-container text-on-success-container px-1.5 py-1">通过 {{item.review.approved}}</span>
+                      <span v-if="item.review.rejected" class="rounded bg-light-error-container px-1.5 py-1 text-light-on-error-container">驳回 {{item.review.rejected}}</span>
+                      <span v-if="item.review.pending" class="rounded bg-warning-container text-on-warning-container px-1.5 py-1">待审 {{item.review.pending}}</span>
                     </div>
                   </div>
                   <div v-if="index<selectedExecutionStageFlow.length-1" class="flex items-center px-1 text-light-primary text-lg">→</div>
@@ -2490,7 +2538,7 @@ async function refreshWorkspace() {
               <article v-for="execution in visibleSelectedExecutions" :key="execution.id" :id="'workflow-execution-'+execution.id" class="rounded-lg border border-light-outline-variant p-3" :class="highlightedExecutionId===execution.id?'border-light-primary ring-2 ring-light-primary/30':''">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <p class="text-sm font-medium">{{stageName(execution.stage_key)}} · {{execution.profile_key}}</p>
-                  <span class="text-[11px] px-2 py-1 rounded-full" :class="execution.status==='FAILED'?'bg-light-error-container text-light-error':execution.status==='PLANNED'?'bg-light-secondary-container text-light-on-secondary-container':'bg-light-surface-container text-light-on-surface-variant'">{{execution.worker_outcome==='SUCCEEDED'?'Worker 已完成（待验收）':execution.status==='PLANNED'?'待执行（计划）':execution.status==='DRY_RUN'?'Dry Run（演练）':execution.status==='FAILED'?'执行失败':'已取消'}}</span>
+                  <StatusTag :label="executionDisplayMeta(execution).label" :tone="executionDisplayMeta(execution).tone" />
                 </div>
                 <p class="text-[11px] text-light-on-surface-variant mt-2">Execution {{execution.id}} · 创建 {{formatTime(execution.created_at)}} · 更新 {{formatTime(execution.updated_at)}}</p>
                 <p class="text-[11px] text-light-on-surface-variant mt-1">{{workerLeaseLabel(execution)}}<span v-if="execution.worker_id"> · {{execution.worker_id}}</span><span v-if="execution.attempt_count!==undefined"> · 尝试 {{execution.attempt_count}} / {{execution.max_retries||0}} 次重试额度</span><span v-if="execution.heartbeat_at"> · 心跳 {{formatTime(execution.heartbeat_at)}}</span></p>
@@ -2634,8 +2682,8 @@ async function refreshWorkspace() {
                       <a :href="String(artifact.uri)" target="_blank" rel="noopener noreferrer" class="block mt-1 text-xs text-light-primary underline break-all">{{artifact.uri}}</a>
                       <p v-if="artifact.commit_sha" class="mt-1 text-[11px] text-light-on-surface-variant font-mono">Commit {{artifact.commit_sha}}</p>
                       <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
-                        <span class="text-[11px]" :class="artifact.review_status==='APPROVED'?'text-light-tertiary':artifact.review_status==='REJECTED'?'text-light-error':'text-light-on-surface-variant'">
-                          {{artifact.review_status==='APPROVED'?'人工验收通过':artifact.review_status==='REJECTED'?'人工已驳回':'等待人工验收'}}
+                        <span class="text-[11px]" :class="artifact.review_status==='APPROVED'?'text-on-success-container':artifact.review_status==='REJECTED'?'text-light-on-error-container':artifact.review_status==='PENDING'?'text-on-warning-container':'text-light-on-surface-variant'">
+                          {{artifact.review_status==='APPROVED'?'人工验收通过':artifact.review_status==='REJECTED'?'人工已驳回':artifact.review_status==='PENDING'?'等待人工验收':'审核状态未知'}}
                           <span v-if="artifact.reviewed_at"> · {{formatTime(String(artifact.reviewed_at))}}</span>
                         </span>
                         <div v-if="artifact.review_status==='PENDING'&&(isManager||isReviewer)" class="flex gap-2">
@@ -2669,7 +2717,7 @@ async function refreshWorkspace() {
                     <p class="text-[11px] font-medium break-all">{{item.profile_key||'Agent'}} · {{item.execution_id}}</p>
                     <p class="text-[10px] text-light-on-surface-variant">Worker：{{item.worker_outcome||'尚无回报'}} · 交付物 {{item.artifact_counts.approved}}/{{item.artifact_counts.total}} 已批准</p>
                   </div>
-                  <span class="text-[10px] rounded-full px-2 py-1" :class="item.accepted?'bg-light-tertiary/15 text-light-tertiary':'bg-light-error/10 text-light-error'">{{item.accepted?'验收通过':'尚未通过'}}</span>
+                  <StatusTag :label="stageAcceptanceMeta(item).label" :tone="stageAcceptanceMeta(item).tone" />
                 </div>
               </div>
             </div>
@@ -2681,8 +2729,12 @@ async function refreshWorkspace() {
             <p v-if="orchestrationDecision.next_stage_key" class="mt-1 text-xs text-light-on-surface-variant">
               下一阶段：{{orchestrationDecision.next_stage_name}}（{{orchestrationDecision.next_stage_key}} · {{orchestrationDecision.next_node_type}}）
             </p>
-            <ul v-if="orchestrationDecision.blockers?.length" class="mt-2 space-y-1 text-xs text-light-error">
-              <li v-for="(blocker,index) in orchestrationDecision.blockers" :key="index">{{blocker.reason||blocker.reasons?.join('、')}}</li>
+            <ul v-if="orchestrationDecision.blockers?.length" class="mt-2 space-y-1 text-xs">
+              <li v-for="(blocker,index) in orchestrationDecision.blockers" :key="index">
+                <template v-for="(reason,reasonIndex) in (blocker.reason?[blocker.reason]:blocker.reasons||[])" :key="reasonIndex">
+                  <span v-if="reasonIndex">、</span><span :class="blockerDisplayClass(reason,orchestrationDecision.stage_acceptance?.executions?.find((item:any)=>item.execution_id===blocker.execution_id))">{{reason}}</span>
+                </template>
+              </li>
             </ul>
             <div v-if="isManager&&orchestrationDecision.next_stage_key&&((orchestrationDecision.decision==='READY_FOR_NEXT_STAGE'&&['MANUAL','SYSTEM'].includes(orchestrationDecision.next_node_type))||(orchestrationDecision.decision==='WAITING_FOR_HUMAN'&&orchestrationDecision.current_node_type==='MANUAL'))" class="mt-3 flex justify-end">
               <button class="h-8 px-3 rounded bg-light-primary text-white text-xs disabled:opacity-50" :disabled="advancingWorkflow" @click="advanceWorkflowRun">

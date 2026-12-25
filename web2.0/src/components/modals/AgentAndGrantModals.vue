@@ -605,8 +605,8 @@ async function revokeCollabGrant(gid: string) {
           <div class="flex items-center gap-2">
             <span class="font-semibold text-[14px]">{{ cg.agent_name || cg.agent_id }}</span>
             <StatusTag
-              :label="cg.effective_status || cg.status"
-              :tone="(cg.effective_status || cg.status) === 'ACCEPTED' || cg.status === 'AUTHORIZED' ? 'success' : 'neutral'"
+              :label="(cg.effective_status ?? cg.status) || '未知'"
+              :tone="(cg.effective_status ?? cg.status) === 'ACCEPTED' ? 'success' : (cg.effective_status ?? cg.status) === 'AUTHORIZED' ? 'warning' : 'neutral'"
             />
           </div>
           <p class="text-[12px] text-light-on-surface-variant mt-1">
